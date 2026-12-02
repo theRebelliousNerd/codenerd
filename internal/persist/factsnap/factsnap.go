@@ -256,7 +256,7 @@ func lockPath(path string) func() {
 // survives a crash on filesystems that would otherwise keep the old entry.
 func writeFileAtomic(path string, write func(io.Writer) error) (err error) {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp*")
+	tmp, err := atomicfile.CreateTempForReplace(path, "."+filepath.Base(path)+".tmp*")
 	if err != nil {
 		return fmt.Errorf("factsnap: create temp in %s: %w", dir, err)
 	}

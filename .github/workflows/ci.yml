@@ -1,9 +1,9 @@
 name: CI
 
 # Runs on Windows because that is the platform this repo is developed and
-# tested on, and several tests are genuinely platform-specific: atomic replace
-# goes through ReplaceFileW, path containment has Windows-only cases, and the
-# monotonic clock granularity here is ~0.5ms. A Linux-only pipeline would pass
+# tested on. File replacement uses native rename and access-control semantics,
+# path containment has Windows-only cases, and the monotonic clock has different
+# granularity. A Linux-only pipeline would pass
 # while leaving exactly the class of defect this repo keeps finding.
 
 on:
@@ -378,6 +378,23 @@ jobs:
           cache: true
       - name: Race detector
         run: go test -race -tags sqlite_vec ./internal/mcp/... ./internal/store/...
+      - name: Verify Windows staged file permissions
+        shell: pwsh
+        run: |
+          $cases = @(
+            'TestWindowsStagedWritePreservesProtectedDestinationDACL',
+            'TestWindowsStreamStageRetainsDestinationDACLBeforeAnyPayload',
+            'TestWindowsExistingPrivateCorpusUsesRestrictedCandidateAndSidecars',
+            'TestWindowsCorpusPublicationPreservesOrdinaryInheritedDACL'
+          )
+          $pattern = $cases -join '|'
+          $output = go test -v -count=1 -tags sqlite_vec -run "^($pattern)$" ./internal/atomicfile ./cmd/tools/internal/corpusoutput
+          $code = $LASTEXITCODE
+          $output
+          if ($code -ne 0) { exit $code }
+          foreach ($case in $cases) {
+            if (-not ($output -match "^--- PASS: $case \(")) { throw "Missing passing test $case" }
+          }
 
   simd:
     needs: changes

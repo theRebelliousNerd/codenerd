@@ -145,7 +145,7 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 	defer mu.Unlock()
 	dir := filepath.Dir(path)
 
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	tmp, err := CreateTempForReplace(path, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("create temp file beside %s: %w", path, err)
 	}
@@ -188,11 +188,34 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// Replace atomically moves src onto dst, replacing dst if it exists.
-//
-// Exported for callers that must stream their own bytes (a digest tee, a
-// compressor) and so cannot use WriteFile, but still need the Windows-correct
-// replace. See replaceExisting for why os.Rename is not sufficient there.
+// CreateTempForReplace creates an empty sibling stage. On Windows, an
+// existing regular destination supplies its DACL before the caller can
+// write payload bytes. The caller owns the returned file and its cleanup.
+func CreateTempForReplace(destination, pattern string) (*os.File, error) {
+	return createStagedFile(destination, pattern)
+}
+
+// CreatePrivateStagingDir gives builders a directory for their temporary
+// files and sidecars. On Windows its descendants inherit current-user-only
+// access. The caller owns its cleanup.
+func CreatePrivateStagingDir(dir, pattern string) (string, error) {
+	return createPrivateStagingDir(dir, pattern)
+}
+
+// ReplacePrivateStage applies existing destination access to a completed
+// candidate inside a private staging directory, then publishes it.
+func ReplacePrivateStage(src, dst string) error {
+	mu := lockPath(dst)
+	defer mu.Unlock()
+	if err := preserveStagedAccess(src, dst); err != nil {
+		return fmt.Errorf("preserve destination access for %s: %w", dst, err)
+	}
+	return replaceExisting(src, dst)
+}
+
+// Replace atomically moves src onto dst, replacing dst if it exists. The
+// source file carries its metadata. Use CreateTempForReplace for an empty
+// stage that needs existing destination permissions before writing bytes.
 func Replace(src, dst string) error {
 	mu := lockPath(dst)
 	defer mu.Unlock()

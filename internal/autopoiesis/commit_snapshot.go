@@ -49,7 +49,7 @@ func snapshotGeneratedToolFiles(paths ...string) ([]generatedFileSnapshot, error
 			cleanupGeneratedToolSnapshots(snapshots)
 			return nil, fmt.Errorf("open %s: %w", path, err)
 		}
-		backup, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".rollback-*")
+		backup, err := atomicfile.CreateTempForReplace(path, "."+filepath.Base(path)+".rollback-*")
 		if err != nil {
 			_ = source.Close()
 			cleanupGeneratedToolSnapshots(snapshots)

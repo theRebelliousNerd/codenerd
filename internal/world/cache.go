@@ -177,10 +177,9 @@ func (c *FileCache) Save() error {
 // so a reader never observes a partial file and a failed write never destroys
 // the previous contents.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
 	// Unique name: two scanners saving concurrently must not write the same
 	// temp file and rename each other's partial bytes into place.
-	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	f, err := atomicfile.CreateTempForReplace(path, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}

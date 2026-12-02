@@ -21,11 +21,13 @@ func Publish(ctx context.Context, destination string, prepare func(string) error
 		return err
 	}
 	mode := os.FileMode(0o644)
+	existing := false
 	if info, err := os.Lstat(destination); err == nil {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("corpus destination is not a regular file: %s", destination)
 		}
 		mode = info.Mode().Perm()
+		existing = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -36,7 +38,14 @@ func Publish(ctx context.Context, destination string, prepare func(string) error
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	stageDir, err := os.MkdirTemp(dir, ".corpus-build-*")
+	makeStage := os.MkdirTemp
+	// A first seed can publish only while its name is still free.
+	publish := publishNew
+	if existing {
+		makeStage = atomicfile.CreatePrivateStagingDir
+		publish = atomicfile.ReplacePrivateStage
+	}
+	stageDir, err := makeStage(dir, ".corpus-build-*")
 	if err != nil {
 		return err
 	}
@@ -74,7 +83,7 @@ func Publish(ctx context.Context, destination string, prepare func(string) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := atomicfile.Replace(stage, destination); err != nil {
+	if err := publish(stage, destination); err != nil {
 		return fmt.Errorf("publish corpus: %w", err)
 	}
 	if f, err := os.Open(dir); err == nil {
