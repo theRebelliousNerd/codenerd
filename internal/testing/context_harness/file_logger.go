@@ -1,17 +1,20 @@
 package context_harness
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 // FileLogger manages log file output for context testing.
 type FileLogger struct {
-	baseDir string
-	session string
+	session   string
+	closeOnce sync.Once
+	closeErr  error
 
 	// Output files
 	promptLog      *os.File
@@ -33,56 +36,45 @@ type FileLogger struct {
 }
 
 // NewFileLogger creates a new file logger with output directory.
-func NewFileLogger(baseDir string, console io.Writer) (*FileLogger, error) {
-	// Create session directory
+func NewFileLogger(baseDir string, console io.Writer) (_ *FileLogger, err error) {
+	baseDir = filepath.Clean(baseDir)
+	if err := os.MkdirAll(baseDir, 0o755); err != nil {
+		return nil, fmt.Errorf("failed to create log directory: %w", err)
+	}
 	timestamp := time.Now().Format("20060102-150405")
-	sessionDir := filepath.Join(baseDir, fmt.Sprintf("session-%s", timestamp))
-
-	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+	sessionDir, err := os.MkdirTemp(baseDir, "session-"+timestamp+"-")
+	if err != nil {
 		return nil, fmt.Errorf("failed to create session directory: %w", err)
 	}
 
-	fl := &FileLogger{
-		baseDir: baseDir,
-		session: sessionDir,
-	}
-
-	// Open log files
-	var err error
-
-	fl.promptLog, err = os.Create(filepath.Join(sessionDir, "prompts.log"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create prompts.log: %w", err)
-	}
-
-	fl.jitLog, err = os.Create(filepath.Join(sessionDir, "jit-compilation.log"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create jit-compilation.log: %w", err)
-	}
-
-	fl.activationLog, err = os.Create(filepath.Join(sessionDir, "spreading-activation.log"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create spreading-activation.log: %w", err)
-	}
-
-	fl.compressionLog, err = os.Create(filepath.Join(sessionDir, "compression.log"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create compression.log: %w", err)
-	}
-
-	fl.piggybacking, err = os.Create(filepath.Join(sessionDir, "piggyback-protocol.log"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create piggyback-protocol.log: %w", err)
-	}
-
-	fl.feedbackLog, err = os.Create(filepath.Join(sessionDir, "context-feedback.log"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create context-feedback.log: %w", err)
-	}
-
-	fl.summaryLog, err = os.Create(filepath.Join(sessionDir, "summary.log"))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create summary.log: %w", err)
+	fl := &FileLogger{session: sessionDir}
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, f := range fl.logFiles() {
+			if f != nil {
+				err = errors.Join(err, f.Close())
+			}
+		}
+		err = errors.Join(err, os.RemoveAll(sessionDir))
+	}()
+	for _, log := range []struct {
+		name string
+		file **os.File
+	}{
+		{"prompts.log", &fl.promptLog},
+		{"jit-compilation.log", &fl.jitLog},
+		{"spreading-activation.log", &fl.activationLog},
+		{"compression.log", &fl.compressionLog},
+		{"piggyback-protocol.log", &fl.piggybacking},
+		{"context-feedback.log", &fl.feedbackLog},
+		{"summary.log", &fl.summaryLog},
+	} {
+		*log.file, err = os.OpenFile(filepath.Join(sessionDir, log.name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create %s: %w", log.name, err)
+		}
 	}
 
 	// Create multi-writers (console + file)
@@ -106,13 +98,15 @@ func NewFileLogger(baseDir string, console io.Writer) (*FileLogger, error) {
 	}
 
 	// Write headers
-	fl.writeHeaders()
+	if err := fl.writeHeaders(); err != nil {
+		return nil, err
+	}
 
 	return fl, nil
 }
 
 // writeHeaders writes file headers with metadata.
-func (fl *FileLogger) writeHeaders() {
+func (fl *FileLogger) writeHeaders() error {
 	header := fmt.Sprintf(`═══════════════════════════════════════════════════════════════
 codeNERD Context Harness - Test Session
 ═══════════════════════════════════════════════════════════════
@@ -122,13 +116,12 @@ Session Directory: %s
 
 `, time.Now().Format("2006-01-02 15:04:05"), fl.session)
 
-	fl.promptLog.WriteString(header)
-	fl.jitLog.WriteString(header)
-	fl.activationLog.WriteString(header)
-	fl.compressionLog.WriteString(header)
-	fl.piggybacking.WriteString(header)
-	fl.feedbackLog.WriteString(header)
-	fl.summaryLog.WriteString(header)
+	for _, f := range fl.logFiles() {
+		if _, err := f.WriteString(header); err != nil {
+			return fmt.Errorf("failed to write log header: %w", err)
+		}
+	}
+	return nil
 }
 
 // GetPromptWriter returns the prompt log writer.
@@ -173,20 +166,20 @@ func (fl *FileLogger) GetSessionDir() string {
 
 // Close closes all log files.
 func (fl *FileLogger) Close() error {
-	// Write footer to all logs
-	footer := fmt.Sprintf("\n═══════════════════════════════════════════════════════════════\nSession End: %s\n═══════════════════════════════════════════════════════════════\n",
-		time.Now().Format("2006-01-02 15:04:05"))
+	fl.closeOnce.Do(func() {
+		footer := fmt.Sprintf("\n═══════════════════════════════════════════════════════════════\nSession End: %s\n═══════════════════════════════════════════════════════════════\n",
+			time.Now().Format("2006-01-02 15:04:05"))
+		for _, f := range fl.logFiles() {
+			_, err := f.WriteString(footer)
+			fl.closeErr = errors.Join(fl.closeErr, err, f.Close())
+		}
+		fl.closeErr = errors.Join(fl.closeErr, fl.writeManifest())
+	})
+	return fl.closeErr
+}
 
-	fl.promptLog.WriteString(footer)
-	fl.jitLog.WriteString(footer)
-	fl.activationLog.WriteString(footer)
-	fl.compressionLog.WriteString(footer)
-	fl.piggybacking.WriteString(footer)
-	fl.feedbackLog.WriteString(footer)
-	fl.summaryLog.WriteString(footer)
-
-	// Close all files
-	files := []*os.File{
+func (fl *FileLogger) logFiles() []*os.File {
+	return []*os.File{
 		fl.promptLog,
 		fl.jitLog,
 		fl.activationLog,
@@ -196,30 +189,11 @@ func (fl *FileLogger) Close() error {
 		fl.summaryLog,
 	}
 
-	var firstErr error
-	for _, f := range files {
-		if err := f.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	// Write manifest
-	if err := fl.writeManifest(); err != nil && firstErr == nil {
-		firstErr = err
-	}
-
-	return firstErr
 }
 
 // writeManifest writes a manifest file with session metadata.
 func (fl *FileLogger) writeManifest() error {
 	manifestPath := filepath.Join(fl.session, "MANIFEST.txt")
-	f, err := os.Create(manifestPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
 	manifest := fmt.Sprintf(`codeNERD Context Harness - Test Session Manifest
 ═══════════════════════════════════════════════════════════════
 
@@ -288,6 +262,5 @@ All logs are plain text and can be viewed with any text editor.
 ═══════════════════════════════════════════════════════════════
 `, fl.session, time.Now().Format("2006-01-02 15:04:05"))
 
-	_, err = f.WriteString(manifest)
-	return err
+	return os.WriteFile(manifestPath, []byte(manifest), 0o600)
 }

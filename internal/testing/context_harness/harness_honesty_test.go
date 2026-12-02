@@ -40,6 +40,44 @@ func (e *stubEngine) SetBackReferenceContext(*internalcontext.BackReferenceActiv
 func (e *stubEngine) Reset() error                                                            { e.resets++; return nil }
 func (e *stubEngine) GetMode() EngineMode                                                     { return e.mode }
 
+func TestRunScenarioHonorsTurnLimitAndReportsUnreachedCheckpoint(t *testing.T) {
+	sim := NewSessionSimulator(nil, SimulatorConfig{MaxTurns: 1, TokenBudget: 8000})
+	sim.SetContextEngine(&stubEngine{mode: MockMode})
+	scenario := &Scenario{
+		Mode: MockMode,
+		Turns: []Turn{
+			{TurnID: 10, Speaker: "user", Message: "first"},
+			{TurnID: 20, Speaker: "user", Message: "second"},
+		},
+		Checkpoints: []Checkpoint{{AfterTurn: 10}, {AfterTurn: 20}},
+	}
+	got, err := sim.RunScenario(context.Background(), scenario)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Passed || len(got.CheckpointResults) != 1 || got.CheckpointResults[0].Checkpoint.AfterTurn != 10 {
+		t.Fatalf("expected only the first checkpoint and a failing result, got %+v", got)
+	}
+	if !strings.Contains(strings.Join(got.FailureReasons, "\n"), "turn 20 was outside the 1-turn limit") {
+		t.Fatalf("missing reason for excluded checkpoint: %v", got.FailureReasons)
+	}
+}
+
+func TestCanceledScenarioDoesNotSeedFacts(t *testing.T) {
+	engine := &stubEngine{mode: MockMode}
+	sim := NewSessionSimulator(nil, SimulatorConfig{})
+	sim.SetContextEngine(engine)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got, err := sim.RunScenario(ctx, &Scenario{
+		Mode: MockMode, InitialFacts: []string{`current_campaign("fixture")`},
+	})
+	if !errors.Is(err, context.Canceled) || got != nil || len(engine.seeded) != 0 {
+		t.Fatalf("canceled run returned %+v, %v and seeded %v", got, err, engine.seeded)
+	}
+}
+
 // Checkpoints fire after the turn whose TurnID they name, and one that never
 // fires fails the scenario. They were matched against the turn's slice index,
 // so in seven of the eight mock scenarios (sparse turn IDs) no checkpoint ever
@@ -185,6 +223,78 @@ func TestHarnessRunAll_ShouldResetBetweenScenariosAndNameTheSkipped(t *testing.T
 type resetCounter struct {
 	*MockContextEngine
 	n int
+}
+
+func TestHarnessRunAllRefusesWhenEveryScenarioNeedsRealMode(t *testing.T) {
+	var out bytes.Buffer
+	h := NewHarness(nil, SimulatorConfig{}, &out, "json")
+	if err := h.SelectCategory(CategoryIntegration); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.RunAll(context.Background())
+	if !errors.Is(err, ErrRequiresRealEngine) || len(got) != 0 || !strings.Contains(out.String(), "Skipped ") {
+		t.Fatalf("integration-only mock run returned %d results, err=%v, output=%s", len(got), err, &out)
+	}
+}
+
+func TestMockAndRealScenarioResetIsolateFactsFromWorkspaceAndOtherRuns(t *testing.T) {
+	workspace, err := core.NewRealKernel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := core.Fact{Predicate: "turn_topic", Args: []any{"1", "workspace-topic"}}
+	testFact := core.Fact{Predicate: "turn_topic", Args: []any{"2", "scenario-topic"}}
+	if err := workspace.LoadFacts([]core.Fact{original}); err != nil {
+		t.Fatal(err)
+	}
+	mock := NewMockContextEngine(workspace)
+	real := NewRealIntegrationEngine(workspace, nil, nil, internalcontext.DefaultConfig())
+	for _, tc := range []struct {
+		name   string
+		engine ContextEngine
+		kernel func() *core.RealKernel
+	}{
+		{"mock", mock, func() *core.RealKernel { return mock.kernel }},
+		{"real", real, func() *core.RealKernel { return real.kernel }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.engine.SeedFacts([]core.Fact{original, testFact}); err != nil {
+				t.Fatal(err)
+			}
+			ref := 1
+			turn := &Turn{TurnID: 2, Speaker: "user", Message: "recall that", Metadata: TurnMetadata{
+				IsQuestionReferringBack: true, ReferencesBackToTurn: &ref,
+			}}
+			if _, _, err := tc.engine.CompressTurn(context.Background(), turn); err != nil {
+				t.Fatal(err)
+			}
+			link := core.Fact{Predicate: "turn_references_back", Args: []any{"2", "1"}}
+			if !hasScenarioFact(tc.kernel(), link) || extractFactID(link) != "turn_2_references_back" {
+				t.Fatal("declared back-reference did not reach kernel with its semantic turn ID")
+			}
+			if !hasScenarioFact(tc.kernel(), testFact) || hasScenarioFact(workspace, testFact) {
+				t.Fatal("scenario fact escaped its private kernel")
+			}
+			if err := tc.engine.Reset(); err != nil {
+				t.Fatal(err)
+			}
+			if hasScenarioFact(tc.kernel(), testFact) || !hasScenarioFact(tc.kernel(), original) || !hasScenarioFact(workspace, original) {
+				t.Fatal("reset changed baseline facts or kept a scenario fact")
+			}
+		})
+	}
+	if state := real.activation.GetState(); len(state.RecentFacts) != 0 {
+		t.Fatalf("reset retained scenario activation history: %+v", state.RecentFacts)
+	}
+}
+
+func hasScenarioFact(kernel *core.RealKernel, want core.Fact) bool {
+	for fact := range kernel.GetFactsSnapshotSeq() {
+		if fact.String() == want.String() {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *resetCounter) Reset() error { r.n++; return r.MockContextEngine.Reset() }

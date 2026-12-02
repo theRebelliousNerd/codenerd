@@ -1,9 +1,31 @@
 package testfacts
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
+
+type terminalReadError struct{ err error }
+
+func (r terminalReadError) Read([]byte) (int, error) { return 0, r.err }
+
+func TestIndependentCommandRetainsEvidenceAfterReadError(t *testing.T) {
+	readFailure := errors.New("damaged command report")
+	damaged := io.MultiReader(strings.NewReader("saved stderr\n"), terminalReadError{readFailure})
+	complete := strings.NewReader(`{"Action":"output","Package":"p","Test":"TestOne","Output":"example_test.go:8: retained failure\n"}
+{"Action":"fail","Package":"p","Test":"TestOne"}
+{"Action":"fail","Package":"p"}`)
+
+	got, err := ParseStreams("", damaged, complete)
+	if !errors.Is(err, readFailure) || !got.Incomplete || got.Status != StatusFail {
+		t.Fatalf("result = %+v, err = %v, want incomplete report with known failure", got, err)
+	}
+	if len(got.Raw) != 1 || got.Raw[0] != "saved stderr" || len(got.Failures) != 1 || got.Failures[0].Message != "retained failure" {
+		t.Fatalf("lost partial or independent evidence: %+v", got)
+	}
+}
 
 func TestIndependentCommandCannotCloseOrMaskSamePackage(t *testing.T) {
 	for _, tc := range []struct {

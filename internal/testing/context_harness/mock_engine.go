@@ -18,8 +18,9 @@ type scoredFact struct {
 // It uses simplified scoring instead of the real 7-component ActivationEngine.
 // Facts persist within a scenario but don't use real compression.
 type MockContextEngine struct {
-	kernel *core.RealKernel
-	facts  []core.Fact // All facts across turns
+	baseline *core.RealKernel
+	kernel   *core.RealKernel
+	facts    []core.Fact // All facts across turns
 
 	// Stats tracking
 	originalTokens   int
@@ -31,10 +32,12 @@ var _ ContextEngine = (*MockContextEngine)(nil)
 
 // NewMockContextEngine creates a mock engine for fast testing.
 func NewMockContextEngine(kernel *core.RealKernel) *MockContextEngine {
-	return &MockContextEngine{
-		kernel: kernel,
-		facts:  make([]core.Fact, 0),
+	e := &MockContextEngine{}
+	if kernel != nil {
+		e.baseline = kernel.Clone()
+		e.kernel = e.baseline.Clone()
 	}
+	return e
 }
 
 // CompressTurn compresses a single turn into semantic facts.
@@ -44,58 +47,7 @@ func (e *MockContextEngine) CompressTurn(ctx context.Context, turn *Turn) ([]cor
 	originalTokens := len(turn.Message) / 4
 	e.originalTokens += originalTokens
 
-	// Create a fact representing this turn
-	turnFact := core.Fact{
-		Predicate: "conversation_turn",
-		Args: []any{
-			turn.TurnID,
-			turn.Speaker,
-			turn.Message,
-			turn.Intent,
-		},
-	}
-
-	facts := []core.Fact{turnFact}
-
-	// Files referenced
-	for _, file := range turn.Metadata.FilesReferenced {
-		facts = append(facts, core.Fact{
-			Predicate: "turn_references_file",
-			Args:      []any{turn.TurnID, file},
-		})
-	}
-
-	// Error messages
-	for _, errMsg := range turn.Metadata.ErrorMessages {
-		facts = append(facts, core.Fact{
-			Predicate: "turn_error_message",
-			Args:      []any{turn.TurnID, errMsg},
-		})
-	}
-
-	// Topics
-	for _, topic := range turn.Metadata.Topics {
-		facts = append(facts, core.Fact{
-			Predicate: "turn_topic",
-			Args:      []any{turn.TurnID, topic},
-		})
-	}
-
-	// Symbols referenced
-	for _, symbol := range turn.Metadata.SymbolsReferenced {
-		facts = append(facts, core.Fact{
-			Predicate: "turn_references_symbol",
-			Args:      []any{turn.TurnID, symbol},
-		})
-	}
-
-	// Reference-back tracking
-	if turn.Metadata.IsQuestionReferringBack && turn.Metadata.ReferencesBackToTurn != nil {
-		facts = append(facts, core.Fact{
-			Predicate: "turn_references_back",
-			Args:      []any{turn.TurnID, *turn.Metadata.ReferencesBackToTurn},
-		})
-	}
+	facts := turnFacts(turn, false)
 
 	// Store facts
 	e.facts = append(e.facts, facts...)
@@ -130,7 +82,7 @@ func (e *MockContextEngine) RetrieveContext(ctx context.Context, query string, t
 	// Find max turn ID for recency scoring
 	for _, fact := range e.facts {
 		if fact.Predicate == "conversation_turn" && len(fact.Args) > 0 {
-			if turnID, ok := fact.Args[0].(int); ok && turnID > maxTurnID {
+			if turnID, ok := scenarioTurnID(fact.Args[0]); ok && turnID > maxTurnID {
 				maxTurnID = turnID
 			}
 		}
@@ -142,7 +94,7 @@ func (e *MockContextEngine) RetrieveContext(ctx context.Context, query string, t
 	referencedTurns := make(map[int]bool)
 	for _, fact := range e.facts {
 		if fact.Predicate == "turn_references_back" && len(fact.Args) >= 2 {
-			if referencedTurn, ok := fact.Args[1].(int); ok {
+			if referencedTurn, ok := scenarioTurnID(fact.Args[1]); ok {
 				referencedTurns[referencedTurn] = true
 			}
 		}
@@ -157,8 +109,8 @@ func (e *MockContextEngine) RetrieveContext(ctx context.Context, query string, t
 
 		// Recency score: newer facts score higher (max +40)
 		factTurnID := -1
-		if len(fact.Args) > 0 {
-			if turnID, ok := fact.Args[0].(int); ok {
+		if len(fact.Args) > 0 && isTurnFact(fact.Predicate) {
+			if turnID, ok := scenarioTurnID(fact.Args[0]); ok {
 				factTurnID = turnID
 				if maxTurnID > 0 {
 					recency := float64(turnID) / float64(maxTurnID)
@@ -174,7 +126,10 @@ func (e *MockContextEngine) RetrieveContext(ctx context.Context, query string, t
 		}
 
 		// Relevance score: keyword matching with query (max +30)
-		for _, arg := range fact.Args {
+		for i, arg := range fact.Args {
+			if (i == 0 && isTurnFact(fact.Predicate)) || (i == 1 && fact.Predicate == "turn_references_back") {
+				continue
+			}
 			if str, ok := arg.(string); ok {
 				if containsKeyword(query, str) {
 					score += 30
@@ -272,6 +227,9 @@ func (e *MockContextEngine) SetBackReferenceContext(ctx *internalcontext.BackRef
 
 // Reset clears all state for a fresh test run.
 func (e *MockContextEngine) Reset() error {
+	if e.baseline != nil {
+		e.kernel = e.baseline.Clone()
+	}
 	e.facts = make([]core.Fact, 0)
 	e.originalTokens = 0
 	e.compressedTokens = 0

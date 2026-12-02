@@ -1,13 +1,19 @@
 package sessionlog
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"codenerd/internal/atomicfile"
 )
 
 // SessionInfo summarises one session folder.
@@ -22,6 +28,13 @@ type SessionInfo struct {
 
 // List returns every session folder, oldest first.
 func List(workspace string) ([]SessionInfo, error) {
+	return listSessions(context.Background(), workspace, "")
+}
+
+func listSessions(ctx context.Context, workspace, sessionFilter string) ([]SessionInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	root := SessionsDir(workspace)
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -32,13 +45,19 @@ func List(workspace string) ([]SessionInfo, error) {
 	}
 	var out []SessionInfo
 	for _, e := range entries {
-		if !e.IsDir() || ValidateID(e.Name()) != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !e.IsDir() || (sessionFilter != "" && e.Name() != sessionFilter) || ValidateID(e.Name()) != nil {
 			continue
 		}
 		info := SessionInfo{ID: e.Name()}
 		dir := filepath.Join(root, e.Name())
 		first := time.Time{}
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err != nil || path == dir {
 				return nil
 			}
@@ -62,7 +81,10 @@ func List(workspace string) ([]SessionInfo, error) {
 			}
 			return nil
 		})
-		info.Start = historyStart(dir)
+		if walkErr != nil {
+			return nil, walkErr
+		}
+		info.Start = historyStart(ctx, dir)
 		if info.Start.IsZero() {
 			info.Start = first
 		}
@@ -74,8 +96,18 @@ func List(workspace string) ([]SessionInfo, error) {
 }
 
 // historyStart reads created_at from a session's session.json.
-func historyStart(dir string) time.Time {
-	data, err := os.ReadFile(filepath.Join(dir, HistoryFile))
+func historyStart(ctx context.Context, dir string) time.Time {
+	path := filepath.Join(dir, HistoryFile)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return time.Time{}
+	}
+	f, err := atomicfile.Open(path)
+	if err != nil {
+		return time.Time{}
+	}
+	defer f.Close()
+	data, err := io.ReadAll(searchReader{ctx: ctx, reader: f})
 	if err != nil {
 		return time.Time{}
 	}
@@ -109,22 +141,59 @@ type Hit struct {
 // (case-insensitive). Long text is stored as arrays of lines, so a hit is a
 // real line of what an agent said, was told or ran.
 func Search(workspace, text string, opt SearchOptions) ([]Hit, error) {
+	return SearchContext(context.Background(), workspace, text, opt)
+}
+
+// SearchContext returns hits from readable logs even if some selected paths
+// fail. A non-nil error means the scan was incomplete.
+func SearchContext(ctx context.Context, workspace, text string, opt SearchOptions) ([]Hit, error) {
+	var hits []Hit
+	err := VisitSearchHits(ctx, workspace, text, opt, func(hit Hit) error {
+		hits = append(hits, hit)
+		return nil
+	})
+	return hits, err
+}
+
+// VisitSearchHits reports matching lines in search order, without retaining
+// all matches. A visitor error stops the search.
+func VisitSearchHits(ctx context.Context, workspace, text string, opt SearchOptions, visit func(Hit) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	needle := strings.ToLower(text)
 	if needle == "" {
-		return nil, nil
+		return nil
 	}
-	sessions, err := List(workspace)
+	sessions, err := listSessions(ctx, workspace, opt.Session)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var hits []Hit
-	for _, s := range sessions {
-		if opt.Session != "" && s.ID != opt.Session {
-			continue
+	var issues []error
+	var failed int
+	note := func(path string, err error) {
+		failed++
+		if len(issues) < 10 {
+			issues = append(issues, fmt.Errorf("%s: %w", path, err))
 		}
+	}
+	for _, s := range sessions {
 		root := filepath.Join(SessionsDir(workspace), s.ID)
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".json") || d.Name() == LeaseFile {
+		walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err != nil {
+				note(path, err)
+				return nil
+			}
+			if d.IsDir() {
+				if path != root && filepath.Dir(path) == root && !strings.ContainsAny(opt.Agent, "/\\") && !agentMatches(d.Name(), opt.Agent) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".json") || d.Name() == LeaseFile {
 				return nil
 			}
 			rel, _ := filepath.Rel(root, path)
@@ -135,29 +204,71 @@ func Search(workspace, text string, opt SearchOptions) ([]Hit, error) {
 			if !agentMatches(agent, opt.Agent) {
 				return nil
 			}
-			var data []byte
-			if d.Name() == TranscriptFile {
-				data, err = readTranscriptFile(path)
-				if err == nil {
-					data, err = recoverTranscriptTail(data, transcriptHeader{Session: s.ID, Agent: agent})
+			tree, err := readSearchDocument(ctx, path, d, transcriptHeader{Session: s.ID, Agent: agent})
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
-			} else {
-				data, err = os.ReadFile(path)
-			}
-			if err != nil {
-				return nil
-			}
-			tree, err := DecodeOrdered(data)
-			if err != nil {
+				note(path, err)
 				return nil
 			}
 			w := &searchWalk{needle: needle, session: s.ID, agent: agent, file: file, history: rel == HistoryFile}
-			w.walk(tree, exchangeTurn(tree))
-			hits = append(hits, w.hits...)
-			return nil
+			return w.walk(ctx, tree, exchangeTurn(tree), visit)
 		})
+		if walkErr != nil {
+			issues = append(issues, walkErr)
+			break
+		}
 	}
-	return hits, nil
+	if failed > 10 {
+		issues = append(issues, fmt.Errorf("%d additional paths could not be searched", failed-10))
+	}
+	if len(issues) == 0 {
+		return ctx.Err()
+	}
+	return errors.Join(issues...)
+}
+
+func readSearchDocument(ctx context.Context, path string, entry fs.DirEntry, header transcriptHeader) (any, error) {
+	if !entry.Type().IsRegular() {
+		return nil, fmt.Errorf("expected a regular session log file")
+	}
+	f, err := atomicfile.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	reader := searchReader{ctx: ctx, reader: f}
+	tree, err := decodeOrderedReader(reader)
+	if err == nil || entry.Name() != TranscriptFile || ctx.Err() != nil {
+		return tree, err
+	}
+	// A legacy append can leave a partial tail. Retry on the same inode,
+	// because a transcript writer may have already published a newer one.
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	data, err = recoverTranscriptTail(data, header)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeOrdered(data)
+}
+
+type searchReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r searchReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 func agentMatches(folder, want string) bool {
@@ -176,20 +287,29 @@ type searchWalk struct {
 	file    string
 	history bool
 	users   int
-	hits    []Hit
 }
 
-func (w *searchWalk) walk(v any, turn int) {
+func (w *searchWalk) walk(ctx context.Context, v any, turn int, visit func(Hit) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	switch t := v.(type) {
 	case string:
-		for _, line := range strings.Split(t, "\n") {
+		for line := range strings.SplitSeq(t, "\n") {
 			if strings.Contains(strings.ToLower(line), w.needle) {
-				w.hits = append(w.hits, Hit{Session: w.session, Agent: w.agent, File: w.file, Turn: turn, Line: line})
+				if err := visit(Hit{Session: w.session, Agent: w.agent, File: w.file, Turn: turn, Line: line}); err != nil {
+					return err
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 			}
 		}
 	case []any:
 		for _, e := range t {
-			w.walk(e, turn)
+			if err := w.walk(ctx, e, turn, visit); err != nil {
+				return err
+			}
 		}
 	case *Object:
 		if n, ok := t.Values["turn"].(json.Number); ok {
@@ -209,9 +329,12 @@ func (w *searchWalk) walk(v any, turn int) {
 			if k == "text_encoding" || k == "schema" {
 				continue
 			}
-			w.walk(t.Values[k], turn)
+			if err := w.walk(ctx, t.Values[k], turn, visit); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 // exchangeTurn is the turn an exchange file belongs to: its correlation block

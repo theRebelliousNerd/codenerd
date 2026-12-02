@@ -2,11 +2,72 @@ package sessionlog
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestSearchReportsCorruptionAlongsideHealthyHits(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(SessionsDir(ws), "session-a")
+	if err := os.MkdirAll(filepath.Join(root, "coder-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, HistoryFile), []byte(`{"messages":[{"role":"user","content":"search witness"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := filepath.Join(root, "coder-1", "broken.json")
+	if err := os.WriteFile(corrupt, []byte(`{"content":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Search(ws, "witness", SearchOptions{})
+	if err == nil || !strings.Contains(err.Error(), "broken.json") || len(got) != 1 || got[0].Line != "search witness" {
+		t.Fatalf("got = %+v, err = %v, want good hit and specific corruption error", got, err)
+	}
+	got, err = Search(ws, "witness", SearchOptions{Agent: ChatFolder})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("unselected corrupt agent affected search: %+v, %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err = SearchContext(ctx, ws, "witness", SearchOptions{})
+	if !errors.Is(err, context.Canceled) || len(got) != 0 {
+		t.Fatalf("pre-canceled search returned %+v, %v", got, err)
+	}
+}
+
+func TestVisitSearchHitsStopsAfterCancellationAndWriterFailure(t *testing.T) {
+	ws := t.TempDir()
+	root := filepath.Join(SessionsDir(ws), "session-a")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, HistoryFile), []byte(`{"messages":[{"role":"user","content":"witness 1\nwitness 2"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	n := 0
+	err := VisitSearchHits(ctx, ws, "witness", SearchOptions{}, func(hit Hit) error {
+		n++
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || n != 1 {
+		t.Fatalf("canceled visit returned %v after %d matches", err, n)
+	}
+	writeFailure := errors.New("output writer failed")
+	n = 0
+	err = VisitSearchHits(context.Background(), ws, "witness", SearchOptions{}, func(hit Hit) error {
+		n++
+		return writeFailure
+	})
+	if !errors.Is(err, writeFailure) || n != 1 {
+		t.Fatalf("failed visit returned %v after %d matches", err, n)
+	}
+}
 
 func TestListShowsIDStartAgentsAndSize(t *testing.T) {
 	ws := t.TempDir()

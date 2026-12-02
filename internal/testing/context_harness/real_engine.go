@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -16,6 +17,7 @@ import (
 // RealIntegrationEngine uses real codeNERD components for integration testing.
 // It wires the real ActivationEngine, Compressor, and Kernel together.
 type RealIntegrationEngine struct {
+	baseline   *core.RealKernel
 	kernel     *core.RealKernel
 	activation *internalcontext.ActivationEngine
 	compressor *internalcontext.Compressor
@@ -40,10 +42,15 @@ func NewRealIntegrationEngine(
 	llmClient perception.LLMClient,
 	config internalcontext.CompressorConfig,
 ) *RealIntegrationEngine {
+	// Snapshot once so later scenarios see the same workspace facts and
+	// never load their fixtures into the workspace kernel.
+	baseline := kernel.Clone()
+	scenarioKernel := baseline.Clone()
 	return &RealIntegrationEngine{
-		kernel:     kernel,
+		baseline:   baseline,
+		kernel:     scenarioKernel,
 		activation: internalcontext.NewActivationEngine(config),
-		compressor: internalcontext.NewCompressor(kernel, localStorage, llmClient),
+		compressor: internalcontext.NewCompressor(scenarioKernel, localStorage, llmClient),
 		store:      localStorage,
 		llmClient:  llmClient,
 		allFacts:   make([]core.Fact, 0),
@@ -61,7 +68,7 @@ func (e *RealIntegrationEngine) CompressTurn(ctx context.Context, turn *Turn) ([
 	e.originalTokens += originalTokens
 
 	// Create Mangle facts from turn
-	facts := e.createFactsFromTurn(turn)
+	facts := turnFacts(turn, true)
 
 	// Load facts into kernel
 	if err := e.kernel.LoadFacts(facts); err != nil {
@@ -81,13 +88,14 @@ func (e *RealIntegrationEngine) CompressTurn(ctx context.Context, turn *Turn) ([
 	return facts, compressedTokens, nil
 }
 
-// createFactsFromTurn converts turn metadata into Mangle facts.
-func (e *RealIntegrationEngine) createFactsFromTurn(turn *Turn) []core.Fact {
+// turnFacts uses the string IDs declared in the production memory schemas.
+func turnFacts(turn *Turn, includeCampaignPhase bool) []core.Fact {
+	id := strconv.Itoa(turn.TurnID)
 	facts := []core.Fact{
 		{
 			Predicate: "conversation_turn",
 			Args: []any{
-				turn.TurnID,
+				id,
 				turn.Speaker,
 				turn.Message,
 				turn.Intent,
@@ -99,7 +107,7 @@ func (e *RealIntegrationEngine) createFactsFromTurn(turn *Turn) []core.Fact {
 	for _, file := range turn.Metadata.FilesReferenced {
 		facts = append(facts, core.Fact{
 			Predicate: "turn_references_file",
-			Args:      []any{turn.TurnID, file},
+			Args:      []any{id, file},
 		})
 	}
 
@@ -107,7 +115,7 @@ func (e *RealIntegrationEngine) createFactsFromTurn(turn *Turn) []core.Fact {
 	for _, symbol := range turn.Metadata.SymbolsReferenced {
 		facts = append(facts, core.Fact{
 			Predicate: "turn_references_symbol",
-			Args:      []any{turn.TurnID, symbol},
+			Args:      []any{id, symbol},
 		})
 	}
 
@@ -115,7 +123,7 @@ func (e *RealIntegrationEngine) createFactsFromTurn(turn *Turn) []core.Fact {
 	for _, errMsg := range turn.Metadata.ErrorMessages {
 		facts = append(facts, core.Fact{
 			Predicate: "turn_error_message",
-			Args:      []any{turn.TurnID, errMsg},
+			Args:      []any{id, errMsg},
 		})
 	}
 
@@ -123,7 +131,7 @@ func (e *RealIntegrationEngine) createFactsFromTurn(turn *Turn) []core.Fact {
 	for _, topic := range turn.Metadata.Topics {
 		facts = append(facts, core.Fact{
 			Predicate: "turn_topic",
-			Args:      []any{turn.TurnID, topic},
+			Args:      []any{id, topic},
 		})
 	}
 
@@ -131,15 +139,15 @@ func (e *RealIntegrationEngine) createFactsFromTurn(turn *Turn) []core.Fact {
 	if turn.Metadata.IsQuestionReferringBack && turn.Metadata.ReferencesBackToTurn != nil {
 		facts = append(facts, core.Fact{
 			Predicate: "turn_references_back",
-			Args:      []any{turn.TurnID, *turn.Metadata.ReferencesBackToTurn},
+			Args:      []any{id, strconv.Itoa(*turn.Metadata.ReferencesBackToTurn)},
 		})
 	}
 
 	// Campaign phase (for integration scenarios)
-	if turn.CampaignPhase != "" {
+	if includeCampaignPhase && turn.CampaignPhase != "" {
 		facts = append(facts, core.Fact{
 			Predicate: "turn_campaign_phase",
-			Args:      []any{turn.TurnID, turn.CampaignPhase},
+			Args:      []any{id, turn.CampaignPhase},
 		})
 	}
 
@@ -166,7 +174,7 @@ func (e *RealIntegrationEngine) RetrieveContext(ctx context.Context, query strin
 
 	for _, fact := range e.allFacts {
 		if fact.Predicate == "turn_references_back" && len(fact.Args) >= 2 {
-			if referencedTurn, ok := fact.Args[1].(int); ok {
+			if referencedTurn, ok := scenarioTurnID(fact.Args[1]); ok {
 				if !referencedTurnsMap[referencedTurn] {
 					referencedTurnsMap[referencedTurn] = true
 					referencedTurnIDs = append(referencedTurnIDs, referencedTurn)
@@ -178,10 +186,10 @@ func (e *RealIntegrationEngine) RetrieveContext(ctx context.Context, query strin
 	// If we have back-references, collect metadata from referenced turns
 	if len(referencedTurnIDs) > 0 {
 		for _, fact := range e.allFacts {
-			if len(fact.Args) < 2 {
+			if len(fact.Args) < 2 || !isTurnFact(fact.Predicate) {
 				continue
 			}
-			turnID, ok := fact.Args[0].(int)
+			turnID, ok := scenarioTurnID(fact.Args[0])
 			if !ok || !referencedTurnsMap[turnID] {
 				continue
 			}
@@ -306,15 +314,14 @@ func (e *RealIntegrationEngine) Reset() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	e.kernel = e.baseline.Clone()
+	e.compressor = internalcontext.NewCompressor(e.kernel, e.store, e.llmClient)
 	e.originalTokens = 0
 	e.compressedTokens = 0
 	e.allFacts = make([]core.Fact, 0)
 	e.factScores = make(map[string]*ActivationBreakdown)
 
-	// Clear activation engine state
-	e.activation.ClearCampaignContext()
-	e.activation.ClearIssueContext()
-	e.activation.ClearBackReferenceContext()
+	e.activation.ClearState()
 
 	return nil
 }

@@ -486,6 +486,9 @@ func TestWriteFilePreservingMode_KeepsAnExecutableBit(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatalf("set initial mode: %v", err)
+	}
 
 	// This is the whole reason the helper exists. os.WriteFile applies its perm
 	// only when it CREATES the file, so every caller passing a constant 0644

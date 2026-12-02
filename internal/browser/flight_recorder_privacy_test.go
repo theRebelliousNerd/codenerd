@@ -2,6 +2,7 @@ package browser
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -33,6 +34,11 @@ func TestFlightRecorderReprotectsLoosenedEvidenceBeforeAppend(t *testing.T) {
 	}
 	if err := os.WriteFile(path, existing, 0o644); err != nil {
 		t.Fatalf("recreate loosened evidence: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatalf("loosen evidence mode: %v", err)
+		}
 	}
 	if private, err := browsersecurity.IsPrivatePath(path, false); err != nil || private {
 		t.Fatalf("precondition: recreated evidence should not be private, got private=%v err=%v", private, err)

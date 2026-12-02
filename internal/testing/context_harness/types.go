@@ -132,6 +132,17 @@ type TestResult struct {
 	FailureReasons    []string
 }
 
+// SuiteResult covers completed verdicts and the scenarios skipped by the
+// selected engine. Failed also counts an attempted scenario that aborted
+// before it could produce a verdict.
+type SuiteResult struct {
+	Results          []*TestResult `json:"results"`
+	Passed           int           `json:"passed"`
+	Failed           int           `json:"failed"`
+	Skipped          int           `json:"skipped"`
+	SkippedScenarios []string      `json:"skipped_scenarios,omitempty"`
+}
+
 // CheckpointResult captures the outcome of a single checkpoint.
 type CheckpointResult struct {
 	Checkpoint      *Checkpoint

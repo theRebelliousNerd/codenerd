@@ -82,6 +82,9 @@ func (s *SessionSimulator) SetContextEngine(engine ContextEngine) {
 
 // RunScenario executes a complete test scenario.
 func (s *SessionSimulator) RunScenario(ctx context.Context, scenario *Scenario) (*TestResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// A scenario written against the real activation engine has nothing to
 	// say about the mock one: its validators read component breakdowns the
 	// mock does not compute. Refuse it instead of reporting a verdict.
@@ -117,10 +120,20 @@ func (s *SessionSimulator) RunScenario(ctx context.Context, scenario *Scenario) 
 	// sparse turn IDs (seven of the eight mock scenarios) no checkpoint ever
 	// fired and the scenario was judged on aggregate metrics alone.
 	reached := make([]bool, len(scenario.Checkpoints))
-	for i, turn := range scenario.Turns {
+	turns := scenario.Turns
+	if s.config.MaxTurns > 0 && s.config.MaxTurns < len(turns) {
+		turns = turns[:s.config.MaxTurns]
+	}
+	for i, turn := range turns {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Simulate the turn (user message → assistant response)
 		if err := s.executeTurn(ctx, &turn); err != nil {
 			return nil, fmt.Errorf("turn %d failed: %w", i, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		s.sampleMemory()
 
@@ -128,6 +141,9 @@ func (s *SessionSimulator) RunScenario(ctx context.Context, scenario *Scenario) 
 			checkpoint := &scenario.Checkpoints[j]
 			if reached[j] || checkpoint.AfterTurn != turn.TurnID {
 				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			reached[j] = true
 			cpResult := s.validateCheckpoint(ctx, checkpoint)
@@ -140,12 +156,22 @@ func (s *SessionSimulator) RunScenario(ctx context.Context, scenario *Scenario) 
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for j, ok := range reached {
 		if !ok {
 			result.Passed = false
+			afterTurn := scenario.Checkpoints[j].AfterTurn
+			reason := fmt.Sprintf("the scenario has no turn %d", afterTurn)
+			for _, omitted := range scenario.Turns[len(turns):] {
+				if omitted.TurnID == afterTurn {
+					reason = fmt.Sprintf("turn %d was outside the %d-turn limit", afterTurn, len(turns))
+					break
+				}
+			}
 			result.FailureReasons = append(result.FailureReasons,
-				fmt.Sprintf("Checkpoint after turn %d never ran: the scenario has no turn %d",
-					scenario.Checkpoints[j].AfterTurn, scenario.Checkpoints[j].AfterTurn))
+				fmt.Sprintf("Checkpoint after turn %d never ran: %s", afterTurn, reason))
 		}
 	}
 
@@ -824,17 +850,14 @@ func setContains(set map[string]bool, item string) bool {
 func extractFactID(fact core.Fact) string {
 	predicate := fact.Predicate
 
-	// Try to extract turn number from first arg (if it's an int)
+	// Legacy fixtures may still use a numeric value, while the kernel
+	// declares turn IDs as strings.
 	turnNum := -1
 	if len(fact.Args) > 0 {
-		// First arg is often the turn number
-		switch v := fact.Args[0].(type) {
-		case int:
-			turnNum = v
-		case int64:
-			turnNum = int(v)
-		case float64:
-			turnNum = int(v)
+		if n, ok := scenarioTurnID(fact.Args[0]); ok {
+			if _, isString := fact.Args[0].(string); !isString || isTurnFact(predicate) {
+				turnNum = n
+			}
 		}
 	}
 
@@ -849,6 +872,26 @@ func extractFactID(fact core.Fact) string {
 	}
 
 	return predicate
+}
+
+func isTurnFact(predicate string) bool {
+	return predicate == "conversation_turn" || strings.HasPrefix(predicate, "turn_")
+}
+
+func scenarioTurnID(value any) (int, bool) {
+	switch id := value.(type) {
+	case int:
+		return id, true
+	case int64:
+		return int(id), true
+	case float64:
+		return int(id), true
+	case string:
+		n, err := strconv.Atoi(id)
+		return n, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // fuzzyMatchFacts checks if retrieved facts match required facts using fuzzy matching.

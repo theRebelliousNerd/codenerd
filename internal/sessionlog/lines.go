@@ -60,13 +60,20 @@ func (o *Object) MarshalJSON() ([]byte, error) {
 // DecodeOrdered decodes one JSON document into strings, json.Number, bool,
 // nil, []any and *Object. Numbers keep their literal text.
 func DecodeOrdered(data []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	return decodeOrderedReader(bytes.NewReader(data))
+}
+
+func decodeOrderedReader(r io.Reader) (any, error) {
+	dec := json.NewDecoder(r)
 	dec.UseNumber()
 	v, err := decodeValue(dec)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := dec.Token(); err != io.EOF {
+		if err != nil {
+			return nil, fmt.Errorf("after JSON value: %w", err)
+		}
 		return nil, fmt.Errorf("trailing data after JSON value")
 	}
 	return v, nil

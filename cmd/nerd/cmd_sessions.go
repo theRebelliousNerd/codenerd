@@ -157,28 +157,33 @@ func writeSessionList(w io.Writer, infos []sessionlog.SessionInfo) error {
 }
 
 func runSessionsSearch(cmd *cobra.Command, args []string) error {
-	hits, err := sessionlog.Search(sessionsWorkspace(), args[0], sessionlog.SearchOptions{
+	ctx, cancel := commandContext(cmd)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	out := cmd.OutOrStdout()
+	err := sessionlog.VisitSearchHits(ctx, sessionsWorkspace(), args[0], sessionlog.SearchOptions{
 		Agent: sessionsSearchAgent, Session: sessionsSearchSession,
+	}, func(hit sessionlog.Hit) error {
+		return writeSearchHit(out, hit)
 	})
 	if err != nil {
-		return fmt.Errorf("search failed: %w", err)
-	}
-	return writeSearchHits(cmd.OutOrStdout(), hits)
-}
-
-// writeSearchHits prints one line per hit:
-// session  agent  file  turn N: matching line.
-func writeSearchHits(w io.Writer, hits []sessionlog.Hit) error {
-	for _, h := range hits {
-		turn := "-"
-		if h.Turn > 0 {
-			turn = fmt.Sprintf("%d", h.Turn)
-		}
-		if _, err := fmt.Fprintf(w, "%s  %s  %s  turn %s: %s\n", h.Session, h.Agent, h.File, turn, h.Line); err != nil {
-			return err
-		}
+		return fmt.Errorf("session search incomplete: %w", err)
 	}
 	return nil
+}
+
+// writeSearchHit prints one line per hit:
+// session  agent  file  turn N: matching line.
+func writeSearchHit(w io.Writer, h sessionlog.Hit) error {
+	turn := "-"
+	if h.Turn > 0 {
+		turn = fmt.Sprintf("%d", h.Turn)
+	}
+	_, err := fmt.Fprintf(w, "%s  %s  %s  turn %s: %s\n", h.Session, h.Agent, h.File, turn, h.Line)
+	return err
 }
 
 func runSessionsLoad(cmd *cobra.Command, args []string) error {

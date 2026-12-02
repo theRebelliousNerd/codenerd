@@ -25,7 +25,8 @@ func Parse(dir string, r io.Reader) (*Result, error) {
 
 // ParseStreams joins independent command reports without joining their byte
 // framing. A combined report is incomplete if any command produced no
-// terminal package or build event.
+// terminal package or build event or encountered a read failure. A failed
+// reader does not discard observations from the other commands.
 func ParseStreams(dir string, readers ...io.Reader) (*Result, error) {
 	if len(readers) <= 1 {
 		a := newAccumulator(dir)
@@ -37,16 +38,17 @@ func ParseStreams(dir string, readers ...io.Reader) (*Result, error) {
 		return a.result(true), err
 	}
 	results := make([]*Result, 0, len(readers))
+	var readErrors []error
 	for _, r := range readers {
 		a := newAccumulator(dir)
 		err := a.read(r)
 		a.incomplete = a.incomplete || err != nil || a.terminals == 0
 		results = append(results, a.result(false))
 		if err != nil {
-			return combineReports(results), err
+			readErrors = append(readErrors, err)
 		}
 	}
-	return combineReports(results), nil
+	return combineReports(results), errors.Join(readErrors...)
 }
 
 func (a *accumulator) read(r io.Reader) error {

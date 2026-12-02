@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"codenerd/internal/sessionlog"
+
+	"github.com/spf13/cobra"
 )
 
 func seedSessions(t *testing.T) string {
@@ -66,8 +68,10 @@ func TestSessionsSearchPrintsSessionAgentFileAndTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := writeSearchHits(&out, hits); err != nil {
-		t.Fatal(err)
+	for _, hit := range hits {
+		if err := writeSearchHit(&out, hit); err != nil {
+			t.Fatal(err)
+		}
 	}
 	want := "session-1  coder-7  transcript.json  turn 1: FAIL: undefined: Frob\n"
 	if out.String() != want {
@@ -76,7 +80,11 @@ func TestSessionsSearchPrintsSessionAgentFileAndTurn(t *testing.T) {
 
 	hits, _ = sessionlog.Search(ws, "go test", sessionlog.SearchOptions{Agent: "chat"})
 	out.Reset()
-	_ = writeSearchHits(&out, hits)
+	for _, hit := range hits {
+		if err := writeSearchHit(&out, hit); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if out.String() != "session-1  chat  session.json  turn 1: run go test please\n" {
 		t.Fatalf("--agent chat: %q", out.String())
 	}
@@ -95,5 +103,27 @@ func TestSessionsSearchCommandIsRegisteredWithItsFlags(t *testing.T) {
 		if cmd.Flags().Lookup(f) == nil {
 			t.Errorf("--%s missing", f)
 		}
+	}
+}
+
+func TestSessionsSearchCommandPrintsHitsBeforeReturningIncomplete(t *testing.T) {
+	ws := seedSessions(t)
+	oldWorkspace, oldAgent, oldSession := workspace, sessionsSearchAgent, sessionsSearchSession
+	t.Cleanup(func() { workspace, sessionsSearchAgent, sessionsSearchSession = oldWorkspace, oldAgent, oldSession })
+	workspace, sessionsSearchAgent, sessionsSearchSession = ws, "", ""
+	broken := filepath.Join(sessionlog.SessionsDir(ws), "session-1", "broken.json")
+	if err := os.WriteFile(broken, []byte(`{"broken":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	err := runSessionsSearch(cmd, []string{"undefined"})
+	if err == nil || !strings.Contains(err.Error(), "session search incomplete") || !strings.Contains(err.Error(), "broken.json") {
+		t.Fatalf("command error = %v", err)
+	}
+	if !strings.Contains(out.String(), "FAIL: undefined: Frob") {
+		t.Fatalf("lost valid hit: %q", out.String())
 	}
 }

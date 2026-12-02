@@ -4,9 +4,59 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestFileLoggerKeepsRunArtifactsSeparate(t *testing.T) {
+	baseDir := t.TempDir()
+	first, err := NewFileLogger(baseDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close() })
+	if _, err := first.GetPromptWriter().Write([]byte("first run\n")); err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewFileLogger(baseDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	if _, err := second.GetPromptWriter().Write([]byte("second run\n")); err != nil {
+		t.Fatal(err)
+	}
+	for _, logger := range []*FileLogger{first, second} {
+		if err := logger.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := logger.Close(); err != nil {
+			t.Fatalf("repeated close: %v", err)
+		}
+	}
+	if first.GetSessionDir() == second.GetSessionDir() {
+		t.Fatal("logger shared a session directory with another run")
+	}
+	firstLog := filepath.Join(first.GetSessionDir(), "prompts.log")
+	data, err := os.ReadFile(firstLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "first run") || strings.Contains(string(data), "second run") ||
+		strings.Count(string(data), "Session End: ") != 1 {
+		t.Fatalf("first run's log contains unexpected output: %s", data)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(firstLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("prompt log accessible to other users: %v", info.Mode())
+		}
+	}
+}
 
 func TestFileLoggerCreatesLogsAndManifest(t *testing.T) {
 	baseDir := t.TempDir()
