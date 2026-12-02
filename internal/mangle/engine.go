@@ -98,8 +98,9 @@ type Engine struct {
 	dirtyPreds     map[string]struct{}
 	dirtyRemoval   bool
 	dirtyAll       bool
-	idbBase        map[ast.PredicateSym]map[string]struct{}
+	idbBase        map[ast.PredicateSym]factstore.SimpleInMemoryStore
 	derivedReadErr error // Cleared only by successful evaluation or Clear/Reset.
+	proofRevision  uint64
 
 	// work counts how often the engine analyzed its program and ran it to
 	// fixpoint; WorkCounts reports it so a caller's batching is checkable.
@@ -962,7 +963,7 @@ func (e *Engine) Query(ctx context.Context, query string) (*QueryResult, error) 
 		return nil, err
 	}
 	logging.KernelDebug("Query: %s", query)
-	shape, err := parseQueryShape(query)
+	shape, err := parseQueryShapeContext(ctx, query)
 	if err != nil {
 		logging.Get(logging.CategoryKernel).Error("Query parse failed: %s - %v", query, err)
 		return nil, err
@@ -984,18 +985,22 @@ func (e *Engine) Query(ctx context.Context, query string) (*QueryResult, error) 
 		e.mu.RUnlock()
 		return nil, err
 	}
-	// Many schema Decls use bound[/type] without descr[mode(...)]. Synthesize
-	// an all-output mode so TraceQuery / CLI `nerd why` can evaluate them
-	// (same approach as differential.Query).
+	// A completed fixpoint is authoritative. Only the deferred-query path
+	// needs the top-down evaluator. It cannot apply a lattice's merge.
+	deferred := e.dirtyAll || e.dirtyRemoval || len(e.dirtyPreds) > 0
+	evalRules := (deferred || decl.DeferredPredicate()) && len(queryContext.PredToRules[shape.atom.Predicate]) > 0 && !isLattice(decl)
+	// Many declarations omit a mode. Default to all outputs when evaluating
+	// a deferred query against those predicates.
 	var mode ast.Mode
-	if modes := decl.Modes(); len(modes) > 0 {
-		mode = modes[0]
-	} else {
-		args := make([]ast.ArgMode, len(shape.atom.Args))
-		for i := range args {
-			args[i] = ast.ArgModeOutput
+	if evalRules {
+		if modes := decl.Modes(); len(modes) > 0 {
+			mode = modes[0]
+		} else {
+			mode = make(ast.Mode, len(shape.atom.Args))
+			for i := range mode {
+				mode[i] = ast.ArgModeOutput
+			}
 		}
-		mode = ast.Mode(args)
 	}
 	// The read lock stays held by the evaluation below, which releases it:
 	// a writer must not change the store under a running scan. A canceled
@@ -1028,8 +1033,24 @@ func (e *Engine) Query(ctx context.Context, query string) (*QueryResult, error) 
 
 	go func() {
 		defer e.mu.RUnlock()
-		var results []map[string]any
-		seen := make(map[string]bool)
+		type queryRow struct {
+			bindings map[string]any
+			sortKey  string
+		}
+		var rows []queryRow
+		var seen factstore.SimpleInMemoryStore
+		if evalRules {
+			seen = factstore.NewSimpleInMemoryStore()
+		}
+		varNames := make([]string, 0, len(shape.variables))
+		seenVar := make(map[string]bool, len(shape.variables))
+		for _, binding := range shape.variables {
+			if !seenVar[binding.Name] {
+				seenVar[binding.Name] = true
+				varNames = append(varNames, binding.Name)
+			}
+		}
+		keyParts := make([]string, len(varNames))
 		emit := func(fact ast.Atom) error {
 			select {
 			case <-ctx.Done():
@@ -1044,7 +1065,10 @@ func (e *Engine) Query(ctx context.Context, query string) (*QueryResult, error) 
 				}
 				row[binding.Name] = convertBaseTermToInterface(fact.Args[binding.Index])
 			}
-			results = append(results, row)
+			for i, name := range varNames {
+				keyParts[i] = fmt.Sprint(row[name])
+			}
+			rows = append(rows, queryRow{bindings: row, sortKey: strings.Join(keyParts, "\x00")})
 			return nil
 		}
 		accept := func(fact ast.Atom) error {
@@ -1061,54 +1085,42 @@ func (e *Engine) Query(ctx context.Context, query string) (*QueryResult, error) 
 			if !repeatedVariablesAgree(shape.atom.Args, fact.Args) {
 				return nil
 			}
-			key := fmt.Sprintf("%v", fact)
-			if seen[key] {
+			if evalRules && !seen.Add(fact) {
 				return nil
 			}
-			seen[key] = true
 			return emit(fact)
 		}
 		// Stored facts first. EvalQuery only iterates PredToRules, so
 		// a predicate with no rules (EDB) never yields rows from
 		// evaluation alone.
-		if err := queryContext.Store.GetFacts(ast.NewQuery(shape.atom.Predicate), accept); err != nil {
+		if err := queryContext.Store.GetFacts(queryStorePattern(shape.atom), accept); err != nil {
 			errChan <- err
 			return
 		}
-		// Rule derivations not already materialised in the store
-		// (e.g. AutoEval off). With AutoEval on these duplicate the
-		// stored rows and are dropped by the dedup above.
-		// A merge lattice is the exception: top-down evaluation applies no
-		// merge, so it would return every row the fixpoint replaced. Its
-		// answer is the evaluated store.
-		if len(queryContext.PredToRules[shape.atom.Predicate]) > 0 && !isLattice(decl) {
-			if err := queryContext.EvalQuery(shape.atom, mode, unionfind.New(), accept); err != nil {
+		// Deferred rule derivations may add rows missing from the store.
+		if evalRules {
+			if err := queryContext.EvalQuery(shape.atom, mode, unionfind.New(), func(fact ast.Atom) error {
+				if !fact.IsGround() {
+					return ctx.Err()
+				}
+				return accept(fact)
+			}); err != nil {
 				errChan <- err
 				return
 			}
 		}
 		// Sort once after both sources are collected so store and
 		// derived rows interleave by value rather than by source.
-		varNames := make([]string, 0, len(shape.variables))
-		seenVar := make(map[string]bool, len(shape.variables))
-		for _, arg := range shape.atom.Args {
-			if v, ok := arg.(ast.Variable); ok {
-				if !seenVar[v.Symbol] {
-					seenVar[v.Symbol] = true
-					varNames = append(varNames, v.Symbol)
-				}
-			}
-		}
-		rowKey := func(row map[string]any) string {
-			parts := make([]string, len(varNames))
-			for i, name := range varNames {
-				parts[i] = fmt.Sprint(row[name])
-			}
-			return strings.Join(parts, "\x00")
-		}
-		sort.SliceStable(results, func(i, j int) bool {
-			return rowKey(results[i]) < rowKey(results[j])
+		sort.SliceStable(rows, func(i, j int) bool {
+			return rows[i].sortKey < rows[j].sortKey
 		})
+		var results []map[string]any
+		if len(rows) > 0 {
+			results = make([]map[string]any, len(rows))
+			for i, row := range rows {
+				results[i] = row.bindings
+			}
+		}
 		resultChan <- results
 	}()
 
@@ -1214,11 +1226,14 @@ func (e *Engine) GetStats() Stats {
 func (e *Engine) Clear() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.proofRevision++
 	e.store = newBaseStore()
 	e.factCount = 0
 	e.fileFacts = make(map[string][]ast.Atom)
 	e.idbBase = nil
-	e.dirtyAll, e.dirtyRemoval, e.dirtyPreds = false, false, nil
+	// Clearing leaves an unevaluated store. Program facts and rules with no
+	// base prerequisites may still answer a deferred query.
+	e.dirtyAll, e.dirtyRemoval, e.dirtyPreds = e.programInfo != nil, false, nil
 	e.derivedReadErr = nil
 	e.lastUpdate = time.Now()
 
@@ -1248,6 +1263,7 @@ func (e *Engine) Clear() {
 func (e *Engine) Reset() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.proofRevision++
 	e.store = newBaseStore()
 	e.factCount = 0
 	e.fileFacts = make(map[string][]ast.Atom)
@@ -1288,7 +1304,32 @@ type queryShape struct {
 	variables []queryVariable
 }
 
+// Narrow the scan by its first constant. Apply the other filters in the
+// context-aware callback so a scan can stop even when no row passes them.
+func queryStorePattern(atom ast.Atom) ast.Atom {
+	bound := -1
+	for i, arg := range atom.Args {
+		switch arg.(type) {
+		case ast.Constant:
+			if bound >= 0 {
+				pattern := ast.NewQuery(atom.Predicate)
+				pattern.Args[bound] = atom.Args[bound]
+				return pattern
+			}
+			bound = i
+		case ast.Variable:
+		default:
+			return ast.NewQuery(atom.Predicate)
+		}
+	}
+	return atom
+}
+
 func parseQueryShape(query string) (*queryShape, error) {
+	return parseQueryShapeContext(context.Background(), query)
+}
+
+func parseQueryShapeContext(ctx context.Context, query string) (*queryShape, error) {
 	clean := strings.TrimSpace(query)
 	if clean == "" {
 		return nil, fmt.Errorf("empty query")
@@ -1301,10 +1342,13 @@ func parseQueryShape(query string) (*queryShape, error) {
 		clean = strings.TrimSpace(clean[:len(clean)-1])
 	}
 
-	atom, err := ParseAtom(clean)
+	atom, err := ParseAtomContext(ctx, clean)
 	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Attempt again with a trailing period
-		atom, err = ParseAtom(clean + ".")
+		atom, err = ParseAtomContext(ctx, clean+".")
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse query %q: %w", query, err)
 		}
@@ -1376,15 +1420,15 @@ func repeatedVariablesAgree(queryArgs, factArgs []ast.BaseTerm) bool {
 	if len(queryArgs) != len(factArgs) {
 		return false
 	}
-	seen := make(map[string]string, len(queryArgs))
+	seen := make(map[string]ast.BaseTerm, len(queryArgs))
 	for i, qarg := range queryArgs {
 		variable, ok := qarg.(ast.Variable)
 		if !ok || variable.Symbol == "_" {
 			continue
 		}
-		key := factArgs[i].String()
+		key := factArgs[i]
 		if prev, dup := seen[variable.Symbol]; dup {
-			if prev != key {
+			if !prev.Equals(key) {
 				return false
 			}
 			continue

@@ -166,8 +166,11 @@ ExplainTrace(trace)
   for each root in RootNodes:
     explainNode(root, depth=0)
       if depth > maxDepth: omit marker
-      if SourceEDB: "base fact"
-      else: fact + rule explanation + "Because:" children
+      display the typed spelling supplied by the recorder when available
+      label EDB as a base fact and IDB with the rule that fired
+      display negated premises as absent and missing provenance as unavailable
+      mark a partial derivation even if some premises are known
+      render recorded children
   footer: facts examined + duration if showDetails
 ```
 

@@ -22,6 +22,15 @@ package clauses via repository search); files marked unread were not.
 
 ## Wired and reachable from this package
 
+- `/why` dispatches the exact requested expression to a single trace fetch and
+  processes success or failure through `Update`
+  (`cmd/nerd/chat/commands.go:204`, `cmd/nerd/chat/commands_handlers_evolution.go:73`,
+  `cmd/nerd/chat/model_lifecycle.go:220`, `cmd/nerd/chat/model_update.go:101`).
+- Chat delivers backend traces to the Glass Box through `SetTraceMangle`
+  (`cmd/nerd/chat/model_update.go:116`, `cmd/nerd/ui/splitpane.go:113`). The
+  pane uses the adapted proof for tree rendering and clipboard copies
+  (`cmd/nerd/ui/splitpane.go:286`, `:715`).
+
 - Bare `nerd` → `RunE` → workspace chdir → `chat.RunInteractiveChat`
   (`main.go:148-175`); the only subpackage import is `chat`
   (`main.go:56-71`). `--disable-system-shard` flows into

@@ -139,7 +139,7 @@ func (k *RealKernel) applyExtensionalDeltaLocked(pred string) (removed, added []
 	// row supports the removed atom only when the two are the same atom;
 	// anything else is a real replacement, reported below with the additions.
 	aliasCapable := x.aliasRows[pred] > 0
-	var taken map[string]ast.Atom
+	var taken atomSet
 	for _, row := range x.delta.removed[pred] {
 		atom := row.atom.atom
 		if row.atom.program != k.programInfo || k.programInfo == nil {
@@ -150,22 +150,21 @@ func (k *RealKernel) applyExtensionalDeltaLocked(pred string) (removed, added []
 		if remover.Remove(atom) {
 			removed = append(removed, atom)
 			if aliasCapable || hostAliasCapable(row.fact) {
-				if taken == nil {
-					taken = make(map[string]ast.Atom)
+				if taken.s == nil {
+					taken = newAtomSet()
 				}
-				taken[atom.String()] = atom
+				taken.add(atom)
 			}
 		}
 	}
-	if len(taken) > 0 {
+	if taken.s != nil {
 		kept := newAtomSet()
 		for key, f := range x.eachRow(pred) {
 			atom, err := k.edbAtomLocked(pred, key, f)
 			if err != nil {
 				return removed, added, err
 			}
-			prev, shared := taken[atom.String()]
-			if shared && prev.Equals(atom) && k.store.Add(atom) {
+			if taken.has(atom) && k.store.Add(atom) {
 				// The atom was never gone as far as the EDB is concerned.
 				kept.add(atom)
 			}

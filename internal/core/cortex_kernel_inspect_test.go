@@ -2,6 +2,8 @@ package core
 
 import (
 	"testing"
+
+	"codenerd/internal/types"
 )
 
 // twoShardCortex is a Cortex whose shards each own one base predicate and
@@ -78,9 +80,33 @@ func TestCortexKernel_TraceQueryReadsWhereTheQueryReads(t *testing.T) {
 	if len(trace.AllNodes) < len(trace.RootNodes) {
 		t.Errorf("AllNodes (%d) misses roots (%d)", len(trace.AllNodes), len(trace.RootNodes))
 	}
+	seenIDs := make(map[string]bool)
+	for _, node := range trace.AllNodes {
+		if seenIDs[node.ID] {
+			t.Errorf("merged traces have a duplicate node ID %s", node.ID)
+		}
+		if node.ParentID != "" && !seenIDs[node.ParentID] {
+			t.Errorf("node %s points to missing parent %s", node.ID, node.ParentID)
+		}
+		seenIDs[node.ID] = true
+	}
 	single, err := catchAll.kernel.TraceQuery(t.Context(), "gamma")
 	if err != nil || len(single.RootNodes) != 1 {
 		t.Fatalf("the catch-all's own trace = %v, %v; the fixture needs one root there", single, err)
+	}
+}
+
+func TestCortexKernel_TraceQuestionMarkQueryUsesOwner(t *testing.T) {
+	t.Parallel()
+	c, _, _ := twoShardCortex(t)
+	const query = "? beta(X)."
+	rows, err := c.Query(query)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("owner query returned %v, %v, want one result", rows, err)
+	}
+	trace, err := c.TraceQuery(t.Context(), query)
+	if err != nil || len(trace.RootNodes) != 1 || trace.RootNodes[0].FactText != "beta(/b)." {
+		t.Fatalf("owner trace returned %v, %v, want proof for beta(/b)", trace, err)
 	}
 }
 
@@ -149,5 +175,41 @@ func TestShadowKernel_OnTheCortexHoldsEveryShardsFacts(t *testing.T) {
 	}
 	if rows, _ := other.kernel.Query("beta"); len(rows) != 1 {
 		t.Errorf("a commit's retraction must reach the owner's shard; it holds %d beta rows", len(rows))
+	}
+}
+
+func TestCortexKernel_TraceDeduplicatesOnlyEqualTypedRoots(t *testing.T) {
+	t.Parallel()
+	c, first, second := twoShardCortex(t)
+	// Both shards can derive the same Name. Only the second shard derives the
+	// String with the same decoded Go value.
+	for _, fact := range []Fact{
+		{Predicate: "beta", Args: []any{MangleAtom("/a")}},
+		{Predicate: "beta", Args: []any{types.MangleString("/a")}},
+	} {
+		if err := c.Assert(fact); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Both shards also emit two same-hash but distinct numeric facts.
+	for _, shard := range []*KernelShard{first, second} {
+		shard.kernel.AppendPolicy("gamma(0). gamma(0.0).")
+	}
+	trace, err := c.TraceQuery(t.Context(), "gamma(X)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{
+		"gamma(/a).": true, `gamma("/a").`: true, "gamma(/b).": true,
+		"gamma(0).": true, "gamma(0.0).": true,
+	}
+	for _, root := range trace.RootNodes {
+		if !want[root.FactText] {
+			t.Errorf("unexpected or repeated root %s", root.FactText)
+		}
+		delete(want, root.FactText)
+	}
+	if len(want) > 0 {
+		t.Errorf("missing typed roots %v", want)
 	}
 }

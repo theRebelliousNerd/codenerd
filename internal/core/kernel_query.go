@@ -81,6 +81,12 @@ func (k *RealKernel) Query(predicate string) ([]Fact, error) {
 // parser. Kernel lock acquisition, evaluation and external callbacks remain
 // synchronous; this is not a hard wall-clock bound for arbitrary kernel work.
 func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact, error) {
+	return k.queryContext(ctx, predicate, nil)
+}
+
+// inspect receives the exact store atoms under exclusive kernel ownership.
+// External results replace store rows and have no corresponding store atoms.
+func (k *RealKernel) queryContext(ctx context.Context, predicate string, inspect func([]Fact, []ast.Atom) error) ([]Fact, error) {
 	// A nil receiver is an error, not a crash. Query is reached through
 	// interfaces (core.Kernel, world.FactQuerier, the shadow-mode querier), and
 	// a nil *RealKernel stored in one of those is a NON-nil interface, so a
@@ -115,19 +121,23 @@ func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact
 	if err := k.ensureEvaluated(); err != nil {
 		return nil, err
 	}
-	k.mu.RLock()
+	lock, unlock := k.mu.RLock, k.mu.RUnlock
+	if inspect != nil {
+		lock, unlock = k.mu.Lock, k.mu.Unlock
+	}
+	lock()
 	if !k.initialized && k.programInfo != nil {
 		// Cleared kernel: the program survived but the EDB was wiped.
 		// Re-evaluate lazily instead of erroring. A never-booted kernel
 		// (no programInfo) has nothing to evaluate and still errors below.
-		k.mu.RUnlock()
+		unlock()
 		k.factsDirty.Store(true)
 		if err := k.ensureEvaluated(); err != nil {
 			return nil, err
 		}
-		k.mu.RLock()
+		lock()
 	}
-	defer k.mu.RUnlock()
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -145,6 +155,14 @@ func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact
 
 	queryDeclExternal := false
 	results := make([]Fact, 0)
+	var atoms []ast.Atom
+	collect := func(a ast.Atom) error {
+		results = append(results, atomToFact(a))
+		if inspect != nil {
+			atoms = append(atoms, a)
+		}
+		return nil
+	}
 
 	// Get the predicate symbol from the program
 	if k.programInfo == nil {
@@ -163,8 +181,9 @@ func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact
 			predicateFound = true
 			queryDeclExternal = d.IsExternal()
 			k.store.GetFacts(queryPattern.atom, func(a ast.Atom) error {
-				fact := atomToFact(a)
-				results = append(results, fact)
+				if atomMatchesQueryPattern(a, queryPattern.atom) {
+					return collect(a)
+				}
 				return nil
 			})
 		}
@@ -176,10 +195,8 @@ func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact
 				matchedDecls++
 				perArityCount := 0
 				k.store.GetFacts(ast.NewQuery(pred), func(a ast.Atom) error {
-					fact := atomToFact(a)
-					results = append(results, fact)
 					perArityCount++
-					return nil
+					return collect(a)
 				})
 				logging.KernelDebug("Query: decl %s/%d -> %d facts", pred.Symbol, pred.Arity, perArityCount)
 			}
@@ -193,10 +210,8 @@ func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact
 				matchedDecls++
 				perArityCount := 0
 				k.store.GetFacts(ast.NewQuery(pred), func(a ast.Atom) error {
-					fact := atomToFact(a)
-					results = append(results, fact)
 					perArityCount++
-					return nil
+					return collect(a)
 				})
 				logging.KernelDebug("Query: decl %s/%d -> %d facts", pred.Symbol, pred.Arity, perArityCount)
 			}
@@ -209,6 +224,7 @@ func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact
 			return nil, verr
 		}
 		results = vsFacts
+		atoms = nil
 	}
 
 	if !predicateFound {
@@ -231,6 +247,11 @@ func (k *RealKernel) QueryContext(ctx context.Context, predicate string) ([]Fact
 		logging.KernelDebug("Query: predicate=%s returned %d results", predicate, len(results))
 	}
 	logging.Audit().KernelQuery(predicate, len(results), elapsed.Milliseconds())
+	if inspect != nil {
+		if err := inspect(results, atoms); err != nil {
+			return nil, err
+		}
+	}
 	return results, nil
 }
 
@@ -251,9 +272,10 @@ func parseQueryPatternDetails(query string) parsedQueryPattern {
 
 func parseQueryPatternDetailsContext(ctx context.Context, query string) (parsedQueryPattern, error) {
 	parsed := parsedQueryPattern{predicate: query}
-	if idx := strings.Index(query, "("); idx > 0 {
-		parsed.predicate = strings.TrimSpace(query[:idx])
-		if atom, err := mangle.ParseAtomContext(ctx, query); err == nil {
+	if strings.Index(query, "(") > 0 {
+		parsed.predicate = barePredicate(query)
+		atomText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "?"))
+		if atom, err := mangle.ParseAtomContext(ctx, atomText); err == nil {
 			parsed.predicate = atom.Predicate.Symbol
 			parsed.atom = atom
 			parsed.hasPattern = true
@@ -267,13 +289,21 @@ func parseQueryPatternDetailsContext(ctx context.Context, query string) (parsedQ
 // atomMatchesQueryPattern filters before converting to Fact. Public Fact
 // readback intentionally represents both Mangle names and strings as Go
 // strings, so filtering after atomToFact would erase the distinction between
-// /alice and "alice". Constant.Equals preserves Mangle's type identity.
+// /alice and "alice". Repeated named variables must also bind to the same
+// typed term. The fact store treats each variable position as a wildcard.
 func atomMatchesQueryPattern(atom, pattern ast.Atom) bool {
 	if atom.Predicate != pattern.Predicate || len(atom.Args) != len(pattern.Args) {
 		return false
 	}
 	for i, patternArg := range pattern.Args {
-		if _, wildcard := patternArg.(ast.Variable); wildcard {
+		if variable, ok := patternArg.(ast.Variable); ok {
+			if variable.Symbol != "_" {
+				for earlier, term := range pattern.Args[:i] {
+					if variable.Equals(term) && !atom.Args[earlier].Equals(atom.Args[i]) {
+						return false
+					}
+				}
+			}
 			continue
 		}
 		if !patternArg.Equals(atom.Args[i]) {
@@ -361,6 +391,9 @@ func (k *RealKernel) QueryCallback(predicate string, cb func(Fact) error) error 
 				}
 			} else {
 				if err := k.store.GetFacts(queryPattern.atom, func(a ast.Atom) error {
+					if !atomMatchesQueryPattern(a, queryPattern.atom) {
+						return nil
+					}
 					fact := atomToFact(a)
 					if err := cb(fact); err != nil {
 						return err

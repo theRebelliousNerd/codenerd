@@ -13,6 +13,34 @@ kernel operation. Exit: a real spawner catalog query stops while another reader
 holds the parser; temporary facts and reservations are reclaimed, a healthy
 follow-up succeeds, and ordinary/literal-type query controls remain green.
 
+## Query variable identity (GAP-CORE-REPEATED-QUERY-VARIABLE)
+
+A repeated named variable binds to the same typed term at every occurrence
+in a query atom. An anonymous underscore can match independently at each
+position. Stored and live external results must enforce that constraint before
+conversion to the public Fact view. The optional leading question mark in
+an atom query must preserve both predicate routing and variable bindings.
+
+## Exact query traces (GAP-CORE-RECORDED-TRACE)
+
+The kernel query trace explains each materialized result using its exact typed
+Mangle atom and a recorded evaluation of its upstream rule slice. Query reads
+and proof recording share kernel ownership so an intervening write cannot lend
+support to an older result. A base leaf must be an exact retained row or program
+fact, even when its predicate also has rules. The trace exposes missing or
+partial evidence when a complete proof is unavailable, including query-time
+external results and derivations that require replaying an external predicate.
+Trace and Explain reuse a slice within a completed evaluation. Explicit
+evaluation of staged facts starts a new proof epoch. While a write is staged,
+Trace marks evidence unavailable and Explain cannot replay against the older
+query store.
+
+Trace and Explain validate the typed atoms in each displayed derivation against
+its recorded firing. Explain preserves every valid proof returned within its
+requested limits. Evidence whose typed witnesses cannot be verified is omitted.
+The Cortex merges trace roots using exact typed atom equality before discarding
+the internal representation. Public Query retains its existing row identity.
+
 # core internals
 
 Verified 2026-09-21 against commit `3463477` (`main`). All line references
@@ -34,6 +62,19 @@ are to `internal/core/kernel_facts.go`, `kernel_eval.go`, `kernel_query.go`,
 4. `Retract` (`kernel_facts.go:570-625`) removes by the same canonical keying.
    Facts live in a `newFactStore` map (`kernel_facts.go:89-113`) of `Fact`
    values (`kernel_facts.go:28-38`).
+
+### Incremental evaluation and retained support
+
+Incremental evaluation must preserve an extensional atom while any retained
+EDB row admits to it. During a batch retraction it must track every removed
+atom separately under Mangle equality, including atoms with identical printed
+forms. Derived predicates must agree with a full fixpoint after the batch.
+
+When the extensional delta checks for retained aliases, it tracks removed
+atoms in a Mangle equality set and restores exactly those it finds among the
+current EDB rows. Restored atoms are removed from the delta passed to DRed
+(`internal/core/kernel_edb_delta.go:125`, `:156`, `:167`, `:172`,
+`internal/core/kernel_eval_dred.go:504`).
 
 ## Typed admission and the /name tolerance (kernel_fact_decl.go)
 

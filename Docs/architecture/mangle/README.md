@@ -14,9 +14,10 @@ rederived on recovery, preserving explicitly asserted rule-head bases
 (`internal/mangle/engine_rederive.go:150`, `:160`, `:173`). The guard is called by
 `Query`, `GetFacts` and `AtomStrings`; their errorless compatibility wrappers
 return no rows (`internal/mangle/engine.go:925`, `:1086`, `:1119`, `:1450`).
-Successful deferred evaluation and the proof tracer's caller-owned cache remain
-separate contracts. The requirement, current implementation and regression scope
-are in `INTERNALS.md`, `GAP-MANGLE-FAILED-BATCH-READINESS`.
+The readiness contract and its regression scope are in `INTERNALS.md`,
+`GAP-MANGLE-FAILED-BATCH-READINESS`. Proof explanation uses recorded rule firings
+and caches by engine revision (`internal/mangle/proof_tree.go:73`;
+`internal/mangle/proof_snapshot.go:171`).
 
 ## Layout
 
@@ -26,7 +27,7 @@ are in `INTERNALS.md`, `GAP-MANGLE-FAILED-BATCH-READINESS`.
 | `internal/mangle/lsp.go` (1,019) | `LSPServer`: regex-based `.mg` indexer; completion, hover, definition, diagnostics |
 | `internal/mangle/schema_validator.go` (598) | `SchemaValidator`: Decl-gated validation for hand-written and learned rules |
 | `internal/mangle/grammar.go` (794) | `AtomValidator` + `RepairLoop`: atom shape/type checks and model-prompt repair |
-| `internal/mangle/proof_tree.go` (502) | `ProofTreeTracer`: derivation traces with ASCII/JSON rendering |
+| `internal/mangle/proof_tree.go`, `internal/mangle/proof_snapshot.go` | `ProofTreeTracer`: recorded derivation traces with ASCII/JSON rendering |
 | `internal/mangle/parse_lock.go` (71) | Serializes parser entry; the upstream parser is not goroutine-safe |
 | `internal/mangle/simd.go` (29) | Build-tagged SIMD probe; scalar fallback is the real path |
 | `internal/mangle/synth/` (5 source files) | `CompileSpec`: pattern IR → Mangle text, with sanity + semantic gates |
@@ -73,8 +74,9 @@ the proof-tree tracer.
   call in the package is the injected `LLMClient.Complete`
   (`feedback/loop.go:199`).
 - `Query` requires the queried predicate to have a `Decl` and errors otherwise
-  (`engine.go:884-888`); it merges stored rows with fresh derivations, dedups,
-  sorts, and gives up after a 5s default timeout (`engine.go:904-917,961-999`).
+  (`internal/mangle/engine.go:977`). `Query` uses the completed fixpoint for
+  materialized predicates and evaluates rules top-down for deferred queries
+  (`internal/mangle/engine.go:991`, `:1102`).
 - The parser Fork accepts tab-indented continuation blocks; the sanitizer
   exists because model output routinely violates this and other atom rules.
 

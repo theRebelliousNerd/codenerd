@@ -17,7 +17,6 @@ func TestProofTreeTracer_TraceQuery(t *testing.T) {
 	}
 
 	// 2. Define Schema & Rules
-	// We use a simplified rule for 'impacted' to match the hardcoded logic in proof_tree.go
 	schema := `
 	Decl dependency_link(File, Dep, Type) descr [mode("-", "-", "-")].
 	Decl impacted(File) descr [mode("-")].
@@ -36,7 +35,7 @@ func TestProofTreeTracer_TraceQuery(t *testing.T) {
 
 	// 4. Trace
 	tracer := NewProofTreeTracer(engine)
-	tracer.IndexRules() // Populate ruleIndex from ProgramInfo for premise discovery
+	tracer.IndexRules()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -67,7 +66,6 @@ func TestProofTreeTracer_TraceQuery(t *testing.T) {
 	}
 
 	// Verify Children (Premises)
-	// findPremises for 'impacted' looks for body predicates from ProgramInfo rules
 	if len(root.Children) != 1 {
 		t.Fatalf("Expected 1 child (premise), got %d", len(root.Children))
 	}
@@ -152,9 +150,6 @@ func TestNewProofTreeTracer(t *testing.T) {
 		t.Errorf("Expected maxCache to be 100, got %d", tracer.maxCache)
 	}
 
-	if tracer.ruleIndex == nil {
-		t.Errorf("Expected ruleIndex map to be initialized, but it was nil")
-	}
 }
 
 func TestDerivationTrace_RenderJSON(t *testing.T) {

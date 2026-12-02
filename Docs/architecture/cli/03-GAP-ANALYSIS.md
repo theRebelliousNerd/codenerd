@@ -11,6 +11,27 @@ supersedes: []
 
 This matrix records accepted, source-grounded implementation obligations. It is an incremental census; the remaining CLI portfolio is still being audited and is not declared complete.
 
+## Required contract: Glass Box trace evidence
+
+The derivation pane and its clipboard output must preserve a backend node's
+typed fact spelling, evidence source, and any partial-proof status. Source and
+search filters must work on backend traces and compose with the existing pane
+filters.
+
+| Gap ID | Capability | Current state | Target state | Severity | Phase | Blocking dependencies | Exit criteria |
+|---|---|---|---|---|---|---|---|
+| GAP-CLI-TRACE-EVIDENCE | Glass Box trace fidelity | Backend evidence feeds the pane, clipboard formatter and combined filters (`cmd/nerd/ui/splitpane.go:133`, `:293`, `:570`, `:715`). | Required contract above | P1 | Closed, UI tests passed | Backend derivation trace | `TestLogicPanePreservesRecordedTraceEvidence` covers typed facts, all four evidence sources, partial status, pane rendering, clipboard formatting and filters (`cmd/nerd/ui/splitpane_test.go:81`). |
+
+An explicit `/why` executes the requested fact pattern or predicate once.
+Malformed input and kernel failures produce a chat error and complete that
+request's busy state. A successful empty result remains distinguishable from
+failure. The automatically populated pane uses bare predicates and retains
+the first empty result if its candidates yield no proof.
+
+| Gap ID | Capability | Current state | Target state | Severity | Phase | Blocking dependencies | Exit criteria |
+|---|---|---|---|---|---|---|---|
+| GAP-CLI-WHY-COMPLETION | Explain a requested pattern in chat | The command retains the exact pattern, the fetch validates it and calls the backend once, and `Update` clears loading on error and success (`cmd/nerd/chat/commands_handlers_evolution.go:73`, `cmd/nerd/chat/model_lifecycle.go:220`, `cmd/nerd/chat/model_update.go:101`). | `/why` completion and pane fallback contract above | P1 | Closed, focused verification passed | Kernel trace query | A real derivation reaches chat with exact literal spacing. Regressions verify errors, empty results, trace call counts and pane behavior (`cmd/nerd/chat/commands_why_test.go:48`, `:96`, `:114`). |
+
 ## Required contract: Local search evidence
 
 The slash search and the residual natural-language search must carry the literal

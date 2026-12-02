@@ -62,15 +62,28 @@ func ParseAtomContext(ctx context.Context, s string) (ast.Atom, error) {
 	if err != nil {
 		return atom, err
 	}
-	// The upstream parser accepts a prefix and silently drops the rest:
-	// `foo(1) garbage` parses as foo(1) with no error. In a logic kernel
-	// that turns a typo into a different rule, so verify the whole input
-	// was consumed by re-encoding the atom and comparing modulo whitespace
-	// and one statement-terminating period.
-	if !atomConsumesInput(s, atom) {
-		return ast.Atom{}, fmt.Errorf("mangle: trailing input after atom in %q", s)
+	if atomConsumesInput(s, atom) {
+		return atom, nil
 	}
-	return atom, nil
+	// A term parse accepts a prefix. A failed text comparison can also mean
+	// valid alternate spelling, such as the float 0.0 which prints as 0.
+	// Only one complete fact with the exact parsed atom can satisfy the check.
+	source := strings.TrimSpace(s)
+	if !strings.HasSuffix(source, ".") {
+		source += "."
+	}
+	unit, err := parse.Unit(strings.NewReader(source))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ast.Atom{}, ctxErr
+	}
+	// Unit inserts one synthetic empty package declaration for bare facts.
+	if err == nil && len(unit.Decls) == 1 && len(unit.Clauses) == 1 {
+		clause := unit.Clauses[0]
+		if clause.HeadTime == nil && len(clause.Premises) == 0 && clause.Transform == nil && clause.Head.Equals(atom) {
+			return atom, nil
+		}
+	}
+	return ast.Atom{}, fmt.Errorf("mangle: trailing input after atom in %q", s)
 }
 
 // atomConsumesInput reports whether atom accounts for all of s.

@@ -289,6 +289,20 @@ See [07-UI-PAGES-AND-OUTPUT.md](07-UI-PAGES-AND-OUTPUT.md).
 
 Critical components: `splitpane`, `diffview`, campaign/JIT/shard/autopoiesis pages, styles, render cache.
 
+The Glass Box passes through recorded fact text, rules and partial evidence
+from the kernel trace adapter. The tree and clipboard present EDB, IDB,
+absence and unknown as distinct sources. Source filtering uses the same
+labels, and search includes the displayed fact spelling.
+(`cmd/nerd/ui/splitpane.go:133`, `:293`, `:570`, `:633`, `:715`).
+
+`/why` preserves the input's literal spacing and validates the requested
+predicate or pattern before calling the trace backend once. The completion
+handler clears tracing status and reports either the explanation, an empty
+result, or an error. The automatic pane cascade uses bare predicates and
+retains a successful empty result when nothing matches.
+(`cmd/nerd/chat/commands_handlers_evolution.go:73`,
+`cmd/nerd/chat/model_lifecycle.go:220`, `cmd/nerd/chat/model_update.go:101`).
+
 ---
 
 ## 8. Safety model (CLI edge)

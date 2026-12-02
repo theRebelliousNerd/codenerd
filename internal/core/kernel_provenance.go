@@ -15,9 +15,9 @@ package core
 
 import (
 	"fmt"
-	"strings"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/mangle"
 
 	"codeberg.org/TauCeti/mangle-go/provenance"
 )
@@ -37,9 +37,9 @@ func (k *RealKernel) EnableProvenance() {
 func (k *RealKernel) DisableProvenance() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.proofs = proofSliceCache{}
 	if k.provenanceOn {
 		k.provenanceOn = false
-		k.proofs = proofSliceCache{}
 		logging.Kernel("Provenance DISABLED")
 	}
 }
@@ -70,6 +70,7 @@ type ExplainOptions struct {
 //
 // Returns ErrProvenanceDisabled if EnableProvenance() was not called.
 // Returns ErrNoProof if the goal is not derived in the current evaluation.
+// Returns ErrProofPendingEvaluation if staged writes cannot yet be replayed.
 func (k *RealKernel) Explain(goalStr string, opts ExplainOptions) ([]*provenance.ProofNode, error) {
 	// The proof describes the current evaluation, so bring it up to date.
 	if err := k.ensureEvaluated(); err != nil {
@@ -96,22 +97,21 @@ func (k *RealKernel) explainLocked(goalStr string, opts ExplainOptions) ([]*prov
 		return nil, err
 	}
 
-	// Parse the goal. The provenance API wants an ast.Atom, not a Fact —
-	// the Mangle parser handles the round-trip for us via parse.Unit.
-	parsed, err := parseUnit(strings.NewReader(goalStr + "."))
+	goal, err := mangle.ParseAtom(goalStr)
 	if err != nil {
 		return nil, fmt.Errorf("Explain: failed to parse goal %q: %w", goalStr, err)
 	}
-	if len(parsed.Clauses) == 0 {
-		return nil, fmt.Errorf("Explain: no clauses parsed from goal %q", goalStr)
+	if !goal.IsGround() {
+		return nil, fmt.Errorf("Explain: goal %q must be a ground atom", goalStr)
 	}
-	goal := parsed.Clauses[0].Head
-
 	slice, err := k.proofSliceLocked(goal)
 	if err != nil {
 		return nil, err
 	}
-	proofs, err := provenance.BuildFromRecording(slice.recorder, slice.store, goal, provenance.Options{
+	if !k.store.Contains(goal) {
+		return nil, provenance.ErrNoProof
+	}
+	proofs, err := mangle.BuildRecordedProofs(slice.recorder, slice.store, goal, provenance.Options{
 		MaxProofs: opts.MaxProofs,
 		MaxDepth:  opts.MaxDepth,
 	})
@@ -124,3 +124,7 @@ func (k *RealKernel) explainLocked(goalStr string, opts ExplainOptions) ([]*prov
 
 // ErrProvenanceDisabled is returned by Explain when provenance is off.
 var ErrProvenanceDisabled = fmt.Errorf("provenance recording is disabled; call EnableProvenance() first")
+
+// ErrProofPendingEvaluation is returned while the kernel's retained facts
+// contain changes not reflected in the evaluated store.
+var ErrProofPendingEvaluation = fmt.Errorf("proof unavailable while kernel evaluation is pending")

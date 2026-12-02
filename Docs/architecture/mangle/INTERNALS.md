@@ -8,6 +8,16 @@ full-input validation and exact atom semantics. Cancellation does not preempt an
 already running upstream parse. Exit: hold a unit reader inside the real parser,
 cancel atom waiters, prove the owner remains exclusive, and verify successful,
 malformed, trailing-input and concurrent parser controls under the race detector.
+Atom validation must also accept an integral float spelling such as `0.0`,
+which the parsed term prints the same way as `0`. Accept a noncanonical spelling
+only if a whole-unit parse yields exactly the same typed atom as a single fact.
+
+Status: implemented. `ParseAtomContext` uses the same serialized parser for its
+whole-input check (`internal/mangle/parse_lock.go:53`, `:75`). The engine query
+and tracer call it through their context-owned shape parser
+(`internal/mangle/engine.go:1332`; `internal/mangle/proof_tree.go:100`). The
+entry-point deadline regression holds the parser lock while both calls time
+out (`internal/mangle/engine_query_context_test.go:146`).
 
 # mangle internals — how the package works
 
@@ -15,6 +25,36 @@ Verified 2026-09-21 against commit `0f7253b`. Every section cites the code it
 describes; anything without a citation is the author's inference, not the code.
 
 ## Engine lifecycle (`engine.go`, 1,410 lines)
+
+### Querying a completed fixpoint
+
+GAP-MANGLE-QUERY-FIXPOINT: Use the successfully evaluated store as the
+answer to a query while the program and inputs are unchanged. Replaying rules
+through the top-down query evaluator duplicates materialized work and can
+interpret rules differently from fixpoint evaluation. Preserve the existing
+deferred-query path after a schema change, mutation or clear and for predicates
+explicitly declared deferred. Compute each answer's sort key once.
+Use constant arguments for indexed reads and require ground rule answers.
+Deduplication, repeated variables and asserted-row retention compare typed
+atoms, including a number and a float that print the same way.
+
+Exit: a query against a completed fixpoint returns its matching rows without
+scanning their rule premises. An aggregate query returns its materialized ground
+row. The ordinary query still reaches the premise store when evaluation was
+deferred. Cover the Clear and failed-mutation contracts with their existing
+regression suites.
+
+Status: implemented. `Query` tests derived-read readiness and reuses a complete
+store. It schedules top-down rule evaluation only when materialization is pending
+or the queried predicate declares `deferred()` (`internal/mangle/engine.go:984`,
+`:991`, `:1102`). Stored queries pass constant arguments to the index. The
+top-down callback discards non-ground answers (`:1096`, `:1102`, `:1309`).
+Typed stores and exact term equality preserve distinct answers and asserted
+rows (`:1088`, `:1419`; `internal/mangle/engine_rederive.go:220`, `:236`). The
+result sorter formats each binding once (`internal/mangle/engine.go:1053`,
+`:1069`).
+`TestQueryFixpoint_UsesCompletedStore` checks result values and premise scan
+counts (`internal/mangle/engine_query_fixpoint_test.go:24`).
 
 ### Failed mutation and derived-read readiness
 
@@ -30,8 +70,9 @@ remove the failure state; an empty batch or configuration toggle must not do so.
 
 Keep ordinary successful manual/deferred evaluation behavior, base assertions
 into rule-head predicates, gas limits, schema validation and all permission gates.
-The scope is the engine read APIs, not independently cached client results:
-`ProofTreeTracer` retains its documented caller-owned cache lifetime.
+The proof tracer gates rule-head queries on the same readiness check and
+invalidates its cache when the source revision changes
+(`internal/mangle/proof_snapshot.go:39`; `internal/mangle/proof_tree.go:89`).
 
 Exit: real-engine negation and gas-limit fixtures fail before the repair across
 query, stored-row, spelling and iterator read surfaces; accepted prefixes survive,
@@ -90,12 +131,11 @@ program is loaded — the name suggests a fuller pipeline than the one line it
 contains, but both funnel into `evalWithGasLimit` (556). `EvaluateRule`
 (`engine.go:1407-1409`), a single-rule evaluation helper, closes the file.
 
-`Query` (`engine.go:869-1016`) parses the query shape (`parseQueryShape`,
-`engine.go:1169-1205`), requires the queried predicate to have a `Decl` and
-errors otherwise (`engine.go:884-888`), then merges stored rows with fresh
-`EvalQuery` derivations, dedups, and sorts (`engine.go:961-999`), with a 5s
-default timeout (`engine.go:904-917`). Repeated variables must agree
-(`repeatedVariablesAgree`, `engine.go:1210-1230`). The read-only surface is
+`Query` requires a declaration of the queried predicate, parses with the caller's
+context, applies constants and repeated-variable constraints, and sorts accepted
+rows (`internal/mangle/engine.go:961`, `:977`, `:1082`, `:1114`). The top-down
+path unions fresh derivations with the stored rows for a deferred query
+(`internal/mangle/engine.go:1102`). The read-only surface is
 `GetFacts` (`engine.go:1019-1047`), `QueryFacts` (`engine.go:1340-1371`),
 `GetFactsSeq` (`engine.go:1374-1404`), `AtomStrings` (`engine.go:1054-1071`),
 `GetStats` (`engine.go:1074-1094`), and `GetProgramInfo` (`engine.go:1153-1157`);
@@ -179,19 +219,46 @@ JSON-wrapped reply sent its confidence and rationale to the sandbox compiler
 `AtomValidator`'s `shard_profile` spec mirrors its Decl: arity 3,
 `(AgentName /string, Type /name, KnowledgePath /string)` (`grammar.go`).
 
-## Proof trees (`proof_tree.go`, 502 lines)
+## Proof trees
 
-`ProofTreeTracer` (`proof_tree.go:51-59`) indexes rules by head predicate
-(`IndexRules`, 82-132), derives one node per fact (`buildDerivationNode`,
-223-253), classifies EDB vs IDB (`classifyFact`, 256-281), finds premises
-(`findPremises`, 306-340), and caches recent traces FIFO
-(`traces`/`traceOrder`/`maxCache`, with `ClearCache` at 391-399 and
-`GetCachedTrace` at 402-406). `TraceQuery` (139-220) is the entry point;
-`MaterializeToFacts` (352-375) reifies a trace as `derivation_trace` /
-`proof_tree_node` facts; `RenderASCII` (413-456) and `RenderJSON` (459-501)
-render it. The only production caller of the tracer is `nerd why`
-(`cmd/nerd/cmd_query.go:308-310`); the kernel's own `TraceQuery` method is a
-separate path — see WIRING-AND-NOT-BUILT.md.
+GAP-MANGLE-RECORDED-TRACE: A proof trace must show a ground query answer and
+only the premises of a recorded rule firing. Absence checks carry their own
+source and unavailable provenance is marked partial. Evaluation records only
+the query predicate's dependency closure on a snapshot. Its results are cached
+only for the current engine revision. A proof must preserve each atom’s type
+identity, including premises that share a hash with a different atom.
+
+Exit: a wildcard query over a rule with multiple alternatives, a nonleading
+join, and a negative premise shows only the ground answer, actual join rows,
+and the recorded absence. A change of a matching base fact invalidates the
+cache. Recursive and deep proofs terminate without inventing support.
+
+Status: implemented. `TraceQuery` maintains a FIFO by engine revision
+(`internal/mangle/proof_tree.go:73`). `proofSnapshot` copies relevant asserted
+rows and program facts under the engine read lock and retains the stratified
+order (`internal/mangle/proof_snapshot.go:29`, `:57`, `:118`). The recorded replay
+runs on the private store and uses typed ground atoms for query answers
+(`internal/mangle/proof_snapshot.go:154`, `:171`). For a completed fixpoint, the
+roots come from the live materialized store (`internal/mangle/proof_snapshot.go:44`,
+`:53`). Positive relational wildcards in plain clauses acquire fresh variables in
+the replay to retain their actual witnesses (`internal/mangle/proof_snapshot.go:134`).
+The builder verifies displayed premises against their typed firing records. The
+converter verifies base leaves and marks unrepresented evidence as partial
+(`internal/mangle/proof_identity.go:22`; `internal/mangle/proof_tree.go:143`).
+Both renderers expose absence, partial status and rule text
+(`internal/mangle/proof_tree.go:252`, `:301`). Explicitly deferred results
+without a firing record retain an unknown source (`internal/mangle/proof_snapshot.go:199`,
+`:213`; `internal/mangle/proof_recorded_test.go:77`).
+
+`TestProofTreeRecorded_UsesGroundWitnessesAndInvalidatesCache` covers alternative
+rules, nonleading joins, negation, wildcard queries and cache changes
+(`internal/mangle/proof_recorded_test.go:10`). Unrelated derivation work is
+excluded from the snapshot (`internal/mangle/proof_recorded_test.go:90`).
+The typed-identity regressions preserve mixed integer and float facts during
+query and retraction and reject a same-hash substitution in the recorder’s
+proof tree (`internal/mangle/proof_identity_test.go:14`, `:81`). The depth and recursion controls
+are in `internal/mangle/proof_limits_test.go:44` and `:65`. The fallback in
+`nerd why` calls the tracer (`cmd/nerd/cmd_query.go:307`, `:328`).
 
 ## LSP indexing (`lsp.go`, 1,019 lines)
 

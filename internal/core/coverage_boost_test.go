@@ -4,8 +4,6 @@ import (
 	"math"
 	"testing"
 	"time"
-
-	"codenerd/internal/mangle"
 )
 
 // =============================================================================
@@ -220,42 +218,6 @@ func TestConvertCoreFactToMangle_WhenCalled_ShouldPreserveFields(t *testing.T) {
 	}
 	if m.Timestamp.IsZero() {
 		t.Error("expected non-zero timestamp")
-	}
-}
-
-func TestFlattenTree_WhenSingleNode_ShouldReturnOne(t *testing.T) {
-	t.Parallel()
-	k := setupMockKernel(t)
-	node := &mangle.DerivationNode{
-		ID:       "root",
-		Children: make([]*mangle.DerivationNode, 0),
-	}
-	flat := k.flattenTree(node)
-	if len(flat) != 1 {
-		t.Errorf("expected 1 node, got %d", len(flat))
-	}
-}
-
-func TestFlattenTree_WhenNestedTree_ShouldFlattenAll(t *testing.T) {
-	t.Parallel()
-	k := setupMockKernel(t)
-
-	grandchild := &mangle.DerivationNode{
-		ID:       "grandchild",
-		Children: make([]*mangle.DerivationNode, 0),
-	}
-	child := &mangle.DerivationNode{
-		ID:       "child",
-		Children: []*mangle.DerivationNode{grandchild},
-	}
-	root := &mangle.DerivationNode{
-		ID:       "root",
-		Children: []*mangle.DerivationNode{child},
-	}
-
-	flat := k.flattenTree(root)
-	if len(flat) != 3 {
-		t.Errorf("expected 3 nodes, got %d", len(flat))
 	}
 }
 

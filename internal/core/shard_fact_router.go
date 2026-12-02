@@ -134,7 +134,8 @@ func (r *ShardFactRouter) RegisterOwner(shard *KernelShard, predicates []string)
 // consistent with cortex-level routing.
 func barePredicate(predicate string) string {
 	if idx := strings.Index(predicate, "("); idx > 0 {
-		return strings.TrimSpace(predicate[:idx])
+		name := strings.TrimSpace(predicate[:idx])
+		return strings.TrimSpace(strings.TrimPrefix(name, "?"))
 	}
 	return predicate
 }

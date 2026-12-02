@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -51,8 +52,11 @@ const (
 type DerivationNode struct {
 	Predicate  string
 	Args       []string
-	Source     string // "edb" (base fact) or "idb" (derived)
+	FactText   string
+	Source     string
 	Rule       string // The rule that derived this
+	Partial    bool
+	Note       string
 	Children   []*DerivationNode
 	Depth      int
 	Expanded   bool
@@ -102,7 +106,7 @@ type LogicPane struct {
 
 	// Search/filter functionality
 	SearchQuery  string // Current search query
-	FilterSource string // Filter by source: "" (all), "edb", "idb"
+	FilterSource string // Empty shows all sources.
 }
 
 // SetTraceMangle adapts a backend trace to the UI model
@@ -136,8 +140,11 @@ func convertMangleNodeToUI(node *mangle.DerivationNode) *DerivationNode {
 	uiNode := &DerivationNode{
 		Predicate: node.Fact.Predicate,
 		Args:      args,
-		Source:    string(node.Source), // "EDB" or "IDB"
-		Rule:      node.RuleName,
+		FactText:  node.FactText,
+		Source:    traceSource(string(node.Source)),
+		Rule:      cmp.Or(node.RuleText, node.RuleName),
+		Partial:   node.Partial,
+		Note:      node.Note,
 		Depth:     node.Depth,
 		Children:  make([]*DerivationNode, len(node.Children)),
 		// UI specific defaults
@@ -154,6 +161,23 @@ func convertMangleNodeToUI(node *mangle.DerivationNode) *DerivationNode {
 	}
 
 	return uiNode
+}
+
+func traceSource(source string) string {
+	source = strings.ToLower(source)
+	switch source {
+	case "edb", "idb", "absence":
+		return source
+	default:
+		return "unknown"
+	}
+}
+
+func (node *DerivationNode) partialText() string {
+	if node.Partial {
+		return " [partial]"
+	}
+	return ""
 }
 
 // NewLogicPane creates a new logic visualization pane with render caching
@@ -263,7 +287,10 @@ func (p *LogicPane) CopyTraceToClipboard() {
 	if p.CurrentTrace == nil || len(p.AllNodes) == 0 {
 		return
 	}
+	clipboard.WriteAll(p.traceText())
+}
 
+func (p *LogicPane) traceText() string {
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Query: %s\n", p.CurrentTrace.Query))
 	sb.WriteString(fmt.Sprintf("Total Facts: %d\n", p.CurrentTrace.TotalFacts))
@@ -274,17 +301,18 @@ func (p *LogicPane) CopyTraceToClipboard() {
 	writeNodeText = func(node *DerivationNode) {
 		indent := strings.Repeat("  ", node.Depth)
 
-		sourceStr := "[EDB]"
-		if node.Source == "idb" {
-			sourceStr = "[IDB]"
+		fact := node.FactText
+		if fact == "" {
+			fact = node.Predicate
+			if len(node.Args) > 0 {
+				fact += "(" + strings.Join(node.Args, ", ") + ")"
+			}
 		}
-
-		argsStr := ""
-		if len(node.Args) > 0 {
-			argsStr = "(" + strings.Join(node.Args, ", ") + ")"
+		source := strings.ToUpper(traceSource(node.Source))
+		fmt.Fprintf(&sb, "%s[%s] %s%s\n", indent, source, fact, node.partialText())
+		if node.Note != "" {
+			fmt.Fprintf(&sb, "%s  %s\n", indent, node.Note)
 		}
-
-		sb.WriteString(fmt.Sprintf("%s%s %s%s\n", indent, sourceStr, node.Predicate, argsStr))
 
 		if node.Rule != "" {
 			sb.WriteString(fmt.Sprintf("%s  <- %s\n", indent, node.Rule))
@@ -299,7 +327,7 @@ func (p *LogicPane) CopyTraceToClipboard() {
 		writeNodeText(root)
 	}
 
-	clipboard.WriteAll(sb.String())
+	return sb.String()
 }
 
 // SetActivationThreshold sets the threshold to a specific value
@@ -555,14 +583,15 @@ func (p *LogicPane) applyFilters() {
 		}
 
 		// Apply source filter
-		if p.FilterSource != "" && node.Source != p.FilterSource {
+		if p.FilterSource != "" && traceSource(node.Source) != p.FilterSource {
 			continue
 		}
 
 		// Apply search query (case-insensitive)
 		if p.SearchQuery != "" {
 			query := strings.ToLower(p.SearchQuery)
-			predicateMatch := strings.Contains(strings.ToLower(node.Predicate), query)
+			factMatch := strings.Contains(strings.ToLower(node.FactText), query) ||
+				strings.Contains(strings.ToLower(node.Predicate), query)
 			argsMatch := false
 			for _, arg := range node.Args {
 				if strings.Contains(strings.ToLower(arg), query) {
@@ -572,7 +601,7 @@ func (p *LogicPane) applyFilters() {
 			}
 			ruleMatch := strings.Contains(strings.ToLower(node.Rule), query)
 
-			if !predicateMatch && !argsMatch && !ruleMatch {
+			if !factMatch && !argsMatch && !ruleMatch {
 				continue
 			}
 		}
@@ -600,14 +629,15 @@ func (p *LogicPane) SetSearchQuery(query string) {
 	p.Viewport.SetContent(p.renderContent())
 }
 
-// SetFilterSource sets the source filter ("", "edb", or "idb") and reapplies filters
+// SetFilterSource sets or clears the evidence source filter and reapplies filters.
 func (p *LogicPane) SetFilterSource(source string) {
-	// Normalize source to lowercase
 	source = strings.ToLower(source)
-	if source != "" && source != "edb" && source != "idb" {
-		return // Invalid source
+	switch source {
+	case "", "edb", "idb", "absence", "unknown":
+		p.FilterSource = source
+	default:
+		return
 	}
-	p.FilterSource = source
 	p.applyFilters()
 	p.Viewport.SetContent(p.renderContent())
 }
@@ -703,9 +733,14 @@ func (p *LogicPane) writeNode(sb *strings.Builder, node *DerivationNode, selecte
 	}
 
 	// Source indicator
-	sourceIndicator := "📊" // EDB (base fact)
-	if node.Source == "idb" {
-		sourceIndicator = "⚡" // IDB (derived)
+	sourceIndicator := "?"
+	switch traceSource(node.Source) {
+	case "edb":
+		sourceIndicator = "📊"
+	case "idb":
+		sourceIndicator = "⚡"
+	case "absence":
+		sourceIndicator = "¬"
 	}
 
 	// Activation bar
@@ -727,12 +762,6 @@ func (p *LogicPane) writeNode(sb *strings.Builder, node *DerivationNode, selecte
 		argsStyle = argsStyle.Background(p.Styles.Theme.Container())
 	}
 
-	// Format predicate with args
-	argsStr := ""
-	if len(node.Args) > 0 {
-		argsStr = "(" + strings.Join(node.Args, ", ") + ")"
-	}
-
 	sb.WriteString(indent)
 	sb.WriteString(connector)
 	sb.WriteString(" ")
@@ -741,12 +770,20 @@ func (p *LogicPane) writeNode(sb *strings.Builder, node *DerivationNode, selecte
 	sb.WriteString(sourceIndicator)
 	sb.WriteString(" ")
 	// Custom rendering for specific predicates (e.g., clickable links)
-	if node.Predicate == "link" && len(node.Args) == 2 {
+	if node.FactText != "" {
+		sb.WriteString(predStyle.Render(node.FactText))
+	} else if node.Predicate == "link" && len(node.Args) == 2 {
 		hyperlink := formatHyperlink(node.Args[0], node.Args[1])
 		sb.WriteString(hyperlink)
 	} else {
 		sb.WriteString(predStyle.Render(node.Predicate))
-		sb.WriteString(argsStyle.Render(argsStr))
+		if len(node.Args) > 0 {
+			sb.WriteString(argsStyle.Render("(" + strings.Join(node.Args, ", ") + ")"))
+		}
+	}
+	sb.WriteString(node.partialText())
+	if node.Note != "" {
+		sb.WriteString(" (" + node.Note + ")")
 	}
 
 	if p.ShowActivation && activationBar != "" {
@@ -780,6 +817,7 @@ func (p *LogicPane) renderLegend() string {
 	} else {
 		legend = "📊 Base Fact (EDB)  │  ⚡ Derived (IDB)  │  ▶ Expand  │  ▼ Collapse"
 	}
+	legend += "\n¬ Absence │ ? Unknown"
 
 	if p.ShowActivation {
 		if vpWidth < 60 {

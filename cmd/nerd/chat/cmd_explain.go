@@ -2,9 +2,7 @@
 //
 // /explain <goal-fact> renders a proof tree for a derived fact using the
 // Codeberg mangle-go fork's DerivationRecorder (the "full provenance"
-// mode). Unlike /why (which uses a heuristic post-hoc tracer), /explain
-// captures derivation events DURING evaluation, so let-transforms and
-// aggregations are explained correctly.
+// mode). /explain exposes bounded proof alternatives for the current goal.
 //
 // The answer is a core.ExplanationEnvelope: bounded by the `explain` config
 // section, stamped with the program digest and recorder generation it
@@ -15,10 +13,8 @@
 //	/explain next_action(/generate_tool)
 //	/explain "permitted(/edit, \"main.go\")"
 //
-// Side effect: enables kernel provenance recording if it's off, and
-// forces a re-evaluation so the recorder captures the current pass.
-// Subsequent evaluations also pay the recorder cost until provenance
-// is explicitly disabled with /explain-off.
+// Enabling provenance allows on-demand recording of the goal’s dependency
+// slice. Subsequent requests can reuse that recording until evaluation changes.
 package chat
 
 import (
@@ -52,7 +48,7 @@ func renderExplainProofs(goal string, proofs []*provenance.ProofNode, status map
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("## /explain %s\n\n", goal))
 	if len(proofs) == 0 {
-		sb.WriteString("_No proofs found — either the fact was never derived, or provenance was off when it was derived. Try `/explain` again after the next eval cycle._\n")
+		sb.WriteString("_No proofs found for this goal in the current evaluation._\n")
 		return sb.String()
 	}
 	for i, p := range proofs {

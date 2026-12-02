@@ -19,6 +19,10 @@ import "fmt"
 //
 // Caller holds k.mu.
 func (k *RealKernel) settleEvaluationLocked(err error) {
+	// Explicit evaluation can publish staged rows without a dirty generation
+	// change. Recordings belong to the previous completed evaluation.
+	k.proofs = proofSliceCache{}
+	k.recorderEpoch.seenProgram = nil
 	k.evalErr = err
 	if err != nil {
 		k.factsDirty.Store(true)

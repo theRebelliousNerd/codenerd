@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"codeberg.org/TauCeti/mangle-go/factstore"
@@ -9,27 +10,6 @@ import (
 	"codenerd/internal/mangle"
 )
 
-// The defect these guard (F-WHY-1, observed live): `nerd why` classified every
-// predicate it did not recognise as EDB, and buildDerivationNode only recurses
-// into premises for IDB facts. So a genuinely derived fact rendered as a bare
-// one-line leaf with no chain.
-//
-// Two independent causes, both fixed here:
-//  1. classifyFact consulted only the hand-maintained rule_metadata /
-//     is_edb_predicate facts in the .mg corpus. Anything added after that list
-//     was written fell through to the EDB default.
-//  2. findPremises switched over four hardcoded rule names out of the hundreds
-//     in the corpus. Every other rule produced no premises even when correctly
-//     classified as IDB.
-//
-// Live symptom: project_write_protected, derived at policy/projectdoc.mg:10,
-// printed "[EDB]" with no supporting facts. A glass box you cannot see through
-// is worse than none, because it still reads as an answer.
-
-// newTracedKernel builds a kernel holding only the given program, so a
-// classification result is attributable to that program rather than to
-// whichever of the 244 corpus .mg files happens to declare a similarly named
-// predicate. Same construction shape as TestKernelQueryPatternFiltering.
 func newTracedKernel(t *testing.T, program string, facts []Fact) *RealKernel {
 	t.Helper()
 
@@ -57,93 +37,159 @@ Decl derived_thing(Name) bound [/string].
 derived_thing(N) :- base_thing(N).
 `
 
-func TestClassifyFact_DerivedPredicateIsIDBWithoutRuleMetadata(t *testing.T) {
-	k := newTracedKernel(t, traceSchema, []Fact{
-		{Predicate: "base_thing", Args: []any{"alpha"}},
-	})
-
-	source, _ := k.classifyFact(mangle.Fact{Predicate: "derived_thing", Args: []any{"alpha"}})
-
-	if source != mangle.SourceIDB {
-		t.Errorf("derived_thing classified as %v; a rule head is derived regardless of whether rule_metadata mentions it", source)
+func mustTraceRoot(t *testing.T, k *RealKernel, query string) *mangle.DerivationNode {
+	t.Helper()
+	trace, err := k.TraceQuery(t.Context(), query)
+	if err != nil {
+		t.Fatalf("TraceQuery(%s): %v", query, err)
 	}
+	if len(trace.RootNodes) != 1 {
+		t.Fatalf("TraceQuery(%s) has %d roots, want one", query, len(trace.RootNodes))
+	}
+	return trace.RootNodes[0]
 }
 
-func TestClassifyFact_BasePredicateStaysEDB(t *testing.T) {
-	k := newTracedKernel(t, traceSchema, []Fact{
-		{Predicate: "base_thing", Args: []any{"alpha"}},
+func TestTraceQuery_UsesExactJoinAndFiredRule(t *testing.T) {
+	const program = `
+Decl source(A, B) bound [/string, /string].
+Decl target(B, C) bound [/string, /string].
+Decl alternate(A, C) bound [/string, /string].
+Decl allowed(C) bound [/string].
+Decl result(A, C) bound [/string, /string].
+result(A, C) :- source(A, B), target(B, C).
+result(A, C) :- alternate(A, C), allowed(C).
+`
+	k := newTracedKernel(t, program, []Fact{
+		{Predicate: "source", Args: []any{"a", "join"}},
+		{Predicate: "source", Args: []any{"a", "wrong"}},
+		{Predicate: "target", Args: []any{"join", "out"}},
+		{Predicate: "target", Args: []any{"a", "out"}},
+		{Predicate: "target", Args: []any{"wrong", "different"}},
+		{Predicate: "alternate", Args: []any{"a", "out"}},
 	})
-
-	source, _ := k.classifyFact(mangle.Fact{Predicate: "base_thing", Args: []any{"alpha"}})
-
-	if source != mangle.SourceEDB {
-		t.Errorf("base_thing classified as %v, want EDB", source)
+	root := mustTraceRoot(t, k, `result("a", "out")`)
+	if root.Source != mangle.SourceIDB || len(root.Children) != 2 {
+		t.Fatalf("expected one rule firing with two premises, got %+v", root)
 	}
-}
-
-// The chain itself: a derived fact must name what supported it, for ANY rule,
-// not just the four the old switch happened to list.
-func TestPremisesFromProgram_FindsSupportForAnUnlistedRule(t *testing.T) {
-	k := newTracedKernel(t, traceSchema, []Fact{
-		{Predicate: "base_thing", Args: []any{"alpha"}},
-	})
-
-	premises := k.premisesFromProgram(mangle.Fact{Predicate: "derived_thing", Args: []any{"alpha"}})
-
-	if len(premises) == 0 {
-		t.Fatal("no premises found; nerd why would render this derived fact as a leaf with no explanation")
-	}
-	found := false
-	for _, p := range premises {
-		if p.Predicate == "base_thing" {
-			found = true
+	for i, want := range []string{`source("a", "join").`, `target("join", "out").`} {
+		if got := root.Children[i].Fact.String(); got != want || root.Children[i].Source != mangle.SourceEDB {
+			t.Errorf("premise %d = %s (%s), want %s (EDB)", i, got, root.Children[i].Source, want)
 		}
 	}
-	if !found {
-		t.Errorf("premises did not include base_thing, the only body predicate: %+v", premises)
-	}
 }
 
-// A zero-arity head has nothing to correlate on, so existence-triggered rules
-// must still show their support. project_write_protected() is exactly this
-// shape and was the live reproduction.
-func TestPremisesFromProgram_ZeroArityHeadShowsAllSupport(t *testing.T) {
-	const schema = `
-Decl forbidden(Path, Reason) bound [/string, /string].
-Decl protected() bound [].
-protected() :- forbidden(_, _).
+func TestTraceQuery_DistinguishesTypedRowsAndActualBaseFacts(t *testing.T) {
+	const program = `
+Decl source(X) bound [ /any ].
+Decl mixed(X) bound [ /any ].
+source("/same").
+mixed(/same).
+mixed(X) :- source(X).
 `
-	k := newTracedKernel(t, schema, []Fact{
-		{Predicate: "forbidden", Args: []any{"a.json", "reason a"}},
-		{Predicate: "forbidden", Args: []any{"b.json", "reason b"}},
-	})
-
-	premises := k.premisesFromProgram(mangle.Fact{Predicate: "protected", Args: []any{}})
-
-	if len(premises) != 2 {
-		t.Fatalf("got %d premises for a zero-arity head, want both supporting facts: %+v", len(premises), premises)
+	k := newTracedKernel(t, program, nil)
+	base := mustTraceRoot(t, k, "mixed(/same)")
+	derived := mustTraceRoot(t, k, `mixed("/same")`)
+	if base.Source != mangle.SourceEDB || len(base.Children) != 0 {
+		t.Errorf("program fact should have a base proof, got %+v", base)
+	}
+	if derived.Source != mangle.SourceIDB || len(derived.Children) != 1 || derived.Children[0].Fact.Predicate != "source" {
+		t.Errorf("derived string row should have a recorded witness, got %+v", derived)
 	}
 }
 
-// End to end through the public entry point the CLI uses.
-func TestTraceQuery_DerivedFactCarriesItsPremises(t *testing.T) {
-	k := newTracedKernel(t, traceSchema, []Fact{
-		{Predicate: "base_thing", Args: []any{"alpha"}},
+func TestTraceQuery_StagedFactCannotExplainPreviousFixpoint(t *testing.T) {
+	const program = traceSchema + `
+Decl alternate(Name) bound [/string].
+derived_thing(N) :- alternate(N).
+`
+	k := newTracedKernel(t, program, []Fact{{Predicate: "base_thing", Args: []any{"alpha"}}})
+	before := mustTraceRoot(t, k, `derived_thing("alpha")`)
+	if before.Source != mangle.SourceIDB {
+		t.Fatalf("expected an initial proof, got %+v", before)
+	}
+	if err := k.AssertWithoutEval(Fact{Predicate: "alternate", Args: []any{"alpha"}}); err != nil {
+		t.Fatal(err)
+	}
+	pending := mustTraceRoot(t, k, `derived_thing("alpha")`)
+	if pending.Source != mangle.SourceUnknown || !pending.Partial || len(pending.Children) != 0 {
+		t.Fatalf("staged EDB mixed with a previous result, got %+v", pending)
+	}
+	if err := k.EvaluatePending(); err != nil {
+		t.Fatal(err)
+	}
+	after := mustTraceRoot(t, k, `derived_thing("alpha")`)
+	if len(after.Children) != 1 || after.Children[0].Fact.Predicate != "alternate" {
+		t.Errorf("expected the new proof from the current fixpoint, got %+v", after)
+	}
+}
+
+func TestTraceQuery_ZeroArityHeadAndCancellation(t *testing.T) {
+	const program = `
+Decl forbidden(Path) bound [/string].
+Decl protected() bound [].
+Decl protected_with_wildcard() bound [].
+protected() :- forbidden(Path).
+protected_with_wildcard() :- forbidden(_).
+`
+	k := newTracedKernel(t, program, []Fact{
+		{Predicate: "forbidden", Args: []any{"a.json"}},
+		{Predicate: "forbidden", Args: []any{"b.json"}},
 	})
+	root := mustTraceRoot(t, k, "protected()")
+	if root.Source != mangle.SourceIDB || len(root.Children) != 1 || root.Children[0].Fact.Predicate != "forbidden" {
+		t.Errorf("expected one recorded firing of the existence rule, got %+v", root)
+	}
+	wildcard := mustTraceRoot(t, k, "protected_with_wildcard()")
+	if wildcard.Source != mangle.SourceIDB || !wildcard.Partial || len(wildcard.Children) != 0 {
+		t.Errorf("recorder cannot recover this wildcard binding, got %+v", wildcard)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := k.TraceQuery(ctx, "protected()"); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled trace returned %v", err)
+	}
+}
 
-	trace, err := k.TraceQuery(context.Background(), "derived_thing")
-	if err != nil {
-		t.Fatalf("TraceQuery: %v", err)
+func TestTraceQuery_LiveExternalResultKeepsUnknownSupport(t *testing.T) {
+	k, ls := diffBoot(t)
+	diffStoreLive(t, ls, "trace_live", "a")
+	rows, err := k.Query("query_learned(P, A)")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("expected a live row, got %v, %v", rows, err)
 	}
-	if len(trace.RootNodes) == 0 {
-		t.Fatal("no root nodes")
+	// A matching cached row is not evidence that the live result came from
+	// that row. The active provider superseded the cache.
+	diffPlantStored(t, k, rows...)
+	root := mustTraceRoot(t, k, "query_learned(P, A)")
+	if root.Source != mangle.SourceUnknown || !root.Partial || len(root.Children) != 0 {
+		t.Fatalf("external result should report unavailable support, got %+v", root)
 	}
+}
 
-	root := trace.RootNodes[0]
-	if root.Source != mangle.SourceIDB {
-		t.Errorf("root classified %v, want IDB", root.Source)
+func TestTraceQuery_RepeatedVariableMatchesTypedDiagonal(t *testing.T) {
+	const program = `
+Decl pair(X,Y) bound [/any, /any].
+pair(/same, /same).
+pair("/same", /same).
+pair(/same, /other).
+`
+	k := newTracedKernel(t, program, nil)
+	for _, query := range []string{"pair(X, X)", "? pair(X, X)."} {
+		rows, err := k.Query(query)
+		if err != nil || len(rows) != 1 {
+			t.Errorf("Query(%q) = %v, %v, want one diagonal row", query, rows, err)
+		}
+		rows, err = diffCollect(t, k, query)
+		if err != nil || len(rows) != 1 {
+			t.Errorf("QueryCallback(%q) = %v, %v, want one diagonal row", query, rows, err)
+		}
+		root := mustTraceRoot(t, k, query)
+		if root.FactText != "pair(/same,/same)." {
+			t.Errorf("trace selected %s, want the typed diagonal", root.FactText)
+		}
 	}
-	if len(root.Children) == 0 {
-		t.Error("derived root has no children; the rendered trace would explain nothing")
+	rows, err := k.Query("pair(_, _)")
+	if err != nil || len(rows) != 3 {
+		t.Errorf("anonymous wildcards = %v, %v, want all rows", rows, err)
 	}
 }

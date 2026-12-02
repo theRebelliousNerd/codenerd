@@ -67,26 +67,31 @@ func (e *Explainer) explainNode(sb *strings.Builder, node *mangle.DerivationNode
 
 	indent := strings.Repeat("  ", depth)
 
-	// Format the fact nicely
-	factStr := formatFactForHuman(node.Fact)
+	factStr := node.FactText
+	if factStr == "" {
+		factStr = formatFactForHuman(node.Fact)
+	}
 
-	if node.Source == mangle.SourceEDB {
-		// Base fact (EDB) - explain as observed truth
-		sb.WriteString(fmt.Sprintf("%s- `%s` **(base fact)**\n", indent, factStr))
-	} else {
-		// Derived fact (IDB) - explain the rule that produced it
-		ruleExplanation := explainRule(node.RuleName)
-		sb.WriteString(fmt.Sprintf("%s- `%s`\n", indent, factStr))
-		if ruleExplanation != "" {
-			sb.WriteString(fmt.Sprintf("%s  *derived via %s*\n", indent, ruleExplanation))
+	switch node.Source {
+	case mangle.SourceEDB:
+		fmt.Fprintf(sb, "%s- `%s` **(base fact)**\n", indent, factStr)
+	case mangle.SourceAbsence:
+		fmt.Fprintf(sb, "%s- **Absent:** `%s`\n", indent, factStr)
+	case mangle.SourceIDB:
+		fmt.Fprintf(sb, "%s- `%s`\n", indent, factStr)
+		if rule := explainRule(node.RuleName); rule != "" {
+			fmt.Fprintf(sb, "%s  *derived via %s*\n", indent, rule)
 		}
-
-		// Show premises (children)
-		if len(node.Children) > 0 {
-			sb.WriteString(fmt.Sprintf("%s  **Because:**\n", indent))
-			for _, child := range node.Children {
-				e.explainNode(sb, child, depth+1)
-			}
+	default:
+		fmt.Fprintf(sb, "%s- `%s` **(proof unavailable)**\n", indent, factStr)
+	}
+	if node.Partial && node.Source != mangle.SourceUnknown {
+		fmt.Fprintf(sb, "%s  *Partial proof*\n", indent)
+	}
+	if len(node.Children) > 0 {
+		fmt.Fprintf(sb, "%s  **Because:**\n", indent)
+		for _, child := range node.Children {
+			e.explainNode(sb, child, depth+1)
 		}
 	}
 }
@@ -122,8 +127,8 @@ func formatArg(arg any) string {
 // ruleGlossary maps a Mangle rule name to English.
 //
 // The keys are HEAD PREDICATES, because that is what ends up in
-// DerivationNode.RuleName: mangle's ProofTreeTracer indexes rules by head
-// predicate and sets RuleSpec.Name = headPred (internal/mangle/proof_tree.go).
+// DerivationNode.RuleName: the recorder supplies the fired rule
+// and the tracer takes its head predicate (internal/mangle/proof_tree.go).
 // The previous glossary was keyed by the symbolic names in
 // internal/core/defaults/policy/trace_logic.mg's rule_metadata/2 facts
 // ("strategy_selector", "permission_gate", …). None of those strings is a

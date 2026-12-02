@@ -39,11 +39,9 @@ func traceProof(t *testing.T, engine *Engine, query string) *DerivationTrace {
 	return trace
 }
 
-// Mutually recursive rules resolve premises in a cycle. findPremises skips
-// only a body predicate equal to the rule's own name, so link_a → link_b →
-// link_a is a real cycle. The trace must stop and mark the repeat instead of
-// rendering it as a finished leaf.
-func TestProofTree_CyclicPremisesTerminateWithMarkedRepeat(t *testing.T) {
+// Mutual recursion has a finite proof based on the original input. A rule
+// that can refer back to the goal must not create an extra premise.
+func TestProofTree_UsesWellFoundedRecursiveProof(t *testing.T) {
 	schema := `
 	Decl base_link(Name) descr [mode("-")].
 	Decl link_a(Name) descr [mode("-")].
@@ -54,28 +52,11 @@ func TestProofTree_CyclicPremisesTerminateWithMarkedRepeat(t *testing.T) {
 	link_b(X) :- link_a(X).
 	`
 	trace := traceProof(t, proofLimitEngine(t, schema, "base_link", "alpha"), "link_a(X)")
-
-	maxDepth := 0
-	marked := 0
-	for _, n := range trace.AllNodes {
-		if n.Depth > maxDepth {
-			maxDepth = n.Depth
-		}
-		if strings.Contains(n.RuleName, "cycle: expanded above") {
-			marked++
-			if len(n.Children) != 0 {
-				t.Errorf("cycle-marked node %v has %d children, want an unexpanded leaf", n.Fact, len(n.Children))
-			}
-		}
+	if len(trace.AllNodes) != 3 || trace.AllNodes[2].Fact.Predicate != "base_link" || trace.AllNodes[2].Source != SourceEDB {
+		t.Fatalf("expected a finite proof from base_link:\n%s", trace.RenderASCII())
 	}
-	if marked == 0 {
-		t.Error("no node carries the cycle mark; the repeat renders as an ordinary leaf")
-	}
-	if maxDepth > 3 {
-		t.Errorf("max depth = %d, want the cycle to stop the walk within 3 levels", maxDepth)
-	}
-	if ascii := trace.RenderASCII(); !strings.Contains(ascii, "cycle: expanded above") {
-		t.Errorf("ASCII render hid the cycle:\n%s", ascii)
+	if trace.RootNodes[0].Partial {
+		t.Fatalf("recorded input chain was marked partial:\n%s", trace.RenderASCII())
 	}
 }
 
@@ -100,7 +81,7 @@ func TestProofTree_DeepChainMarksDepthGuardHonestly(t *testing.T) {
 		if n.Depth > maxDepth {
 			maxDepth = n.Depth
 		}
-		if strings.Contains(n.RuleName, "chain continues past depth limit") {
+		if n.Partial && strings.Contains(n.Note, "chain continues past depth limit") {
 			marked++
 			if len(n.Children) != 0 {
 				t.Errorf("depth-marked node %v has %d children, want an unexpanded leaf", n.Fact, len(n.Children))

@@ -22,8 +22,8 @@ records what this pass closed and the test that proves each.
   (`internal/mangle/engine_readiness_test.go:75`, `:141`;
   `internal/mangle/engine_readiness_controls_test.go:30`;
   `internal/mangle/engine_readiness_hydration_test.go:8`). Successful manual mode
-  still defers evaluation, and `ProofTreeTracer` still requires caller cache
-  invalidation after mutations (`internal/mangle/proof_tree.go:139`).
+  still defers evaluation. The proof tracer refreshes cached answers when its
+  source revision changes (`internal/mangle/proof_tree.go:93`).
 - `internal/core` — the primary consumer. `RealKernel.GenerateValidatedRule`
   (`internal/core/kernel_policy.go`) builds the prompts, creates the loop
   (`feedback.NewFeedbackLoop`), and passes itself as the validator.
@@ -82,11 +82,6 @@ records what this pass closed and the test that proves each.
   `manager.go:117`), so there is nothing for it to answer. Declined in this
   pass: semantic diagnostics need the workspace program, not this handle, and
   no rule reads `code_diagnostic`.
-- `ProofTreeTracer.MaterializeToFacts` (`proof_tree.go:352`): the
-  `derivation_trace` / `proof_tree_node` reification has no production caller,
-  and no rule reads either predicate (`schemas_knowledge.mg` declares them;
-  nothing in `internal/core/defaults` consumes them). Declined: materializing
-  would feed nothing.
 - `RepairLoop.ValidateAndRepair` (`grammar.go:744`) is exercised by tests
   only. Production repair runs through `feedback/autocorrect.go:FixRule`
   inside `GenerateAndValidate` and through the unrelated
@@ -135,7 +130,6 @@ records what this pass closed and the test that proves each.
 | `internal/world/lsp` | `manager.go:117-128` init + index; `:370` stdio | wired, read-only |
 | `internal/autopoiesis`, `browser`, `context` | imports only | import only |
 | stored LSP engine handle | `lsp.go:105-107` | built, empty, not read (declined) |
-| `MaterializeToFacts` reification | `proof_tree.go:352` | built, no production caller, no consumer (declined) |
 | `RepairLoop.ValidateAndRepair` | `grammar.go:744` | tests only (declined) |
 
 
@@ -148,3 +142,10 @@ Engine.Query cancellation must stop underlying direct and nested fact-store scan
 | GAP-MANGLE-QUERY-CANCELLATION | Cancelled query work | `Engine.Query` propagates cancellation through its direct and nested scan callbacks (`internal/mangle/engine.go:892`). | Required contract above | P1 | Implemented; focused tests passed; aggregate verification pending | Existing package interfaces | Controlled counting stores prove canceled all-filtered EDB and derived-premise scans stop underlying work and preserve cancellation errors. |
 
 **Verified current:** `TestEngineQuery_CancellationStopsFilteredStoreScan` and `TestEngineQuery_CancellationStopsNestedPremiseScan` (`internal/mangle/engine_query_context_test.go:105`, `:123`) pass, including repeated focused runs and query regression controls.
+
+## Completed query and proof contracts
+
+| Gap ID | Capability | Current state | Target | Severity | Phase | Dependencies | Exit criteria |
+|---|---|---|---|---|---|---|---|
+| GAP-MANGLE-QUERY-FIXPOINT | Materialized answers | `Engine.Query` avoids replay after a completed fixpoint (`internal/mangle/engine.go:991`). | `INTERNALS.md`, Querying a completed fixpoint | P1 | Closed in this change | Existing materializer and query modes | Exact aggregate answer and no redundant premise scan (`internal/mangle/engine_query_fixpoint_test.go:24`). |
+| GAP-MANGLE-RECORDED-TRACE | Ground witnesses | `nerd why` fallback uses the revision-scoped standalone tracer (`cmd/nerd/cmd_query.go:328`; `internal/mangle/proof_tree.go:73`). | `INTERNALS.md`, Proof trees | P1 | Closed in this change | Upstream derivation recorder | Ground results, witnessed joins, absence and revision invalidation (`internal/mangle/proof_recorded_test.go:10`). |

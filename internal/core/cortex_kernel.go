@@ -427,11 +427,7 @@ func (c *CortexKernel) GetEventBus() *FactEventBus {
 // routeToShard returns the shard that owns the given predicate.
 // Falls back to the cortex shard if no domain claims ownership.
 func (c *CortexKernel) routeToShard(predicate string) *KernelShard {
-	// Extract bare predicate name from pattern like "user_intent(/current, X)"
-	barePred := predicate
-	if idx := strings.Index(predicate, "("); idx > 0 {
-		barePred = strings.TrimSpace(predicate[:idx])
-	}
+	barePred := barePredicate(predicate)
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()

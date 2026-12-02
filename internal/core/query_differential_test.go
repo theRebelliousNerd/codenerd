@@ -280,3 +280,20 @@ func TestQueryDifferential_DeclIsExternal(t *testing.T) {
 		t.Fatal("query_learned/2 declared but not external")
 	}
 }
+
+func TestQueryDifferential_ExternalRepeatedVariableFiltersLiveRows(t *testing.T) {
+	k, ls := diffBoot(t)
+	diffStoreLive(t, ls, "live_pred", "a")
+	diffPlantStored(t, k, Fact{Predicate: "query_learned", Args: []any{"same", "same"}})
+	if got := diffAssertSameSet(t, k, "query_learned(_, _)"); len(got) != 1 {
+		t.Fatalf("anonymous live query returned %v, want one live row", got)
+	}
+	const query = "? query_learned(X, X)."
+	if got := diffAssertSameSet(t, k, query); len(got) != 0 {
+		t.Fatalf("repeated variable matched non-diagonal live evidence or stale stored evidence: %v", got)
+	}
+	trace, err := k.TraceQuery(t.Context(), query)
+	if err != nil || len(trace.RootNodes) != 0 {
+		t.Fatalf("trace of external diagonal returned %v, %v, want no matches", trace, err)
+	}
+}

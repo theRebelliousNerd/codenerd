@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
 )
@@ -140,4 +141,38 @@ derived(Value) :- source(Value).
 		finished:         make(chan struct{}),
 	}
 	runCanceledQueryScan(t, eng, store, `derived("absent")`)
+}
+
+func TestEngineQueryAndTrace_DeadlineStopsWaitingForParser(t *testing.T) {
+	eng := newClearProbeEngine(t)
+	tracer := NewProofTreeTracer(eng)
+	if err := parseMu.Acquire(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	defer parseMu.Release(1)
+	for name, run := range map[string]func(context.Context) error{
+		"query": func(ctx context.Context) error {
+			_, err := eng.Query(ctx, "clearprobe(X)")
+			return err
+		},
+		"trace": func(ctx context.Context) error {
+			_, err := tracer.TraceQuery(ctx, "clearprobe(X)")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- run(ctx) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("got %v, want context.DeadlineExceeded", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("operation stayed blocked after its parser wait deadline")
+			}
+		})
+	}
 }

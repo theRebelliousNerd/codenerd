@@ -51,6 +51,9 @@ func TestParseAtomContextInputSemantics(t *testing.T) {
 		{`probe(/alice, "value", 7)`, `probe(/alice,"value",7)`, false},
 		{`probe("/alice", Value)`, `probe("/alice",Value)`, false},
 		{`probe(7).`, `probe(7)`, false},
+		{`probe(0.0)`, `probe(0)`, false},
+		{`probe(0.0). another(0).`, "", true},
+		{`probe(0.0) :- another(0).`, "", true},
 		{`probe(7) ignored`, "", true},
 		{`probe(`, "", true},
 	} {

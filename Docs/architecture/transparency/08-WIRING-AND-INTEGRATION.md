@@ -43,7 +43,7 @@ CortexConfig duplicates manager + both buses for handoff after async boot.
 |---------|--------------|-------------------|
 | `/transparency [on\|off]` | `commands_handlers_misc.go` | Toggle Manager + GetStatus |
 | `/glassbox ...` | glass_box / command categories | Filter/status/verbose on bus |
-| `/why <fact>` | evolution handlers + model_update | `NewExplainer().ExplainTrace` |
+| `/why <fact>` | `cmd/nerd/chat/model_update.go:111` | `ExplainTrace` displays recorded premises, their polarity, and gaps in the proof. |
 | `/explain` | `cmd_explain.go` | Provenance (kernel); complementary |
 | (error panel) | `model_helpers.go` `presentError` | `TransparencyManager.ExplainError`: category + remediation when `/transparency on` and `verbose_errors` |
 

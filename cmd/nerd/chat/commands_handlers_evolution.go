@@ -67,6 +67,8 @@ func (m Model) handleCmdRefactor(input string, parts []string) (tea.Model, tea.C
 	return m, nil
 }
 
+const whyTraceStatus = "Tracing derivation..."
+
 // handleCmdWhy handles the corresponding chat slash-command.
 func (m Model) handleCmdWhy(input string, parts []string) (tea.Model, tea.Cmd) {
 	if len(parts) < 2 {
@@ -80,9 +82,9 @@ func (m Model) handleCmdWhy(input string, parts []string) (tea.Model, tea.Cmd) {
 		m.textarea.Reset()
 		return m, nil
 	}
-	fact := strings.Join(parts[1:], " ")
+	fact := strings.TrimSpace(strings.TrimPrefix(input, parts[0]))
 	m.isLoading = true
-	m.statusMessage = "Tracing derivation..."
+	m.statusMessage = whyTraceStatus
 	return m, tea.Batch(m.spinner.Tick, m.fetchTraceForWhy(fact))
 }
 

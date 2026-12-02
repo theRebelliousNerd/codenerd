@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"codenerd/internal/mangle"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestLogicPaneToggleMode(t *testing.T) {
@@ -73,6 +75,45 @@ func TestLogicPaneSetTraceMangle(t *testing.T) {
 	content := pane.renderContent()
 	if !strings.Contains(content, "Query: root_pred") {
 		t.Fatalf("expected content to include query")
+	}
+}
+
+func TestLogicPanePreservesRecordedTraceEvidence(t *testing.T) {
+	pane := NewLogicPane(DefaultStyles(), 100, 30)
+	root := &mangle.DerivationNode{
+		Fact:     mangle.Fact{Predicate: "result", Args: []any{"/x", "/x"}},
+		FactText: `result(/x,"/x").`,
+		Source:   mangle.SourceIDB,
+		Partial:  true,
+		Children: []*mangle.DerivationNode{
+			{Fact: mangle.Fact{Predicate: "input"}, FactText: `input("/x").`, Source: mangle.SourceEDB},
+			{Fact: mangle.Fact{Predicate: "hidden"}, FactText: `hidden("/x").`, Source: mangle.SourceAbsence},
+			{Fact: mangle.Fact{Predicate: "external"}, FactText: `external("/x").`, Source: mangle.SourceUnknown, Partial: true, Note: "external evidence unavailable"},
+		},
+	}
+	pane.SetTraceMangle(&mangle.DerivationTrace{RootNodes: []*mangle.DerivationNode{root}})
+
+	tree, copied := ansi.Strip(pane.renderTree()), pane.traceText()
+	for _, want := range []string{`⚡ result(/x,"/x"). [partial]`, `📊 input("/x").`, `¬ hidden("/x").`, `? external("/x"). [partial]`, `external evidence unavailable`} {
+		if !strings.Contains(tree, want) {
+			t.Errorf("tree missing %q:\n%s", want, tree)
+		}
+	}
+	for _, want := range []string{`[IDB] result(/x,"/x"). [partial]`, `[EDB] input("/x").`, `[ABSENCE] hidden("/x").`, `[UNKNOWN] external("/x"). [partial]`, `external evidence unavailable`} {
+		if !strings.Contains(copied, want) {
+			t.Errorf("clipboard text missing %q:\n%s", want, copied)
+		}
+	}
+	for source, pred := range map[string]string{"IDB": "result", "edb": "input", "Absence": "hidden", "Unknown": "external"} {
+		pane.SetFilterSource(source)
+		if len(pane.Nodes) != 1 || pane.Nodes[0].Predicate != pred {
+			t.Errorf("source %q should select only %q, got %v", source, pred, pane.Nodes)
+		}
+	}
+	pane.SetFilterSource("idb")
+	pane.SetSearchQuery(`"/x"`)
+	if len(pane.Nodes) != 1 || pane.Nodes[0].Predicate != "result" {
+		t.Fatalf("typed search should compose with the IDB filter, got %v", pane.Nodes)
 	}
 }
 

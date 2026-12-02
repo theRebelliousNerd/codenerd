@@ -44,8 +44,8 @@ import (
 // recorded full evaluation of the whole program.
 //
 // A slice is a recording of one evaluation: it is keyed by the kernel's write
-// generation and program, and is dropped the moment either changes, so a proof
-// can never describe an older store than the one the kernel answers from.
+// generation and program, and is dropped on evaluation. Pending writes cannot
+// be replayed while queries still read the previous evaluated store.
 
 // proofSliceCacheMax bounds the goals one evaluation keeps recordings for.
 const proofSliceCacheMax = 16
@@ -70,6 +70,9 @@ type proofSliceCache struct {
 // it if this evaluation has none yet. The kernel must be evaluated. Caller
 // holds k.mu exclusively.
 func (k *RealKernel) proofSliceLocked(goal ast.Atom) (*proofSlice, error) {
+	if !k.proofReplayReadyLocked() {
+		return nil, ErrProofPendingEvaluation
+	}
 	if k.programInfo == nil || k.cone == nil {
 		return nil, fmt.Errorf("Explain: kernel program not built")
 	}
@@ -92,12 +95,24 @@ func (k *RealKernel) proofSliceLocked(goal ast.Atom) (*proofSlice, error) {
 	return s, nil
 }
 
+// proofReplayReadyLocked reports whether asserted and evaluated rows agree.
+func (k *RealKernel) proofReplayReadyLocked() bool {
+	return !k.factsDirty.Load() && !k.policyDirty && !k.dirtyAll && len(k.dirtyPreds) == 0
+}
+
 // recordProofSliceLocked evaluates the slice of the program upstream of pred
 // with a derivation recorder, over a fresh store holding only that slice's
 // EDB rows and program facts.
 func (k *RealKernel) recordProofSliceLocked(pred string) (*proofSlice, error) {
 	started := time.Now()
 	up := k.cone.upstream(pred)
+	// A replay against a live provider can produce a different witness from
+	// the one available during evaluation, even when the output is identical.
+	for sym, decl := range k.programInfo.Decls {
+		if _, used := up[sym.Symbol]; used && decl.IsExternal() {
+			return nil, fmt.Errorf("proof unavailable for %s: external input %s was not recorded", pred, sym.Symbol)
+		}
+	}
 
 	ruleIdx := make([]int, 0, 64)
 	stratumIdx := make(map[int]struct{})

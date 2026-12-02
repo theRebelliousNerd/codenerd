@@ -485,6 +485,54 @@ func TestDRedAliasPredicateSwapsANumberForAnEqualFloat(t *testing.T) {
 	})
 }
 
+func TestDRedBatchRetractionPreservesDistinctAliasSupport(t *testing.T) {
+	k := newPolicyKernel(t, newRealKernelBase(), `
+		Decl alias_batch_source(A, B, N) bound [/string, /string, /any].
+		Decl alias_batch_result(A, B, N).
+		alias_batch_result(A, B, N) :- alias_batch_source(A, B, N).
+	`)
+	// The two slash-prefixed strings give each numeric type two distinct EDB
+	// keys. All four rows admit to just two atoms, whose text is identical.
+	intPrimary := axFactOf("alias_batch_source", "/a", "/b", int64(1))
+	intAlias := axFactOf("alias_batch_source", "/a", types.MangleString("/b"), int64(1))
+	floatPrimary := axFactOf("alias_batch_source", types.MangleString("/a"), "/b", float64(1))
+	floatAlias := axFactOf("alias_batch_source", types.MangleString("/a"), types.MangleString("/b"), float64(1))
+	axApply(t, k, "seed both typed atoms", "dred", func() {
+		axAssert(t, k, intPrimary, intAlias, floatPrimary, floatAlias)
+	})
+	axApply(t, k, "retract one row supporting each atom", "dred", func() {
+		if err := k.RetractExactFactsBatch([]Fact{intPrimary, floatPrimary}); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		for _, fact := range k.GetBaseFacts() {
+			if fact.Predicate == "alias_batch_source" {
+				count++
+			}
+		}
+		if count != 2 {
+			t.Fatalf("batch left %d EDB rows, want 2", count)
+		}
+	})
+
+	rows, err := k.Query("alias_batch_result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ints, floats int
+	for _, row := range rows {
+		switch row.Args[2].(type) {
+		case int64:
+			ints++
+		case float64:
+			floats++
+		}
+	}
+	if len(rows) != 2 || ints != 1 || floats != 1 {
+		t.Fatalf("derived rows after batch: %d rows, %d int64 and %d float64; want one of each", len(rows), ints, floats)
+	}
+}
+
 // int64(1) and float64(1) are different atoms that print as 1. The engine's
 // group_by folds them into one group, so the count is 2 and the rule on that
 // count fires. A numeric group whose values are one type stays maintained.

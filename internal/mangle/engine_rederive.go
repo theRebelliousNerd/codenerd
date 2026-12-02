@@ -5,6 +5,7 @@ import (
 
 	"codeberg.org/TauCeti/mangle-go/ast"
 	mengine "codeberg.org/TauCeti/mangle-go/engine"
+	"codeberg.org/TauCeti/mangle-go/factstore"
 )
 
 // =============================================================================
@@ -132,6 +133,7 @@ func (g ruleGraph) downstream(preds map[string]struct{}) map[string]struct{} {
 // markDirtyLocked records a mutation for the next rederiveLocked. removal says
 // a base fact left the store. Caller holds e.mu.
 func (e *Engine) markDirtyLocked(removal bool, preds ...string) {
+	e.proofRevision++
 	if e.dirtyPreds == nil {
 		e.dirtyPreds = make(map[string]struct{}, len(preds))
 	}
@@ -150,6 +152,7 @@ func (e *Engine) markDirtyLocked(removal bool, preds ...string) {
 func (e *Engine) markFailedMutationLocked(err error) error {
 	if e.derivedReadErr == nil && (e.dirtyRemoval || len(e.dirtyPreds) > 0) {
 		e.derivedReadErr = err
+		e.proofRevision++
 	}
 	return err
 }
@@ -171,6 +174,7 @@ func (e *Engine) derivedReadErrorLocked(sym ast.PredicateSym) error {
 // the program: it clears whatever the recorded mutations could have
 // invalidated, then evaluates. Caller holds e.mu.
 func (e *Engine) rederiveLocked() (mengine.Stats, error) {
+	e.proofRevision++
 	if e.programInfo != nil {
 		switch {
 		case e.dirtyAll:
@@ -214,10 +218,10 @@ func (e *Engine) rederiveLocked() (mengine.Stats, error) {
 // base fact asserted into it (idbBase) stays: it was never derived, and no
 // evaluation would put it back. Caller holds e.mu.
 func (e *Engine) clearDerivedLocked(sym ast.PredicateSym) {
-	base := e.idbBase[sym]
+	base, hasBase := e.idbBase[sym]
 	var atoms []ast.Atom
 	_ = e.store.GetFacts(ast.NewQuery(sym), func(atom ast.Atom) error {
-		if _, isBase := base[atom.String()]; !isBase {
+		if !hasBase || !base.Contains(atom) {
 			atoms = append(atoms, atom)
 		}
 		return nil
@@ -237,18 +241,20 @@ func (e *Engine) recordBaseLocked(atom ast.Atom) {
 		return
 	}
 	if e.idbBase == nil {
-		e.idbBase = make(map[ast.PredicateSym]map[string]struct{})
+		e.idbBase = make(map[ast.PredicateSym]factstore.SimpleInMemoryStore)
 	}
-	if e.idbBase[atom.Predicate] == nil {
-		e.idbBase[atom.Predicate] = make(map[string]struct{})
+	base, ok := e.idbBase[atom.Predicate]
+	if !ok {
+		base = factstore.NewSimpleInMemoryStore()
+		e.idbBase[atom.Predicate] = base
 	}
-	e.idbBase[atom.Predicate][atom.String()] = struct{}{}
+	base.Add(atom)
 }
 
 // forgetBaseLocked is recordBaseLocked's inverse, for a base fact removed.
 func (e *Engine) forgetBaseLocked(atom ast.Atom) {
-	if set := e.idbBase[atom.Predicate]; set != nil {
-		delete(set, atom.String())
+	if set, ok := e.idbBase[atom.Predicate]; ok {
+		set.Remove(atom)
 	}
 }
 
@@ -257,6 +263,7 @@ func (e *Engine) forgetBaseLocked(atom ast.Atom) {
 // recorded as such before anything is cleared; and the derived facts in the
 // store came from the old program, so all of them are re-derived next time.
 func (e *Engine) adoptProgramLocked(previous map[ast.PredicateSym]struct{}) {
+	e.proofRevision++
 	for sym := range e.programInfo.IdbPredicates {
 		if _, was := previous[sym]; was {
 			continue

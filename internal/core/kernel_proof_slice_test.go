@@ -224,3 +224,90 @@ func TestProofSlice_InvalidatedByEveryChange(t *testing.T) {
 	_, err = k.Explain("ps_reach(/a, /d)", ExplainOptions{})
 	require.ErrorIs(t, err, ErrProvenanceDisabled)
 }
+
+func TestProofSlice_StagedEvaluationCreatesNewProofEpoch(t *testing.T) {
+	k := newTracedKernel(t, traceSchema, []Fact{{Predicate: "base_thing", Args: []any{"first"}}})
+	k.EnableProvenance()
+	before, err := k.ExplainEnvelope(`derived_thing("first")`, ExplainOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, before.Proofs)
+	require.NoError(t, k.AssertWithoutEval(Fact{Predicate: "base_thing", Args: []any{"second"}}))
+	_, err = k.Explain(`derived_thing("first")`, ExplainOptions{})
+	require.ErrorIs(t, err, ErrProofPendingEvaluation)
+	require.NoError(t, k.EvaluatePending())
+	after, err := k.ExplainEnvelope(`derived_thing("second")`, ExplainOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, after.Proofs)
+	require.Greater(t, after.RecorderGeneration, before.RecorderGeneration)
+}
+
+func TestExplain_RejectsMismatchedTypedWitness(t *testing.T) {
+	const program = `
+Decl typed_input(X) bound [/any].
+Decl typed_result().
+typed_input(0).
+typed_input(0.0).
+typed_result() :- typed_input(0), typed_input(0.0).
+`
+	k := newTracedKernel(t, program, nil)
+	k.EnableProvenance()
+
+	rows, err := k.Query("typed_result()")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	_, err = k.Explain("typed_result()", ExplainOptions{})
+	require.ErrorIs(t, err, provenance.ErrNoProof)
+	env, err := k.ExplainEnvelope("typed_result()", ExplainOptions{})
+	require.NoError(t, err)
+	require.Empty(t, env.Proofs)
+}
+
+func TestExplain_PreservesValidProofAlternatives(t *testing.T) {
+	const program = `
+Decl witness_a(X) bound [/name].
+Decl witness_b(X) bound [/name].
+Decl multi_result(X) bound [/name].
+witness_a(/a).
+witness_b(/a).
+multi_result(X) :- witness_a(X).
+multi_result(X) :- witness_b(X).
+`
+	k := newTracedKernel(t, program, nil)
+	k.EnableProvenance()
+	opts := ExplainOptions{MaxProofs: 2}
+	proofs, err := k.Explain("multi_result(/a)", opts)
+	require.NoError(t, err)
+	require.Len(t, proofs, 2)
+	require.Equal(t, "witness_a", proofs[0].Premises[0].Fact.Predicate.Symbol)
+	require.Equal(t, "witness_b", proofs[1].Premises[0].Fact.Predicate.Symbol)
+	env, err := k.ExplainEnvelope("multi_result(/a)", opts)
+	require.NoError(t, err)
+	require.Len(t, env.Proofs, 2)
+}
+
+func TestExplainRequiresOneGroundAtom(t *testing.T) {
+	k := newTracedKernel(t, traceSchema, []Fact{{Predicate: "base_thing", Args: []any{"first"}}})
+	k.EnableProvenance()
+	for _, input := range []string{
+		`derived_thing("first"). derived_thing("missing")`,
+		`derived_thing("first") :- base_thing("first")`,
+		`derived_thing(X)`,
+	} {
+		_, err := k.ExplainEnvelope(input, ExplainOptions{})
+		require.Errorf(t, err, "accepted %q", input)
+	}
+}
+
+func TestExplainDoesNotReplayLiveProvider(t *testing.T) {
+	k, _ := diffBoot(t)
+	// The stored row remains in the EDB while the authoritative live
+	// provider returns no rows. It cannot prove the live query result.
+	diffPlantStored(t, k, Fact{Predicate: "query_learned", Args: []any{"old", "value"}})
+	k.EnableProvenance()
+	const goal = `query_learned("old", "value")`
+	rows, err := k.Query(goal)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	_, err = k.ExplainEnvelope(goal, ExplainOptions{})
+	require.ErrorContains(t, err, "external")
+}

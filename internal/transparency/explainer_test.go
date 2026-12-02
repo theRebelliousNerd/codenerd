@@ -128,3 +128,19 @@ func TestFormatFactForHuman_ShouldHandleShapes(t *testing.T) {
 		t.Fatalf("expected int formatting, got %q", got)
 	}
 }
+
+func TestExplainTracePreservesEvidence(t *testing.T) {
+	root := &mangle.DerivationNode{
+		FactText: "ready(/a).", Source: mangle.SourceIDB, RuleName: "ready", Partial: true,
+		Children: []*mangle.DerivationNode{
+			{FactText: `blocked("/a").`, Source: mangle.SourceAbsence},
+			{FactText: "item(/a).", Source: mangle.SourceUnknown, Partial: true},
+		},
+	}
+	got := NewExplainer().ExplainTrace(&mangle.DerivationTrace{RootNodes: []*mangle.DerivationNode{root}})
+	for _, want := range []string{"Partial proof", "**Absent:** `blocked(\"/a\").`", "`item(/a).` **(proof unavailable)**"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in explanation:\n%s", want, got)
+		}
+	}
+}

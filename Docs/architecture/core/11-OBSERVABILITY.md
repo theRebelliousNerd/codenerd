@@ -18,12 +18,20 @@ signal go? Mechanisms of the kernel itself live in `INTERNALS.md`.
 
 ## Derivation inspection
 
-- `Explain` (`internal/core/kernel_provenance.go:72-112`) returns the
-  derivation tree for a fact, but only when provenance was enabled up front
-  (`EnableProvenance`, `internal/core/kernel_provenance.go:29-36`) and scoped
-  (`SetProvenanceContext`, `internal/core/kernel_provenance.go:23-27`).
-  There is no retroactive explanation: questions asked after the fact, without
-  recording turned on, have no data.
+- `TraceQuery` takes each exact typed query result from the kernel store and
+  renders one recorded derivation or marks its support unavailable. It works
+  without enabling the ground-goal Explain API. The Cortex preserves shard
+  query routing, merges equal typed store atoms, and namespaces displayed
+  proof IDs by shard.
+  See `internal/core/trace.go:18`, `internal/core/kernel_query.go:89`, and
+  `internal/core/cortex_kernel_inspect.go:21`.
+- `Explain` replays the ground goal's proof slice on demand after
+  `EnableProvenance`. Repeated queries reuse a recording from the same
+  evaluation. Evaluation settlement invalidates recordings and starts a new
+  proof epoch after staged writes become visible. Typed witness verification
+  filters out invalid proofs while preserving valid alternatives. See
+  `internal/core/kernel_provenance.go:74`, `internal/core/kernel_proof_slice.go:72`,
+  and `internal/core/kernel_eval_failure.go:21`.
 
 ## Live state reads
 
@@ -45,3 +53,9 @@ signal go? Mechanisms of the kernel itself live in `INTERNALS.md`.
 - Deny paths do not say which stage denied: boot guard, Dreamer block,
   constitution, allowlist, and validator denials are not distinguished in the
   signal the caller gets back.
+
+A proof request identifies exactly one ground atom. The envelope and raw proof
+APIs must reject a rule, a multi-statement request, or a variable. A retained
+slice may explain a result only when its dependencies can be replayed from
+the same evaluation. Live external dependencies require recorded inputs. Until
+those inputs are available, report the proof as unavailable.

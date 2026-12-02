@@ -1,5 +1,48 @@
 # core: wiring and what is NOT built
 
+## GAP-CORE-REPEATED-QUERY-VARIABLE
+
+Query, QueryCallback, and TraceQuery must enforce equality for repeated
+named variables on typed store and external rows. Verify a diagonal relation
+with a same-spelling Name/String distractor, separate anonymous underscores,
+and the leading question mark query syntax.
+
+Implemented in `internal/core/kernel_query.go:294`. The stored, live provider
+and Cortex ownership witnesses are `internal/core/trace_classification_test.go:169`,
+`internal/core/query_differential_test.go:284`, and
+`internal/core/cortex_kernel_inspect_test.go:97`.
+
+## GAP-CORE-RECORDED-TRACE
+
+The production trace must replace first-argument and predicate-wide premise
+matching with recorded support for each exact result atom. Exit requires a
+multi-column join with irrelevant same-prefix rows and an alternate rule that
+did not fire, a mixed base/derived predicate, and a staged write that cannot
+change the premises of a query reading the previous fixpoint.
+
+Implemented through `RealKernel.TraceQuery` (`internal/core/trace.go:18`) and
+its Cortex entry point (`internal/core/cortex_kernel_inspect.go:21`).
+`internal/core/trace_classification_test.go:52` exercises the competing rule and
+same-prefix join rows. The typed mixed predicate, staged write, zero-arity rule
+and live provider cases are in the same test file. The Explain epoch regression
+is at `internal/core/kernel_proof_slice_test.go:228`. Both Explain entry points
+use typed witness verification from `internal/mangle/proof_identity.go:22`.
+The collision and alternative-proof witnesses are in
+`internal/core/kernel_proof_slice_test.go:244`.
+
+Raw and bounded explanations require one ground atom
+(`internal/core/kernel_provenance.go:100`). Replay refuses a dependency on
+live external input (`internal/core/kernel_proof_slice.go:113`).
+The malformed goal and stale-provider regressions are in
+`internal/core/kernel_proof_slice_test.go:288` and
+`internal/core/kernel_proof_slice_test.go:301`.
+
+## GAP-CORE-EDB-ALIAS-SUPPORT
+
+| Capability | Current state | Target state | Severity | Phase | Blocking dependencies | Exit criteria |
+|---|---|---|---|---|---|---|
+| Preserve distinct atoms with retained support during batched retraction | The extensional delta records each removed atom by Mangle equality and restores it when a retained EDB row supports it (`internal/core/kernel_edb_delta.go:152`, `:162`). Both DRed and cone evaluation call this path (`internal/core/kernel_eval_dred.go:504`, `internal/core/kernel_cone_store.go:39`). | Incremental evaluation and retained support in `Docs/architecture/core/INTERNALS.md`. | P1 | Closed, focused verification passed | Existing incremental evaluator and Mangle atom equality | `TestDRedBatchRetractionPreservesDistinctAliasSupport` verifies both typed derived rows survive a single DRed evaluation and agree with a full fixpoint (`internal/core/kernel_eval_dred_adversarial_test.go:488`). |
+
 ## GAP-CORE-DELEGATION-EVIDENCE-AUTHORITY
 
 Delegation evidence currency, attempt acceptance, judge-round decisions and

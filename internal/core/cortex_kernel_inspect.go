@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"codeberg.org/TauCeti/mangle-go/factstore"
+
 	"codenerd/internal/mangle"
 )
 
@@ -16,8 +18,7 @@ import (
 // on the catch-all shard's kernel to reach them.
 
 // TraceQuery traces query in every shard a Query of it reads and merges the
-// traces: one root per derived fact, deduplicated across shards as Query
-// deduplicates its rows.
+// traces. Store roots are deduplicated by exact typed Mangle atom identity.
 func (c *CortexKernel) TraceQuery(ctx context.Context, query string) (*mangle.DerivationTrace, error) {
 	c.adoptionMu.RLock()
 	defer c.adoptionMu.RUnlock()
@@ -32,33 +33,44 @@ func (c *CortexKernel) TraceQuery(ctx context.Context, query string) (*mangle.De
 		AllNodes:  make([]*mangle.DerivationNode, 0),
 		Timestamp: start,
 	}
-	seen := make(map[string]struct{})
+	seenAtoms := factstore.NewSimpleInMemoryStore()
+	seenExternal := make(map[string]struct{})
 	for _, s := range shards {
-		trace, err := s.kernel.TraceQuery(ctx, query)
+		trace, atoms, err := s.kernel.traceQuery(ctx, query)
 		if err != nil {
 			return nil, fmt.Errorf("[cortex] trace in shard %s: %w", s.domain, err)
 		}
-		for _, root := range trace.RootNodes {
-			key := factKey(Fact{Predicate: root.Fact.Predicate, Args: root.Fact.Args})
-			if _, dup := seen[key]; dup {
-				continue
+		for i, root := range trace.RootNodes {
+			if i < len(atoms) {
+				if !seenAtoms.Add(atoms[i]) {
+					continue
+				}
+			} else {
+				key := factKey(Fact{Predicate: root.Fact.Predicate, Args: root.Fact.Args})
+				if _, dup := seenExternal[key]; dup {
+					continue
+				}
+				seenExternal[key] = struct{}{}
 			}
-			seen[key] = struct{}{}
 			merged.RootNodes = append(merged.RootNodes, root)
-			merged.AllNodes = append(merged.AllNodes, derivationSubtree(root)...)
+			appendShardTrace(merged, root, s.domain+"/")
 		}
 	}
+	merged.TotalFacts = len(merged.RootNodes)
 	merged.Duration = time.Since(start)
 	return merged, nil
 }
 
-// derivationSubtree lists a node and every node under it.
-func derivationSubtree(node *mangle.DerivationNode) []*mangle.DerivationNode {
-	nodes := []*mangle.DerivationNode{node}
-	for _, child := range node.Children {
-		nodes = append(nodes, derivationSubtree(child)...)
+// appendShardTrace qualifies node references and flattens the tree in a single walk.
+func appendShardTrace(trace *mangle.DerivationTrace, node *mangle.DerivationNode, prefix string) {
+	node.ID = prefix + node.ID
+	if node.ParentID != "" {
+		node.ParentID = prefix + node.ParentID
 	}
-	return nodes
+	trace.AllNodes = append(trace.AllNodes, node)
+	for _, child := range node.Children {
+		appendShardTrace(trace, child, prefix)
+	}
 }
 
 // EnableProvenance turns proof recording on in every shard: a goal is proved

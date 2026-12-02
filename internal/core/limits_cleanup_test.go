@@ -4,7 +4,6 @@
 package core
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -92,10 +91,8 @@ func TestValidateLearnedRulesContent_HealKeepsFileCommented(t *testing.T) {
 	}
 }
 
-// Mutually recursive rules resolve premises in a cycle; the trace must
-// terminate and mark the repeat instead of recursing to the depth guard and
-// rendering a leaf that reads as complete.
-func TestTraceQuery_CyclicPremisesTerminateWithMarkedRepeat(t *testing.T) {
+// A recorded recursive derivation terminates and preserves its base witness.
+func TestTraceQuery_RecursiveProofTerminates(t *testing.T) {
 	const schema = `
 Decl base_link(Name) bound [/string].
 Decl link_a(Name) bound [/string].
@@ -104,39 +101,15 @@ link_b(X) :- base_link(X).
 link_a(X) :- link_b(X).
 link_b(X) :- link_a(X).
 `
-	k := newTracedKernel(t, schema, []Fact{
-		{Predicate: "base_link", Args: []any{"alpha"}},
-	})
-	trace, err := k.TraceQuery(context.Background(), "link_a")
-	if err != nil {
-		t.Fatalf("TraceQuery: %v", err)
-	}
-	if len(trace.RootNodes) == 0 {
-		t.Fatal("no root nodes")
-	}
-	maxDepth := 0
-	marked := 0
-	for _, n := range trace.AllNodes {
-		if n.Depth > maxDepth {
-			maxDepth = n.Depth
-		}
-		if strings.Contains(n.RuleName, "cycle: expanded above") {
-			marked++
-			if len(n.Children) != 0 {
-				t.Errorf("cycle-marked node %v has %d children, want an unexpanded leaf", n.Fact, len(n.Children))
-			}
-		}
-	}
-	if marked == 0 {
-		t.Error("no node carries the cycle mark; the repeat renders as an ordinary leaf")
-	}
-	if maxDepth > 3 {
-		t.Errorf("max depth = %d, want the cycle to stop the walk within 3 levels", maxDepth)
+	k := newTracedKernel(t, schema, []Fact{{Predicate: "base_link", Args: []any{"alpha"}}})
+	root := mustTraceRoot(t, k, "link_a")
+	if len(root.Children) != 1 || len(root.Children[0].Children) != 1 ||
+		root.Children[0].Children[0].Fact.Predicate != "base_link" {
+		t.Fatalf("expected the finite proof of link_a, got %+v", root)
 	}
 }
 
-// A derivation chain deeper than maxTraceDepth still renders every level it
-// shows, and the capped node says the chain continues.
+// A recorded proof that exceeds the configured depth must surface partial evidence.
 func TestTraceQuery_DeepChainMarksDepthGuardHonestly(t *testing.T) {
 	const levels = 12
 	var sb strings.Builder
@@ -148,31 +121,20 @@ func TestTraceQuery_DeepChainMarksDepthGuardHonestly(t *testing.T) {
 	for i := 2; i <= levels; i++ {
 		fmt.Fprintf(&sb, "level%d(X) :- level%d(X).\n", i, i-1)
 	}
-	k := newTracedKernel(t, sb.String(), []Fact{
-		{Predicate: "base_item", Args: []any{"alpha"}},
-	})
-	trace, err := k.TraceQuery(context.Background(), fmt.Sprintf("level%d", levels))
+	k := newTracedKernel(t, sb.String(), []Fact{{Predicate: "base_item", Args: []any{"alpha"}}})
+	trace, err := k.TraceQuery(t.Context(), fmt.Sprintf("level%d", levels))
 	if err != nil {
-		t.Fatalf("TraceQuery: %v", err)
+		t.Fatal(err)
 	}
-	maxDepth := 0
-	marked := 0
-	for _, n := range trace.AllNodes {
-		if n.Depth > maxDepth {
-			maxDepth = n.Depth
-		}
-		if strings.Contains(n.RuleName, "chain continues past depth limit") {
-			marked++
-			if len(n.Children) != 0 {
-				t.Errorf("depth-marked node %v has %d children, want an unexpanded leaf", n.Fact, len(n.Children))
-			}
+	var partial bool
+	for _, node := range trace.AllNodes {
+		partial = partial || node.Partial
+		if node.Depth > maxTraceDepth+1 {
+			t.Errorf("node depth %d exceeds recorded proof limit", node.Depth)
 		}
 	}
-	if maxDepth != maxTraceDepth {
-		t.Errorf("max depth = %d, want the guard at %d", maxDepth, maxTraceDepth)
-	}
-	if marked == 0 {
-		t.Error("no node carries the depth mark; the capped chain renders as complete")
+	if !partial {
+		t.Fatal("depth-limited proof has no partial marker")
 	}
 }
 

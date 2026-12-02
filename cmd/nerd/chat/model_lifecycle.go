@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"codenerd/internal/core"
+	"codenerd/internal/mangle"
 	"codenerd/internal/perception"
 	"codenerd/internal/transparency"
 
@@ -218,45 +219,60 @@ func (m Model) fetchTraceForWhy(query string) tea.Cmd {
 // fetchTraceWithOptions is the internal implementation for trace fetching.
 func (m Model) fetchTraceWithOptions(query string, showInChat bool) tea.Cmd {
 	return func() tea.Msg {
+		result := traceUpdateMsg{ShowInChat: showInChat, QuerySource: query}
 		if m.kernel == nil {
-			return nil
+			result.Err = fmt.Errorf("kernel not available")
+			return result
 		}
 
-		// Build list of queries to try
-		var queries []string
-		if query != "" {
-			queries = []string{query}
-		} else {
-			// Fallback cascade - try predicates in order of usefulness
-			queries = []string{
-				"user_intent(?a, ?b, ?c, ?d, ?e)",
-				"next_action(?a)",
-				"file_topology(?a, ?b, ?c, ?d)",
-				"context_atom(?a)",
-				"activation(?a, ?b)",
+		parent := m.shutdownCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		if query != "" || showInChat {
+			ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+			defer cancel()
+			if showInChat {
+				// The kernel also accepts malformed patterns as bare predicate
+				// queries for compatibility. An explicit /why needs exact input.
+				atomText := query
+				if strings.ContainsAny(query, "()") {
+					atomText = strings.TrimSpace(strings.TrimPrefix(query, "?"))
+				} else {
+					atomText += "()"
+				}
+				if _, err := mangle.ParseAtomContext(ctx, atomText); err != nil {
+					result.Err = fmt.Errorf("invalid query pattern: %w", err)
+					if ctx.Err() != nil {
+						result.Err = ctx.Err()
+					}
+					return result
+				}
 			}
+			result.Trace, result.Err = m.kernel.TraceQuery(ctx, query)
+			return result
 		}
 
-		// Try each query until one returns results
-		for _, q := range queries {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			trace, err := m.kernel.TraceQuery(ctx, q)
+		// Try pane candidates in order, remembering the first successful empty trace.
+		for _, predicate := range []string{"user_intent", "next_action", "file_topology", "context_atom", "activation"} {
+			ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+			trace, err := m.kernel.TraceQuery(ctx, predicate)
 			cancel()
-
-			if err == nil && trace != nil && len(trace.RootNodes) > 0 {
-				return traceUpdateMsg{Trace: trace, ShowInChat: showInChat, QuerySource: query}
+			if err != nil {
+				result.Err = err
+				continue
+			}
+			if trace != nil && len(trace.RootNodes) > 0 {
+				return traceUpdateMsg{Trace: trace}
+			}
+			if result.Trace == nil {
+				result.Trace = trace
 			}
 		}
-
-		// If nothing found, return trace for first query (shows "0 facts")
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		trace, err := m.kernel.TraceQuery(ctx, queries[0])
-		if err != nil {
-			return nil
+		if result.Trace != nil {
+			result.Err = nil
 		}
-
-		return traceUpdateMsg{Trace: trace, ShowInChat: showInChat, QuerySource: query}
+		return result
 	}
 }
 

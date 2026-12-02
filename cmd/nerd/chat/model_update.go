@@ -99,7 +99,18 @@ func (m Model) updateCore(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case traceUpdateMsg:
-		m.isLoading = false
+		if msg.ShowInChat {
+			m.isLoading = false
+			if m.statusMessage == whyTraceStatus {
+				m.statusMessage = ""
+			}
+		}
+		if msg.Err != nil {
+			if msg.ShowInChat {
+				m = m.pushAssistantMsg(fmt.Sprintf("Could not explain %q: %v", msg.QuerySource, msg.Err))
+			}
+			return m, nil
+		}
 
 		if m.logicPane != nil {
 			m.logicPane.SetTraceMangle(msg.Trace)

@@ -8,22 +8,21 @@ import (
 	"sync"
 	"time"
 
-	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
+	"codeberg.org/TauCeti/mangle-go/provenance"
 )
-
-// ============================================================================
-// Proof Tree Visualization - Cortex 1.5.0 §2.2
-// Materializes derivation_trace and proof_tree_node facts during query execution
-// ============================================================================
 
 // DerivationNode represents a node in the proof tree.
 type DerivationNode struct {
 	ID        string            // Unique node ID
 	ParentID  string            // Parent node ID (empty for root)
-	Fact      Fact              // The derived fact
-	RuleName  string            // Rule that derived this fact (empty for EDB facts)
-	Source    DerivationSource  // EDB (base fact) or IDB (derived)
+	Fact      Fact              // The ground atom
+	FactText  string            // Canonical, typed spelling when available
+	RuleName  string            // Head predicate of the rule that fired
+	RuleText  string            // Exact recorded rule when available
+	Partial   bool              // Some proof evidence was unavailable or truncated
+	Note      string            // Optional explanation of missing evidence
+	Source    DerivationSource  // Base fact, derivation, absence or unknown
 	Children  []*DerivationNode // Child nodes (premises)
 	Depth     int               // Depth in the tree
 	Timestamp time.Time         // When this node was created
@@ -33,358 +32,202 @@ type DerivationNode struct {
 type DerivationSource string
 
 const (
-	SourceEDB DerivationSource = "EDB" // Extensional - base facts
-	SourceIDB DerivationSource = "IDB" // Intensional - derived by rules
+	SourceEDB     DerivationSource = "EDB" // Extensional - base facts
+	SourceIDB     DerivationSource = "IDB" // Intensional - derived by rules
+	SourceAbsence DerivationSource = "ABSENCE"
+	SourceUnknown DerivationSource = "UNKNOWN"
 )
 
-// DerivationTrace represents a complete proof tree for a query.
+// DerivationTrace represents ground query results and their recorded evidence.
 type DerivationTrace struct {
 	Query      string            // Original query
 	RootNodes  []*DerivationNode // Top-level derivation nodes
 	AllNodes   []*DerivationNode // All nodes in the tree (flat list)
 	Duration   time.Duration     // Time to compute
 	Timestamp  time.Time         // When the trace was created
-	TotalFacts int               // Total number of derived facts
+	TotalFacts int               // Number of matching ground facts
 }
 
-// ProofTreeTracer tracks derivations during query execution.
+// ProofTreeTracer records proofs on demand and caches recent queries for one
+// immutable engine revision.
 type ProofTreeTracer struct {
-	mu         sync.RWMutex
+	mu         sync.Mutex
 	engine     *Engine
-	traces     map[string]*DerivationTrace // Cache of recent traces by query
-	traceOrder []string                    // Insertion order for FIFO eviction
-	maxCache   int                         // Max traces to cache
-	nodeIDSeq  int64                       // Sequence for generating node IDs
-	ruleIndex  map[string][]RuleSpec       // Index of rules by head predicate
+	traces     map[string]*DerivationTrace
+	traceOrder []string
+	maxCache   int
+	revision   uint64
 }
 
-// RuleSpec describes a rule from policy.mg for tracing purposes.
-type RuleSpec struct {
-	Name        string   // Rule identifier
-	HeadPred    string   // Head predicate
-	BodyPreds   []string // Body predicates (premises)
-	IsRecursive bool     // Whether the rule is recursive
-	Source      string   // Source location (file:line)
-}
-
-// NewProofTreeTracer creates a new tracer for an engine.
 func NewProofTreeTracer(engine *Engine) *ProofTreeTracer {
-	return &ProofTreeTracer{
-		engine:     engine,
-		traces:     make(map[string]*DerivationTrace),
-		maxCache:   100,
-		traceOrder: make([]string, 0, 100),
-		ruleIndex:  make(map[string][]RuleSpec),
-	}
+	return &ProofTreeTracer{engine: engine, traces: make(map[string]*DerivationTrace), maxCache: 100}
 }
 
-// IndexRules extracts rule structure from the program info for tracing.
-func (t *ProofTreeTracer) IndexRules() {
-	if t == nil || t.engine == nil {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
+// IndexRules is retained for callers of the legacy tracer. The proof snapshot
+// uses the analyzed program's current rule index on demand.
+func (t *ProofTreeTracer) IndexRules() {}
 
-	t.engine.mu.RLock()
-	programInfo := t.engine.programInfo
-	t.engine.mu.RUnlock()
-
-	if programInfo == nil {
-		return
-	}
-
-	// Clear existing index.
-	t.ruleIndex = make(map[string][]RuleSpec)
-
-	// Index IDB rules by head predicate, extracting body predicates.
-	for _, rule := range programInfo.Rules {
-		headPred := rule.Head.Predicate.Symbol
-
-		var bodyPreds []string
-		isRecursive := false
-		for _, premise := range rule.Premises {
-			var predSym string
-			switch p := premise.(type) {
-			case ast.Atom:
-				predSym = p.Predicate.Symbol
-			case ast.NegAtom:
-				predSym = p.Atom.Predicate.Symbol
-			default:
-				continue
-			}
-			if predSym != "" {
-				bodyPreds = append(bodyPreds, predSym)
-				if predSym == headPred {
-					isRecursive = true
-				}
-			}
-		}
-
-		spec := RuleSpec{
-			Name:        headPred,
-			HeadPred:    headPred,
-			BodyPreds:   bodyPreds,
-			IsRecursive: isRecursive,
-		}
-		t.ruleIndex[headPred] = append(t.ruleIndex[headPred], spec)
-	}
-}
-
-// TraceQuery executes a query and builds a proof tree.
-//
-// The cache assumes the engine is unchanged between calls: mutate the engine
-// and call ClearCache, or a later identical query will be served the stale
-// derivation. There is no mutation hook from Engine to here by design.
+// TraceQuery records the dependency closure of the query on a private store.
+// It never attributes a row to a rule without recorded evidence.
+// A returned trace may be shared with the cache and must be treated as read-only.
 func (t *ProofTreeTracer) TraceQuery(ctx context.Context, query string) (*DerivationTrace, error) {
 	if t == nil || t.engine == nil {
 		return nil, fmt.Errorf("mangle: TraceQuery on nil tracer or engine")
 	}
+	if _, ok := ctx.Deadline(); !ok {
+		timeout := t.engine.config.QueryTimeout
+		if timeout <= 0 {
+			timeout = 5
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	start := time.Now()
-
-	// Check cache first
-	t.mu.RLock()
-	if cached, ok := t.traces[query]; ok {
-		t.mu.RUnlock()
+	t.engine.mu.RLock()
+	revision := t.engine.proofRevision
+	t.mu.Lock()
+	t.engine.mu.RUnlock()
+	if revision != t.revision {
+		clear(t.traces)
+		t.traceOrder = t.traceOrder[:0]
+		t.revision = revision
+	}
+	cached := t.traces[query]
+	t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cached != nil {
 		return cached, nil
 	}
-	t.mu.RUnlock()
-
-	// Execute query and capture results
-	result, err := t.engine.Query(ctx, query)
+	shape, err := parseQueryShapeContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-
-	// Parse query to understand structure
-	shape, err := parseQueryShape(query)
+	snapshot, err := t.engine.proofSnapshot(ctx, shape.atom)
 	if err != nil {
 		return nil, err
 	}
-
-	// Build derivation tree
-	trace := &DerivationTrace{
-		Query:     query,
-		RootNodes: make([]*DerivationNode, 0),
-		AllNodes:  make([]*DerivationNode, 0),
-		Timestamp: time.Now(),
+	trace := &DerivationTrace{Query: query, Timestamp: start}
+	if err := snapshot.trace(ctx, shape.atom, trace); err != nil {
+		return nil, err
 	}
-
-	predicate := shape.atom.Predicate.Symbol
-
-	// For each result binding, create a derivation node
-	for _, binding := range result.Bindings {
-		// Reconstruct the fact from bindings
-		fact := Fact{
-			Predicate: predicate,
-			Args:      make([]any, len(shape.atom.Args)),
-			Timestamp: time.Now(),
-		}
-
-		for i, arg := range shape.atom.Args {
-			if v, ok := arg.(ast.Variable); ok {
-				if val, exists := binding[v.Symbol]; exists {
-					fact.Args[i] = val
-				} else {
-					fact.Args[i] = v.Symbol
-				}
-			} else {
-				fact.Args[i] = convertBaseTermToInterface(arg)
-			}
-		}
-
-		// Build the derivation node with its tree. visited is per root:
-		// a premise shared by two answers still expands under each.
-		node := t.buildDerivationNode(ctx, fact, "", 0, make(map[string]bool))
-		trace.RootNodes = append(trace.RootNodes, node)
-		trace.AllNodes = append(trace.AllNodes, t.flattenTree(node)...)
-	}
-
 	trace.Duration = time.Since(start)
-
-	// Cache the result
 	t.mu.Lock()
-	if _, seen := t.traces[query]; !seen {
-		t.traceOrder = append(t.traceOrder, query)
+	defer t.mu.Unlock()
+	if snapshot.revision != t.revision || t.maxCache <= 0 {
+		return trace, nil
 	}
-	for len(t.traces) >= t.maxCache && len(t.traceOrder) > 0 {
-		oldest := t.traceOrder[0]
+	if cached := t.traces[query]; cached != nil {
+		return cached, nil
+	}
+	if len(t.traces) >= t.maxCache {
+		delete(t.traces, t.traceOrder[0])
 		t.traceOrder = t.traceOrder[1:]
-		if oldest != query {
-			delete(t.traces, oldest)
-		}
 	}
 	t.traces[query] = trace
-	t.mu.Unlock()
-
+	t.traceOrder = append(t.traceOrder, query)
 	return trace, nil
 }
 
-// maxProofDepth bounds proof-tree recursion. findPremises can walk a cycle:
-// it skips a body predicate only when that predicate is the rule's own name,
-// so mutually recursive rules (A's premises mention B, B's mention A) and the
-// first-argument join both come back to a fact already on the path. Cycle
-// detection terminates those repeats. The depth guard stays for a premise
-// chain that never repeats a fact; without it a long chain recurses until
-// the stack gives out. A capped or cyclic node is marked, never rendered as
-// a complete leaf.
 const maxProofDepth = 10
+const maxProofNodesPerRoot = 4096
 
-const (
-	// proofDepthNote rides on RuleName — the field both renderers print —
-	// when premises exist but were not expanded because the trace hit
-	// maxProofDepth.
-	proofDepthNote = " (chain continues past depth limit)"
-	// proofCycleNote marks a premise that repeats a fact already on the
-	// current path: the full expansion sits at the ancestor occurrence.
-	proofCycleNote = " (cycle: expanded above)"
-)
-
-// buildDerivationNode builds a derivation node and recursively finds premises.
-// visited holds the facts on the current path. It is path-scoped (entries are
-// removed on unwind), so a premise shared by two branches still renders fully
-// under each.
-func (t *ProofTreeTracer) buildDerivationNode(ctx context.Context, fact Fact, parentID string, depth int, visited map[string]bool) *DerivationNode {
-	t.mu.Lock()
-	t.nodeIDSeq++
-	nodeID := fmt.Sprintf("node_%d", t.nodeIDSeq)
-	t.mu.Unlock()
-
-	node := &DerivationNode{
-		ID:        nodeID,
-		ParentID:  parentID,
-		Fact:      fact,
-		Depth:     depth,
-		Timestamp: time.Now(),
-		Children:  make([]*DerivationNode, 0),
-	}
-
-	// Determine if this is EDB or IDB
-	source, ruleName := t.classifyFact(fact)
-	node.Source = source
-	node.RuleName = ruleName
-
-	if source == SourceIDB {
-		key := fact.String()
-		if visited[key] {
-			node.RuleName += proofCycleNote
-			return node
+// AppendRecordedProof copies a recorded proof DAG into the read-facing trace.
+// isBase confirms asserted or program facts because the recorder also uses
+// EDB-shaped leaves for stored rows for which it has no firing event.
+func AppendRecordedProof(trace *DerivationTrace, proof *provenance.ProofNode, isBase func(ast.Atom) bool) {
+	limit := len(trace.AllNodes) + maxProofNodesPerRoot
+	var copyNode func(*provenance.ProofNode, string, int) *DerivationNode
+	copyNode = func(proof *provenance.ProofNode, parent string, depth int) *DerivationNode {
+		node := &DerivationNode{
+			ID:        fmt.Sprintf("node_%d", len(trace.AllNodes)+1),
+			ParentID:  parent,
+			Fact:      traceFact(proof.Fact),
+			FactText:  TraceFactText(proof.Fact),
+			Depth:     depth,
+			Timestamp: trace.Timestamp,
+			Partial:   proof.Partial,
 		}
-		premises := t.findPremises(ctx, fact, ruleName)
-		if len(premises) == 0 {
-			return node
+		switch {
+		case proof.Kind == provenance.KindAbsence:
+			node.Source = SourceAbsence
+		case proof.Rule != nil:
+			node.Source = SourceIDB
+			node.RuleName = proof.Rule.Head.Predicate.Symbol
+			node.RuleText = proof.Rule.String()
+			node.Partial = node.Partial || proof.Rule.HeadTime != nil
+			if proof.Kind == provenance.KindLetRow || proof.Kind == provenance.KindDoAggregate {
+				// Transforms do not record grounded negation or temporal witnesses.
+				// The do recorder also retains only the first positive atom of a row.
+				positive := 0
+				for _, premise := range proof.Rule.Premises {
+					switch premise.(type) {
+					case ast.Atom:
+						positive++
+					case ast.NegAtom, ast.TemporalAtom, ast.TemporalLiteral:
+						node.Partial = true
+					}
+				}
+				node.Partial = node.Partial || (proof.Kind == provenance.KindDoAggregate && positive > 1)
+			}
+		case proof.Partial && strings.HasPrefix(proof.ID, "/proof/partial/"):
+			node.Source = SourceUnknown
+			node.Note = "chain continues past depth limit"
+		case !proof.Partial && isBase(proof.Fact):
+			node.Source = SourceEDB
+		default:
+			node.Source = SourceUnknown
+			node.Partial = true
 		}
-		if depth >= maxProofDepth {
-			// Guard tripped with premises still to show: say so on the
-			// node instead of rendering a leaf that reads as complete.
-			node.RuleName += proofDepthNote
-			return node
-		}
-		visited[key] = true
-		defer delete(visited, key)
-		for _, premise := range premises {
-			child := t.buildDerivationNode(ctx, premise, nodeID, depth+1, visited)
+		trace.AllNodes = append(trace.AllNodes, node)
+		for _, premise := range proof.Premises {
+			if premise == nil || len(trace.AllNodes) >= limit {
+				node.Partial = true
+				continue
+			}
+			child := copyNode(premise, node.ID, depth+1)
 			node.Children = append(node.Children, child)
+			node.Partial = node.Partial || child.Partial
 		}
+		return node
 	}
-
-	return node
+	trace.RootNodes = append(trace.RootNodes, copyNode(proof, "", 0))
+	trace.TotalFacts = len(trace.RootNodes)
 }
 
-// classifyFact determines if a fact is from EDB or IDB using ProgramInfo.
-func (t *ProofTreeTracer) classifyFact(fact Fact) (DerivationSource, string) {
-	t.engine.mu.RLock()
-	info := t.engine.programInfo
-	t.engine.mu.RUnlock()
-
-	if info != nil {
-		// Check IDB first — any predicate symbol that appears as a rule head is IDB.
-		for sym := range info.IdbPredicates {
-			if sym.Symbol == fact.Predicate {
-				// Try to find the first rule name (head predicate of the deriving rule).
-				ruleName := t.findRuleName(info, fact.Predicate)
-				return SourceIDB, ruleName
-			}
-		}
-
-		// Check EDB — predicates with declarations but no deriving rules.
-		for sym := range info.EdbPredicates {
-			if sym.Symbol == fact.Predicate {
-				return SourceEDB, ""
-			}
-		}
+func traceFact(atom ast.Atom) Fact {
+	fact := Fact{Predicate: atom.Predicate.Symbol, Args: make([]any, len(atom.Args))}
+	for i, arg := range atom.Args {
+		fact.Args[i] = convertBaseTermToInterface(arg)
 	}
-
-	// Unknown predicates default to EDB.
-	return SourceEDB, ""
+	return fact
 }
 
-// findRuleName finds a descriptive rule name for an IDB predicate from ProgramInfo.Rules.
-func (t *ProofTreeTracer) findRuleName(info *analysis.ProgramInfo, predicate string) string {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-
-	// Check the ruleIndex cache first.
-	if specs, ok := t.ruleIndex[predicate]; ok && len(specs) > 0 {
-		return specs[0].Name
-	}
-
-	// Fall back to scanning Rules from ProgramInfo.
-	for _, rule := range info.Rules {
-		if rule.Head.Predicate.Symbol == predicate {
-			// Use the predicate name itself as the rule name (e.g., "next_action" → "next_action").
-			return predicate
+// TraceFactText renders a trace atom, preserving the decimal mark on float arguments.
+func TraceFactText(atom ast.Atom) string {
+	var text strings.Builder
+	text.WriteString(atom.Predicate.Symbol)
+	text.WriteByte('(')
+	for i, arg := range atom.Args {
+		if i > 0 {
+			text.WriteByte(',')
 		}
-	}
-	return predicate
-}
-
-// findPremises finds the facts that were used to derive a given fact.
-// Uses the ruleIndex (populated by IndexRules from ProgramInfo) to discover
-// body predicates dynamically, rather than hardcoding rule structures.
-func (t *ProofTreeTracer) findPremises(_ context.Context, fact Fact, ruleName string) []Fact {
-	var premises []Fact
-
-	t.mu.RLock()
-	specs := t.ruleIndex[ruleName]
-	t.mu.RUnlock()
-
-	if len(specs) == 0 {
-		return nil
-	}
-
-	// Collect unique body predicates across all rules for this head predicate.
-	seen := make(map[string]bool)
-	for _, spec := range specs {
-		for _, bodyPred := range spec.BodyPreds {
-			if bodyPred == ruleName {
-				continue // Skip self-referential (recursive) predicates to avoid cycles.
-			}
-			seen[bodyPred] = true
-		}
-	}
-
-	// For each body predicate, look for facts whose first arg matches.
-	for bodyPred := range seen {
-		bodyFacts, _ := t.engine.GetFacts(bodyPred)
-		for _, bf := range bodyFacts {
-			// Heuristic: match on first arg if both facts have args.
-			if len(bf.Args) >= 1 && len(fact.Args) >= 1 && bf.Args[0] == fact.Args[0] {
-				premises = append(premises, bf)
+		value := arg.String()
+		text.WriteString(value)
+		if c, ok := arg.(ast.Constant); ok && c.Type == ast.Float64Type && len(value) > 0 {
+			last := value[len(value)-1]
+			if last >= '0' && last <= '9' && !strings.ContainsRune(value, '.') {
+				text.WriteString(".0")
 			}
 		}
 	}
-
-	return premises
-}
-
-// flattenTree converts a tree to a flat list of all nodes.
-func (t *ProofTreeTracer) flattenTree(node *DerivationNode) []*DerivationNode {
-	nodes := []*DerivationNode{node}
-	for _, child := range node.Children {
-		nodes = append(nodes, t.flattenTree(child)...)
-	}
-	return nodes
+	text.WriteString(").")
+	return text.String()
 }
 
 // ============================================================================
@@ -414,14 +257,22 @@ func renderNodeASCII(sb *strings.Builder, node *DerivationNode, prefix string, i
 		connector = "└── "
 	}
 
-	// Format source indicator
-	sourceIndicator := "[EDB]"
+	sourceIndicator := string(node.Source)
 	if node.Source == SourceIDB {
-		sourceIndicator = fmt.Sprintf("[IDB:%s]", node.RuleName)
+		sourceIndicator += ":" + node.RuleName
+	}
+	if node.Partial {
+		sourceIndicator += ", partial"
+	}
+	if node.Note != "" {
+		sourceIndicator += " (" + node.Note + ")"
 	}
 
-	// Write the node
-	sb.WriteString(fmt.Sprintf("%s%s%s %s\n", prefix, connector, node.Fact.String(), sourceIndicator))
+	fact := node.factDisplay()
+	if node.Source == SourceAbsence {
+		fact = "not " + fact
+	}
+	sb.WriteString(fmt.Sprintf("%s%s%s [%s]\n", prefix, connector, fact, sourceIndicator))
 
 	// Prepare prefix for children
 	childPrefix := prefix
@@ -430,11 +281,21 @@ func renderNodeASCII(sb *strings.Builder, node *DerivationNode, prefix string, i
 	} else {
 		childPrefix += "│   "
 	}
+	if node.RuleText != "" {
+		sb.WriteString(childPrefix + node.RuleText + "\n")
+	}
 
 	// Render children
 	for i, child := range node.Children {
 		renderNodeASCII(sb, child, childPrefix, i == len(node.Children)-1)
 	}
+}
+
+func (node *DerivationNode) factDisplay() string {
+	if node.FactText != "" {
+		return node.FactText
+	}
+	return node.Fact.String()
 }
 
 // RenderJSON renders the proof tree as JSON.
@@ -445,6 +306,9 @@ func (trace *DerivationTrace) RenderJSON() ([]byte, error) {
 		Fact     string      `json:"fact"`
 		Source   string      `json:"source"`
 		Rule     string      `json:"rule,omitzero"`
+		RuleText string      `json:"rule_text,omitzero"`
+		Partial  bool        `json:"partial,omitzero"`
+		Note     string      `json:"note,omitzero"`
 		Depth    int         `json:"depth"`
 		Children []*jsonNode `json:"children,omitzero"`
 	}
@@ -454,9 +318,12 @@ func (trace *DerivationTrace) RenderJSON() ([]byte, error) {
 		jn := &jsonNode{
 			ID:       n.ID,
 			ParentID: n.ParentID,
-			Fact:     n.Fact.String(),
+			Fact:     n.factDisplay(),
 			Source:   string(n.Source),
 			Rule:     n.RuleName,
+			RuleText: n.RuleText,
+			Partial:  n.Partial,
+			Note:     n.Note,
 			Depth:    n.Depth,
 		}
 		for _, child := range n.Children {

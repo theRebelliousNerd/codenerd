@@ -127,3 +127,10 @@ subscriber lock; `internal/transparency/event_bus.go:344` owns terminal shutdown
 The full package suite passes, including deterministic contention and timer-join
 controls in `internal/transparency/event_bus_lock_order_test.go:99`. This does
 not close unrelated visibility, shard-observation, or external sink obligations.
+
+**GAP-TRANSPARENCY-TRACE-POLARITY.** The chat explanation treated every non-base
+node as derived. A negative premise could appear as a positive assertion. The
+exit criterion is a rendered trace that preserves an absent premise, an unknown
+source, a partial derivation, and a quoted literal beginning with a slash.
+The renderer now preserves these cases at `internal/transparency/explainer.go:70`.
+The exit criterion is covered by `internal/transparency/explainer_test.go:132`.

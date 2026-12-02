@@ -172,7 +172,9 @@ Categories: Safety, Config, API, Kernel, Shard, Filesystem, Network, Timeout, Un
 
 #### `explainer.go`
 
-Depends on `mangle.DerivationTrace` / `DerivationNode` / `SourceEDB`:
+The explanation uses the source and typed fact spelling from each trace node.
+Absent premises, unavailable provenance, and partial proofs have distinct labels
+(`internal/transparency/explainer.go:70`).
 
 - Tree walk with `maxDepth` (default 5).  
 - Rule-head → English glossary (`ruleGlossary`, keyed by head predicate; audited against the corpus).  
