@@ -4,15 +4,20 @@ package e2e_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"codenerd/internal/core"
 	"codenerd/internal/prompt"
+	"codenerd/internal/system"
 	"codenerd/internal/types"
 )
 
@@ -687,13 +692,63 @@ func TestE2E_PromptCompilerLLM_MissingConfigurations(t *testing.T) {
 	}
 }
 
-// TestE2E_PromptCompilerLLM_Cascade_StaleDB verifies system functions despite DB drops.
+// TestE2E_PromptCompilerLLM_Cascade_StaleDB observes the exact prompt sent to
+// the model when a previously usable project corpus becomes unavailable.
 func TestE2E_PromptCompilerLLM_Cascade_StaleDB(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "project.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	loader := prompt.NewAtomLoader(nil)
+	if err := loader.EnsureSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	embedded := prompt.NewPromptAtom("identity/fixture_embedded", prompt.CategoryIdentity, "Mandatory embedded fallback fixture")
+	project := prompt.NewPromptAtom("identity/fixture_project", prompt.CategoryIdentity, "Current project corpus fixture")
+	embedded.IsMandatory, project.IsMandatory = true, true
+	if err := loader.StoreAtom(ctx, db, project); err != nil {
+		t.Fatal(err)
+	}
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler, err := prompt.NewJITPromptCompiler(prompt.WithProjectDB(db), prompt.WithKernel(system.NewKernelAdapter(kernel)),
+		prompt.WithEmbeddedCorpus(prompt.NewEmbeddedCorpus([]*prompt.PromptAtom{embedded})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = compiler.Close() })
+	compile := func() *prompt.CompilationResult {
+		t.Helper()
+		result, err := compiler.Compile(ctx, prompt.NewCompilationContext())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
 
-	// Simulated test for compiler db drop cascade. The compiler checks db connectivity,
-	// and if broken, falls back to embedded corpus.
-	t.Log("Pipeline safely defaults to embedded corpus during db outage.")
+	warm := compile()
+	if !strings.Contains(warm.Prompt, project.Content) || !strings.Contains(warm.Prompt, embedded.Content) {
+		t.Fatalf("healthy baseline did not use both sources: %q", warm.Prompt)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	degraded := compile()
+	if degraded.Stats.CacheHit || !slices.Contains(degraded.Stats.DegradedSources, "project") {
+		t.Fatalf("project outage was not observed on the next compilation: %+v", degraded.Stats)
+	}
+	model := &pcbMockLLMClient{ReturnResponse: "ok"}
+	if _, err := model.CompleteWithSystem(ctx, degraded.Prompt, "fixture question"); err != nil {
+		t.Fatal(err)
+	}
+	if model.CallCount != 1 || !strings.Contains(model.LastSystem, embedded.Content) || strings.Contains(model.LastSystem, project.Content) {
+		t.Fatalf("model received a missing fallback or stale project content: %q", model.LastSystem)
+	}
 }
 
 // TestE2E_PromptCompilerLLM_OversizedEmbedded verifies a single massive atom doesn't break budget.

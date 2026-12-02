@@ -233,3 +233,42 @@ func TestAuditIgnoresNonStandardTestSignatures(t *testing.T) {
 		}
 	}
 }
+
+func TestInventoryClassifiesTaggedBodiesWithoutChangingGate(t *testing.T) {
+	root := t.TempDir()
+	src := `//go:build integration
+
+package fixture
+
+import testpkg "testing"
+
+func TestDetached(t *testpkg.T) { t.Parallel(); t.Log("placeholder") }
+func TestLogOnly(t *testpkg.T) { t.Log("literal") }
+func TestMeasured(t *testpkg.T) { t.Parallel(); t.Log(productionCall()) }
+func TestAsserted(t *testpkg.T) { t.Parallel(); t.Fatal("assertion") }
+func (*receiver) TestMethod(t *testpkg.T) {}
+func TestHelper(t *other.T) {}
+`
+	if err := os.WriteFile(filepath.Join(root, "fixture_test.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got strings.Builder
+	if err := reportInventory(&got, root); err != nil {
+		t.Fatal(err)
+	}
+	const want = "file\tline\ttest\tbuild_constraint\tbody\n" +
+		"fixture_test.go\t7\tTestDetached\tintegration\tparallel_logging_only\n" +
+		"fixture_test.go\t8\tTestLogOnly\tintegration\tempty_logging_or_skip_only\n" +
+		"fixture_test.go\t9\tTestMeasured\tintegration\tunclassified\n" +
+		"fixture_test.go\t10\tTestAsserted\tintegration\tunclassified\n"
+	if diff := cmp.Diff(want, got.String()); diff != "" {
+		t.Errorf("inventory mismatch (-want +got):\n%s", diff)
+	}
+	failures, err := audit(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(failures, "\n"), "TestDetached") {
+		t.Errorf("reporting changed the original gate: %v", failures)
+	}
+}

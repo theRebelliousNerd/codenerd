@@ -1,9 +1,13 @@
 // audit_test_bodies rejects Go tests whose bodies contain only logging or are
 // empty. Passing this check is not a claim of behavioral coverage; it closes
 // the specific log-only placeholder failure without rewarding test counts.
+// Run with -inventory and an optional root for a non-enforcing TSV of
+// top-level test bodies, including source build constraints. Unclassified
+// bodies require review; the report does not execute or prove assertions.
 package main
 
 import (
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -44,9 +48,8 @@ func inert(body *ast.BlockStmt) bool {
 	return true
 }
 
-func audit(root string) ([]string, error) {
-	var failures []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+func walkTestFiles(root string, visit func(*token.FileSet, *ast.File)) error {
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -63,10 +66,18 @@ func audit(root string) ([]string, error) {
 			return nil
 		}
 		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, path, nil, 0)
+		file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
 			return err
 		}
+		visit(fset, file)
+		return nil
+	})
+}
+
+func audit(root string) ([]string, error) {
+	var failures []string
+	err := walkTestFiles(root, func(fset *token.FileSet, file *ast.File) {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || !strings.HasPrefix(fn.Name.Name, "Test") || fn.Name.Name == "TestMain" {
@@ -82,16 +93,28 @@ func audit(root string) ([]string, error) {
 				failures = append(failures, fmt.Sprintf("%s: %s has no executable behavior beyond logging", fset.Position(fn.Pos()), fn.Name.Name))
 			}
 		}
-		return nil
 	})
 	sort.Strings(failures)
 	return failures, err
 }
 
 func main() {
+	inventory := flag.Bool("inventory", false, "report test body classifications as TSV without enforcing the gate")
+	flag.Parse()
+	if flag.NArg() > 1 {
+		fmt.Fprintln(os.Stderr, "usage: audit_test_bodies [-inventory] [root]")
+		os.Exit(2)
+	}
 	root := "."
-	if len(os.Args) > 1 {
-		root = os.Args[1]
+	if flag.NArg() == 1 {
+		root = flag.Arg(0)
+	}
+	if *inventory {
+		if err := reportInventory(os.Stdout, root); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	failures, err := audit(root)
 	if err != nil {
