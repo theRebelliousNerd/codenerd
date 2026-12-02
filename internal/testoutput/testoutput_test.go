@@ -2,7 +2,7 @@ package testoutput
 
 import "testing"
 
-func TestContainsWord_ShouldRespectLetterBoundaries(t *testing.T) {
+func TestStartsStatusRequiresAnInitialWord(t *testing.T) {
 	cases := []struct {
 		s, word string
 		want    bool
@@ -10,15 +10,15 @@ func TestContainsWord_ShouldRespectLetterBoundaries(t *testing.T) {
 		{"ok  github.com/x", "ok", true},
 		{"token", "ok", false},
 		{"broken", "ok", false},
-		{"an error occurred", "error", true},
+		{"an error occurred", "error", false},
 		{"errorless", "error", false},
 		{"terror", "error", false},
 		{"ok", "ok", true},
 		{"", "ok", false},
 	}
 	for _, tc := range cases {
-		if got := containsWord(tc.s, tc.word); got != tc.want {
-			t.Errorf("containsWord(%q, %q) = %v, want %v", tc.s, tc.word, got, tc.want)
+		if got := startsStatus(tc.s, tc.word); got != tc.want {
+			t.Errorf("startsStatus(%q, %q) = %v, want %v", tc.s, tc.word, got, tc.want)
 		}
 	}
 }
@@ -72,7 +72,7 @@ func TestParseIsSymmetricForNonGoRunners(t *testing.T) {
 }
 
 func TestParseDoesNotMatchSubstrings(t *testing.T) {
-	// containsWord's whole reason: every `go test` summary names a package
+	// Every `go test` summary names a package
 	// path, and a plain Contains matched "ok" inside "token".
 	if got := Parse("processing token stream"); got.Parsed {
 		t.Errorf("a line containing 'token' was read as a pass: %+v", got)
@@ -146,7 +146,7 @@ func TestParseInventsNoNamesForUnnamedFailures(t *testing.T) {
 	}
 }
 
-func TestContainsWord_ShouldTreatDigitsAndUnderscoreAsWordChars(t *testing.T) {
+func TestStartsStatusRequiresAWordBoundary(t *testing.T) {
 	cases := []struct {
 		s, word string
 		want    bool
@@ -156,17 +156,17 @@ func TestContainsWord_ShouldTreatDigitsAndUnderscoreAsWordChars(t *testing.T) {
 		{"ok_test", "ok", false},
 		{"_ok", "ok", false},
 		{"ok!", "ok", true},
-		{"(ok)", "ok", true},
+		{"(ok)", "ok", false},
 		{"ok, finished", "ok", true},
-		{"1 passed", "passed", true},
+		{"1 passed", "passed", false},
 		{"1passing", "passing", false},
 		{"error2", "error", false},
-		{"2 errors", "errors", true},
+		{"2 errors", "errors", false},
 		{"ok", "", false},
 	}
 	for _, tc := range cases {
-		if got := containsWord(tc.s, tc.word); got != tc.want {
-			t.Errorf("containsWord(%q, %q) = %v, want %v", tc.s, tc.word, got, tc.want)
+		if got := startsStatus(tc.s, tc.word); got != tc.want {
+			t.Errorf("startsStatus(%q, %q) = %v, want %v", tc.s, tc.word, got, tc.want)
 		}
 	}
 }
@@ -376,6 +376,9 @@ func TestParse_GenericSubstringsDoNotCountViaCaller(t *testing.T) {
 		"broken pipe",
 		"errorless run",
 		"unpassed check",
+		"no tests passed",
+		"compilation passed, no tests were run",
+		"checking whether the previous request failed",
 	}
 	for _, input := range cases {
 		c := Parse(input)
@@ -388,10 +391,10 @@ func TestParse_GenericSubstringsDoNotCountViaCaller(t *testing.T) {
 	}
 }
 
-func TestContainsWord_EmptyWordReturnsFalse(t *testing.T) {
+func TestStartsStatusRejectsAnEmptyStatus(t *testing.T) {
 	for _, s := range []string{"", " ", "anything", "ok"} {
-		if containsWord(s, "") {
-			t.Errorf("containsWord(%q, %q) = true, want false", s, "")
+		if startsStatus(s, "") {
+			t.Errorf("startsStatus(%q, %q) = true, want false", s, "")
 		}
 	}
 }
@@ -458,6 +461,8 @@ func TestNumericAndVerboseEvidence(t *testing.T) {
 		{"Tests: 11 passed, 0 failed, 11 total", 11, 0},
 		{"===== 2 failed, 9 passed, 1 skipped in 1.25s =====", 9, 2},
 		{"0 passing, 0 failing", 0, 0},
+		{"0 tests passed", 0, 0},
+		{"12 tests passed, 3 tests failed", 12, 3},
 		{"--- PASS: TestGo (0.00s)\n=== 2 failed, 9 passed in 0.25s ===", 9, 2},
 		{"2 passed, 1 rerun in 0.25s", 2, 0},
 		{"ok\tpkg\t0.01s [no tests to run]", 0, 0},

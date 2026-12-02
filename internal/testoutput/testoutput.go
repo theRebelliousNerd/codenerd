@@ -130,6 +130,9 @@ func numericSummary(line string) (Counts, bool) {
 	var c Counts
 	for field := range strings.SplitSeq(line, ",") {
 		parts := strings.Fields(field)
+		if len(parts) == 3 && (parts[1] == "test" || parts[1] == "tests") {
+			parts = []string{parts[0], parts[2]}
+		}
 		if len(parts) != 2 {
 			return Counts{}, false
 		}
@@ -202,46 +205,32 @@ func ParseOptimistic(output string) (passed, failed int) {
 	return c.Passed, c.Failed
 }
 
-// genericPassLine reports whether a non-Go runner's line announces success.
+// A fallback result word must introduce a status line. Words in prose such
+// as "no tests passed" do not witness a passing test.
+func startsStatus(line, status string) bool {
+	return status != "" && strings.HasPrefix(line, status) && (len(line) == len(status) || !isWordChar(line[len(status)]))
+}
+
 func genericPassLine(lower string) bool {
-	return containsWord(lower, "passed") ||
-		containsWord(lower, "passing") ||
-		containsWord(lower, "ok")
-}
-
-// genericFailureLine reports whether a non-Go runner's line announces failure.
-func genericFailureLine(lower string) bool {
-	return containsWord(lower, "failed") ||
-		containsWord(lower, "failing") ||
-		containsWord(lower, "error") ||
-		containsWord(lower, "errors")
-}
-
-// containsWord reports whether word appears in s bounded by non-word characters.
-//
-// The bound is the point: strings.Contains(s, "ok") is true of "token" and
-// "broken", and every `go test` summary line names a package path.
-func containsWord(s, word string) bool {
-	if word == "" {
+	if startsStatus(lower, "ok") || strings.HasSuffix(lower, " ... ok") {
+		return true
+	}
+	if lower == "" || lower[0] < '0' || lower[0] > '9' {
 		return false
 	}
-	for i := 0; ; {
-		idx := strings.Index(s[i:], word)
-		if idx < 0 {
-			return false
-		}
-		start := i + idx
-		end := start + len(word)
-		beforeOK := start == 0 || !isWordChar(s[start-1])
-		afterOK := end == len(s) || !isWordChar(s[end])
-		if beforeOK && afterOK {
-			return true
-		}
-		i = start + 1
-		if i >= len(s) {
-			return false
-		}
+	counts, _ := numericSummary(lower)
+	return counts.Passed > 0
+}
+
+func genericFailureLine(lower string) bool {
+	if startsStatus(strings.TrimPrefix(lower, "--- "), "failed") || startsStatus(lower, "failing") || startsStatus(lower, "error") || startsStatus(lower, "errors") || lower == "an error occurred" {
+		return true
 	}
+	if lower == "" || lower[0] < '0' || lower[0] > '9' {
+		return false
+	}
+	counts, _ := numericSummary(lower)
+	return counts.Failed > 0
 }
 
 func isASCIILetter(b byte) bool {
