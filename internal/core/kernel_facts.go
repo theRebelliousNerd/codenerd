@@ -200,7 +200,17 @@ func appendCanonScalar(buf []byte, v any) ([]byte, bool) {
 	case nil:
 		return append(buf, "null"...), true
 	case MangleAtom:
-		return appendCanonString(buf, string(t)), true
+		symbol := string(t)
+		if isValidMangleNameConstant(symbol) {
+			return append(buf, symbol...), true
+		}
+		// An explicit name can be deeper than the plain-string heuristic
+		// accepts. If it were quoted like text, two stored values with
+		// distinct Mangle types would get the same EDB key.
+		if strings.HasPrefix(symbol, "/") {
+			buf = append(buf, "name:"...)
+		}
+		return strconv.AppendQuote(buf, symbol), true
 	case string:
 		return appendCanonString(buf, t), true
 	case bool:
@@ -1094,7 +1104,7 @@ func argsEqual(a, b any) bool {
 		}
 		// Check for MangleAtom equality (symmetry)
 		if bv, ok := b.(MangleAtom); ok {
-			return av == string(bv)
+			return plainStringEqualsAtom(av, bv)
 		}
 	case MangleAtom:
 		// MangleAtom is a string type alias, check both MangleAtom and string
@@ -1102,7 +1112,7 @@ func argsEqual(a, b any) bool {
 			return av == bv
 		}
 		if bv, ok := b.(string); ok {
-			return string(av) == bv
+			return plainStringEqualsAtom(bv, av)
 		}
 	case int:
 		// Handle int separately from int64
@@ -1169,6 +1179,11 @@ func argsEqual(a, b any) bool {
 
 	// Type mismatch (e.g., string vs int)
 	return false
+}
+
+// Keep the scan fallback and the indexed retraction contract in agreement.
+func plainStringEqualsAtom(text string, name MangleAtom) bool {
+	return text == string(name) && (!strings.HasPrefix(text, "/") || isValidMangleNameConstant(text))
 }
 
 // argsSliceEqual compares two argument slices for full equality.
