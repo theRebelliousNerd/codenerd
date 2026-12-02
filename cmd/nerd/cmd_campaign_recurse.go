@@ -271,6 +271,10 @@ func runRecurse(cmd *cobra.Command, args []string) (*campaign.RecurseRestart, er
 	if err != nil {
 		return nil, err
 	}
+	// The base config acquires its observer before the first attempt. Close
+	// it even if no attempt can start. Close is idempotent after an
+	// orchestrator takes and releases the same observer.
+	defer func() { _ = orchCfg.NorthstarObserver.Close() }()
 	startCampaignEventPrinter(eventChan)
 
 	attempts := 0
@@ -305,7 +309,7 @@ func runRecurse(cmd *cobra.Command, args []string) (*campaign.RecurseRestart, er
 		// like a started campaign.
 		orchestrator, err := newCampaignOrchestrator(attemptCfg, promptProvider)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(err, attemptCfg.NorthstarObserver.Close())
 		}
 		defer func() { _ = orchestrator.Close() }()
 		err = executeCampaignPlan(ctx, cmd, orchestrator, camp)

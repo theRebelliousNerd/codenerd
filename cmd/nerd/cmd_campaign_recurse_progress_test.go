@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"codenerd/internal/campaign"
+	"codenerd/internal/northstar"
+	coresys "codenerd/internal/system"
 	"github.com/spf13/cobra"
 )
 
@@ -138,5 +141,40 @@ func TestRunRecurse_BannerPinnedToOutOrStdout(t *testing.T) {
 	}
 	if !strings.Contains(src, "fmt.Fprintf(progressOut") {
 		t.Errorf("runRecurse must write banner via fmt.Fprintf(progressOut,...); got source without it")
+	}
+}
+
+func TestRunRecurse_EarlyFailureReleasesOnlyItsObserver(t *testing.T) {
+	oldWS, oldWaves, oldPlan, oldDry, oldMission, oldGates := workspace, recurseWaves, recursePlan, recurseDryRun, recurseMission, recurseGates
+	t.Cleanup(func() {
+		workspace, recurseWaves, recursePlan, recurseDryRun, recurseMission, recurseGates = oldWS, oldWaves, oldPlan, oldDry, oldMission, oldGates
+	})
+	workspace = t.TempDir()
+	recurseWaves, recursePlan, recurseDryRun, recurseMission = 1, false, false, ""
+	recurseGates = []string{"unregistered-gate"}
+	nerdDir := filepath.Join(workspace, ".nerd")
+
+	// Another consumer owns a reference across the whole failed run.
+	keeper, err := northstar.AcquireGuardian(nerdDir, northstar.GuardianConfigFor(workspace))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := northstar.ReleaseGuardian(keeper); err != nil {
+			t.Errorf("release keeper: %v", err)
+		}
+	})
+	cmd := &cobra.Command{}
+	cmd.SetContext(coresys.WithoutKnowledgeRefresh(t.Context()))
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	if _, err := runRecurse(cmd, nil); err == nil || !strings.Contains(err.Error(), "--gates names no gate") {
+		t.Fatalf("run did not fail after observer acquisition: %v", err)
+	}
+	if refs := northstar.GuardianRefCount(nerdDir); refs != 1 {
+		t.Errorf("after failed run the registry holds %d references, want only the keeper's", refs)
+	}
+	if err := keeper.Initialize(); err != nil {
+		t.Fatalf("failed run closed another owner's guardian: %v", err)
 	}
 }
