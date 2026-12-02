@@ -63,7 +63,7 @@ type proofSlice struct {
 type proofSliceCache struct {
 	generation uint64
 	program    *analysis.ProgramInfo
-	byPred     map[string]*proofSlice
+	byPred     map[ast.PredicateSym]*proofSlice
 }
 
 // proofSliceLocked returns the recorded slice for goal's predicate, recording
@@ -76,11 +76,14 @@ func (k *RealKernel) proofSliceLocked(goal ast.Atom) (*proofSlice, error) {
 	if k.programInfo == nil || k.cone == nil {
 		return nil, fmt.Errorf("Explain: kernel program not built")
 	}
+	if !k.store.Contains(goal) {
+		return nil, provenance.ErrNoProof
+	}
 	gen := k.generation.Load()
 	if k.proofs.generation != gen || k.proofs.program != k.programInfo || k.proofs.byPred == nil {
-		k.proofs = proofSliceCache{generation: gen, program: k.programInfo, byPred: make(map[string]*proofSlice)}
+		k.proofs = proofSliceCache{generation: gen, program: k.programInfo, byPred: make(map[ast.PredicateSym]*proofSlice)}
 	}
-	pred := goal.Predicate.Symbol
+	pred := goal.Predicate
 	if s, ok := k.proofs.byPred[pred]; ok {
 		return s, nil
 	}
@@ -89,7 +92,7 @@ func (k *RealKernel) proofSliceLocked(goal ast.Atom) (*proofSlice, error) {
 		return nil, err
 	}
 	if len(k.proofs.byPred) >= proofSliceCacheMax {
-		k.proofs.byPred = make(map[string]*proofSlice)
+		k.proofs.byPred = make(map[ast.PredicateSym]*proofSlice)
 	}
 	k.proofs.byPred[pred] = s
 	return s, nil
@@ -103,23 +106,51 @@ func (k *RealKernel) proofReplayReadyLocked() bool {
 // recordProofSliceLocked evaluates the slice of the program upstream of pred
 // with a derivation recorder, over a fresh store holding only that slice's
 // EDB rows and program facts.
-func (k *RealKernel) recordProofSliceLocked(pred string) (*proofSlice, error) {
+func (k *RealKernel) recordProofSliceLocked(pred ast.PredicateSym) (*proofSlice, error) {
 	started := time.Now()
-	up := k.cone.upstream(pred)
-	// A replay against a live provider can produce a different witness from
-	// the one available during evaluation, even when the output is identical.
-	for sym, decl := range k.programInfo.Decls {
-		if _, used := up[sym.Symbol]; used && decl.IsExternal() {
-			return nil, fmt.Errorf("proof unavailable for %s: external input %s was not recorded", pred, sym.Symbol)
+	up := map[ast.PredicateSym]struct{}{pred: {}}
+	queue := []ast.PredicateSym{pred}
+	add := func(dep ast.PredicateSym) {
+		if _, seen := up[dep]; !seen {
+			up[dep] = struct{}{}
+			queue = append(queue, dep)
 		}
 	}
-
 	ruleIdx := make([]int, 0, 64)
-	stratumIdx := make(map[int]struct{})
-	for p := range up {
-		ruleIdx = append(ruleIdx, k.cone.rulesByHead[p]...)
-		for _, s := range k.cone.strataByPred[p] {
-			stratumIdx[s] = struct{}{}
+	strataByIndex := make(map[int]analysis.Nodeset)
+	names := make(map[string]struct{})
+	for i := 0; i < len(queue); i++ {
+		sym := queue[i]
+		names[sym.Symbol] = struct{}{}
+		if decl := k.programInfo.Decls[sym]; decl != nil {
+			// A live provider could return different witnesses than it did
+			// during the evaluated fixpoint, even if the output is identical.
+			if decl.IsExternal() {
+				return nil, fmt.Errorf("proof unavailable for %s: external input %s was not recorded", pred, sym)
+			}
+			if len(decl.FunDeps()) == 1 {
+				if _, merge := decl.MergePredicate(); merge.Symbol != "" {
+					add(merge)
+				}
+			}
+		}
+		if stratum, ok := k.predToStratum[sym]; ok {
+			if strataByIndex[stratum] == nil {
+				strataByIndex[stratum] = make(analysis.Nodeset)
+			}
+			strataByIndex[stratum][sym] = struct{}{}
+		}
+		for _, idx := range k.cone.rulesByHead[sym.Symbol] {
+			rule := k.cone.rules[idx]
+			if rule.Head.Predicate != sym {
+				continue
+			}
+			ruleIdx = append(ruleIdx, idx)
+			for _, p := range rule.Premises {
+				if dep, ok := premisePredicate(p); ok {
+					add(dep)
+				}
+			}
 		}
 	}
 	sort.Ints(ruleIdx)
@@ -127,8 +158,8 @@ func (k *RealKernel) recordProofSliceLocked(pred string) (*proofSlice, error) {
 	for i, idx := range ruleIdx {
 		rules[i] = k.cone.rules[idx]
 	}
-	order := make([]int, 0, len(stratumIdx))
-	for s := range stratumIdx {
+	order := make([]int, 0, len(strataByIndex))
+	for s := range strataByIndex {
 		order = append(order, s)
 	}
 	sort.Ints(order)
@@ -137,7 +168,7 @@ func (k *RealKernel) recordProofSliceLocked(pred string) (*proofSlice, error) {
 	strata := make([]analysis.Nodeset, len(order))
 	predToStratum := make(map[ast.PredicateSym]int)
 	for i, s := range order {
-		strata[i] = coneMembers(k.cone.strata[s], up)
+		strata[i] = strataByIndex[s]
 		for sym := range strata[i] {
 			predToStratum[sym] = i
 		}
@@ -146,7 +177,7 @@ func (k *RealKernel) recordProofSliceLocked(pred string) (*proofSlice, error) {
 	var initial []ast.Atom
 	var initialTimes []*ast.Interval
 	for i, fact := range k.programInfo.InitialFacts {
-		if _, ok := up[fact.Predicate.Symbol]; !ok {
+		if _, ok := up[fact.Predicate]; !ok {
 			continue
 		}
 		initial = append(initial, fact)
@@ -166,12 +197,18 @@ func (k *RealKernel) recordProofSliceLocked(pred string) (*proofSlice, error) {
 		Decls:            k.programInfo.Decls,
 	}
 
-	atoms, err := k.edbAtomsOfLocked(up)
+	atoms, err := k.edbAtomsOfLocked(names)
 	if err != nil {
 		return nil, err
 	}
-	store := newEvaluationFactStore(len(atoms))
+	selected := atoms[:0]
 	for _, atom := range atoms {
+		if _, ok := up[atom.Predicate]; ok {
+			selected = append(selected, atom)
+		}
+	}
+	store := newEvaluationFactStore(len(selected))
+	for _, atom := range selected {
 		store.Add(atom)
 	}
 	recorder := provenance.NewMemoryRecorder()
@@ -182,7 +219,7 @@ func (k *RealKernel) recordProofSliceLocked(pred string) (*proofSlice, error) {
 	if _, err := engine.EvalStratifiedProgramWithStats(sub, strata, predToStratum, store, opts...); err != nil {
 		return nil, fmt.Errorf("Explain: recording the proof slice of %s: %w", pred, err)
 	}
-	s := &proofSlice{recorder: recorder, store: store, rules: len(rules), edbRows: len(atoms), elapsed: time.Since(started)}
+	s := &proofSlice{recorder: recorder, store: store, rules: len(rules), edbRows: len(selected), elapsed: time.Since(started)}
 	logging.KernelDebug("Explain: recorded the proof slice of %s: %d predicates, %d rules, %d EDB rows, %d events in %v",
 		pred, len(up), s.rules, s.edbRows, len(recorder.Events()), s.elapsed)
 	return s, nil
@@ -217,49 +254,4 @@ func (k *RealKernel) edbAtomsOfLocked(preds map[string]struct{}) ([]ast.Atom, er
 		atoms = append(atoms, atom)
 	}
 	return atoms, nil
-}
-
-// upstream is pred and every predicate its derivation can read: rule bodies
-// (positive, negated, temporal, aggregated), deferred premises and lattice
-// merge predicates, transitively. Built once per program.
-func (c *coneIndex) upstream(pred string) map[string]struct{} {
-	c.producersOnce.Do(c.buildProducers)
-	out := map[string]struct{}{pred: {}}
-	queue := []string{pred}
-	for len(queue) > 0 {
-		p := queue[0]
-		queue = queue[1:]
-		for _, dep := range c.producers[p] {
-			if _, seen := out[dep]; !seen {
-				out[dep] = struct{}{}
-				queue = append(queue, dep)
-			}
-		}
-	}
-	return out
-}
-
-// buildProducers inverts the dependency edges: head -> what it reads.
-func (c *coneIndex) buildProducers() {
-	deps := make(map[string]map[string]struct{})
-	add := func(head, dep string) {
-		if deps[head] == nil {
-			deps[head] = make(map[string]struct{})
-		}
-		deps[head][dep] = struct{}{}
-	}
-	for body, heads := range c.consumers {
-		for _, head := range heads {
-			add(head, body)
-		}
-	}
-	for pred, needs := range c.topDown {
-		for _, dep := range needs {
-			add(pred, dep)
-		}
-	}
-	c.producers = make(map[string][]string, len(deps))
-	for head, set := range deps {
-		c.producers[head] = predicateNames(set)
-	}
 }

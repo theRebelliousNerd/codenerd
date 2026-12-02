@@ -68,24 +68,23 @@ type coneIndex struct {
 	dredOnce sync.Once  // builds dred on first use (kernel_eval_dred.go)
 	dred     *dredIndex // the DRed evaluator's view of the program
 
-	producersOnce sync.Once           // builds producers on first use (kernel_proof_slice.go)
-	producers     map[string][]string // head -> every predicate its rules read
 }
 
 // errConeIneligible makes evaluate() take the full path. It is not a fault.
 var errConeIneligible = errors.New("cone evaluation not eligible")
 
-func premisePredicates(t ast.Term, out map[string]struct{}) {
+func premisePredicate(t ast.Term) (ast.PredicateSym, bool) {
 	switch v := t.(type) {
 	case ast.Atom:
-		out[v.Predicate.Symbol] = struct{}{}
+		return v.Predicate, true
 	case ast.NegAtom:
-		out[v.Atom.Predicate.Symbol] = struct{}{}
+		return v.Atom.Predicate, true
 	case ast.TemporalAtom:
-		out[v.Atom.Predicate.Symbol] = struct{}{}
+		return v.Atom.Predicate, true
 	case ast.TemporalLiteral:
-		premisePredicates(v.Literal, out)
+		return premisePredicate(v.Literal)
 	}
+	return ast.PredicateSym{}, false
 }
 
 // buildConeIndex indexes one analyzed, stratified program.
@@ -177,7 +176,9 @@ func buildConeIndex(info *analysis.ProgramInfo, strata []analysis.Nodeset, predT
 		idx.heads[head] = struct{}{}
 		body := make(map[string]struct{})
 		for _, premise := range rule.Premises {
-			premisePredicates(premise, body)
+			if sym, ok := premisePredicate(premise); ok {
+				body[sym.Symbol] = struct{}{}
+			}
 		}
 		for pred := range body {
 			if edges[pred] == nil {

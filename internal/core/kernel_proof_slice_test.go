@@ -167,7 +167,7 @@ func TestProofSlice_RecordsOnlyTheGoalsUpstream(t *testing.T) {
 	require.NoError(t, err)
 	k.mu.RLock()
 	defer k.mu.RUnlock()
-	s := k.proofs.byPred["ps_reach"]
+	s := k.proofs.byPred[ast.PredicateSym{Symbol: "ps_reach", Arity: 2}]
 	require.NotNil(t, s)
 	require.Equal(t, 2, s.rules, "ps_reach's slice is its own two rules")
 	require.Equal(t, 4, s.edbRows, "ps_reach's slice holds the four edges, no noise")
@@ -190,12 +190,12 @@ func TestProofSlice_InvalidatedByEveryChange(t *testing.T) {
 	_, err := k.Explain("ps_reach(/a, /d)", ExplainOptions{})
 	require.NoError(t, err)
 	k.mu.RLock()
-	first := k.proofs.byPred["ps_reach"]
+	first := k.proofs.byPred[ast.PredicateSym{Symbol: "ps_reach", Arity: 2}]
 	k.mu.RUnlock()
 	_, err = k.Explain("ps_reach(/b, /d)", ExplainOptions{})
 	require.NoError(t, err)
 	k.mu.RLock()
-	require.Same(t, first, k.proofs.byPred["ps_reach"], "same evaluation, same recording")
+	require.Same(t, first, k.proofs.byPred[ast.PredicateSym{Symbol: "ps_reach", Arity: 2}], "same evaluation, same recording")
 	k.mu.RUnlock()
 
 	// A new edge: the new reachability is explained.
@@ -206,7 +206,7 @@ func TestProofSlice_InvalidatedByEveryChange(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, proofs)
 	k.mu.RLock()
-	require.NotSame(t, first, k.proofs.byPred["ps_reach"], "a write drops the recording")
+	require.NotSame(t, first, k.proofs.byPred[ast.PredicateSym{Symbol: "ps_reach", Arity: 2}], "a write drops the recording")
 	k.mu.RUnlock()
 
 	// Retracting it: the proof is gone, not served from the old recording.
@@ -310,4 +310,33 @@ func TestExplainDoesNotReplayLiveProvider(t *testing.T) {
 	require.Empty(t, rows)
 	_, err = k.ExplainEnvelope(goal, ExplainOptions{})
 	require.ErrorContains(t, err, "external")
+}
+
+func TestProofSliceUsesOnlyTheGoalArity(t *testing.T) {
+	k := setupMockKernel(t)
+	k.AppendPolicy(`
+Decl ps_overload(X) bound [/number].
+Decl ps_overload(X, Y) descr [external(), mode('-', '-')] bound [/number, /number].
+ps_overload(1).
+`)
+	require.NoError(t, k.Evaluate())
+	k.EnableProvenance()
+	rows, err := k.Query("ps_overload(1)")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	proofs, err := k.Explain("ps_overload(1)", ExplainOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, proofs)
+}
+
+func TestProofSliceDoesNotReplayAbsentGoals(t *testing.T) {
+	k := proofSliceKernel(t)
+	k.mu.Lock()
+	k.proofs = proofSliceCache{}
+	k.mu.Unlock()
+	_, err := k.Explain("ps_reach(/none, /none)", ExplainOptions{})
+	require.ErrorIs(t, err, provenance.ErrNoProof)
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	require.Empty(t, k.proofs.byPred, "an absent goal cannot have a recorded proof")
 }

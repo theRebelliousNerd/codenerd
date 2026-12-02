@@ -42,7 +42,7 @@ func (k *RealKernel) traceResultsLocked(ctx context.Context, trace *mangle.Deriv
 	// A staged assertion may change the EDB while ordinary reads still see
 	// the previous fixpoint. A fresh replay cannot explain that snapshot.
 	clean := k.cone != nil && k.proofReplayReadyLocked()
-	slices := make(map[string]*proofSlice)
+	slices := make(map[ast.PredicateSym]*proofSlice)
 	base := k.traceBaseWitnessLocked()
 	for i, fact := range facts {
 		if err := ctx.Err(); err != nil {
@@ -50,7 +50,7 @@ func (k *RealKernel) traceResultsLocked(ctx context.Context, trace *mangle.Deriv
 		}
 		if clean && i < len(atoms) {
 			goal := atoms[i]
-			pred := goal.Predicate.Symbol
+			pred := goal.Predicate
 			slice, known := slices[pred]
 			if !known {
 				// A replay error leaves the observed row with unknown support.

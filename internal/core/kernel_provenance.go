@@ -108,9 +108,6 @@ func (k *RealKernel) explainLocked(goalStr string, opts ExplainOptions) ([]*prov
 	if err != nil {
 		return nil, err
 	}
-	if !k.store.Contains(goal) {
-		return nil, provenance.ErrNoProof
-	}
 	proofs, err := mangle.BuildRecordedProofs(slice.recorder, slice.store, goal, provenance.Options{
 		MaxProofs: opts.MaxProofs,
 		MaxDepth:  opts.MaxDepth,
