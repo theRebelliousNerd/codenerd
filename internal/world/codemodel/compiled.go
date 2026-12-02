@@ -15,6 +15,7 @@ import (
 	"github.com/smacker/go-tree-sitter/php"
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
+	"github.com/smacker/go-tree-sitter/swift"
 )
 
 // A dialect describes a declaration node without resolving names. Descend
@@ -28,6 +29,7 @@ type compiledDecl struct {
 	span          *sitter.Node
 	qualifier     string
 	ownerSuffix   string
+	keySuffix     string
 	absoluteOwner bool
 	descend       bool
 	exported      bool
@@ -51,6 +53,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return ruby.GetLanguage(), rubyDeclarations
 	case LangPHP:
 		return php.GetLanguage(), phpDeclarations
+	case LangSwift:
+		return swift.GetLanguage(), swiftDeclarations
 	}
 	return nil, nil
 }
@@ -118,9 +122,10 @@ func compiledKeyBase(key string) string {
 }
 
 type compiledScan struct {
-	file     *File
-	source   []byte
-	classify compiledClassifier
+	file            *File
+	source          []byte
+	classify        compiledClassifier
+	extensionScopes map[string]int
 }
 
 func compiledOwner(owner, name string) string {
@@ -139,7 +144,7 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 			"enum_body_declarations", "annotation_type_body", "record_body",
 			"template_declaration", "linkage_specification", "export_declaration",
 			"preproc_if", "preproc_ifdef", "preproc_else", "preproc_elif", "preproc_elifdef",
-			"foreign_mod_item", "body_statement":
+			"foreign_mod_item", "body_statement", "protocol_body", "enum_class_body":
 			s.walkChildren(n, owner)
 		}
 		return
@@ -178,7 +183,14 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 		if d.kind == KindNamespace {
 			keyName = compiledNamespaceKey(name)
 		}
-		key := compiledOwner(parent, keyName)
+		key := compiledOwner(parent, keyName+d.keySuffix)
+		if d.kind == KindExtension {
+			if s.extensionScopes == nil {
+				s.extensionScopes = make(map[string]int)
+			}
+			s.extensionScopes[key]++
+			key += "." + strconv.Itoa(s.extensionScopes[key])
+		}
 		if d.kind != "" && !n.HasError() {
 			s.add(n, d, name, key, parent)
 		}

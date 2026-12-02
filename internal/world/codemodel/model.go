@@ -53,6 +53,9 @@ const (
 	KindVariant   Kind = "variant"
 	KindMacro     Kind = "macro"
 	KindTrait     Kind = "trait"
+	KindActor     Kind = "actor"
+	KindExtension Kind = "extension"
+	KindProtocol  Kind = "protocol"
 
 	KindDecl  Kind = "decl"
 	KindRule  Kind = "rule"
@@ -84,6 +87,7 @@ const (
 	LangRust       = "rust"
 	LangRuby       = "ruby"
 	LangPHP        = "php"
+	LangSwift      = "swift"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -100,7 +104,7 @@ func IsScriptLang(lang string) bool {
 // but without CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift:
 		return true
 	}
 	return false
@@ -319,6 +323,8 @@ func LanguageOf(path string) string {
 		return LangRuby
 	case ".php":
 		return LangPHP
+	case ".swift":
+		return LangSwift
 	}
 	return ""
 }
@@ -347,7 +353,7 @@ func Parse(path, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return ParseScript(path, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift:
 		return parseCompiled(path, src), true
 	}
 	return nil, false
@@ -368,7 +374,7 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift:
 		return parseCompiled(path, src), true
 	}
 	return nil, false
