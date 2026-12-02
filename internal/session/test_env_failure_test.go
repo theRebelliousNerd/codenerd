@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -26,12 +28,18 @@ func TestEnvironmentBuildFailure_OnlyLoaderErrorsOutsideTheWorkspace(t *testing.
 		}
 		return res
 	}
-	goroot := "/usr/local/go/src/crypto/tls/auth.go"
+	goroot := filepath.Join(runtime.GOROOT(), "src", "crypto", "tls", "auth.go")
 	if _, ok := environmentBuildFailure(ws, parse(envBuildStream(goroot, "package crypto/ecdsa is not in std"))); !ok {
 		t.Fatal("a toolchain loader failure in GOROOT was charged to the code")
 	}
 	if _, ok := environmentBuildFailure(ws, parse(envBuildStream("../../go/pkg/mod/x@v1/copy.go", "open /cache/abc-d: no such file or directory"))); !ok {
 		t.Fatal("a missing build-cache entry was charged to the code")
+	}
+	if _, ok := environmentBuildFailure(ws, parse(envBuildStream(goroot, "open cache-entry: The system cannot find the file specified."))); !ok {
+		t.Fatal("the native Windows missing-file message was not recognized outside the workspace")
+	}
+	if _, ok := environmentBuildFailure(ws, parse(envBuildStream(filepath.Join(ws, "pkg", "a.go"), "open cache-entry: The system cannot find the file specified."))); ok {
+		t.Fatal("a Windows loader message on an in-workspace source was not charged to the code")
 	}
 	if _, ok := environmentBuildFailure(ws, parse(envBuildStream(goroot, "undefined: Foo"))); ok {
 		t.Fatal("a type error outside the workspace (a dependency bump) was called an environment failure")
@@ -46,7 +54,7 @@ func TestEnvironmentBuildFailure_OnlyLoaderErrorsOutsideTheWorkspace(t *testing.
 // failure of the code.
 func TestVerifyTestRuns_RetriesAnEnvironmentFailureOnce(t *testing.T) {
 	ws := t.TempDir()
-	env := envBuildStream("/usr/local/go/src/crypto/tls/auth.go", "package crypto/ecdsa is not in std")
+	env := envBuildStream(filepath.Join(runtime.GOROOT(), "src", "crypto", "tls", "auth.go"), "package crypto/ecdsa is not in std")
 	pass := `{"Action":"pass","Package":"example.com/p","Test":"TestRecovered"}
 {"Action":"pass","Package":"example.com/p"}
 `

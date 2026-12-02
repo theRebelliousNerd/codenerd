@@ -135,6 +135,23 @@ func TestUnwiredMeasure_NewFunctionsAndTheirUses(t *testing.T) {
 	if !slices.Equal(measured, want) {
 		t.Fatalf("new functions = %v, want %v (Old changed, it is not new)", measured, want)
 	}
+	t.Run("workspace alias", func(t *testing.T) {
+		reported := filepath.Join(throughLink(t, ws), "internal", "lib", "lib.go")
+		aliased := &ExecutionResult{
+			Intent: result.Intent, WriteToolEffects: 1,
+			WrittenPaths:     []string{reported},
+			PreWriteContents: map[string]PreImage{reported: {Existed: true, Content: before}},
+		}
+		got, err := e.measureNewFuncs(t.Context(), aliased)
+		if err != nil || len(got) != len(funcs) {
+			t.Fatalf("aliased source produced %d functions, want %d: %v", len(got), len(funcs), err)
+		}
+		for ref := range funcs {
+			if _, ok := got[ref]; !ok {
+				t.Errorf("aliased source omitted %q", ref)
+			}
+		}
+	})
 	open := e.openUnwired(result, funcs)
 	var refs []string
 	testOnly := map[string]bool{}

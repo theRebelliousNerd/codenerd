@@ -181,10 +181,17 @@ func importEditsKeepLinkSet(ctx context.Context, workspace string, env []string,
 	if len(edits) == 0 {
 		return ""
 	}
+	workspace = goWorkspace(workspace)
 	byDir := map[string][]importEdit{}
 	var patterns []string
 	for _, e := range edits {
-		dir := filepath.Dir(e.File)
+		dir, err := verificationRelativePath(workspace, filepath.Dir(e.File))
+		if err != nil {
+			return "the imports changed outside the verification workspace (" + err.Error() + ")"
+		}
+		if dir != "." {
+			dir = "./" + dir
+		}
 		if _, seen := byDir[dir]; !seen {
 			patterns = append(patterns, dir)
 		}
@@ -192,7 +199,7 @@ func importEditsKeepLinkSet(ctx context.Context, workspace string, env []string,
 	}
 	slices.Sort(patterns)
 	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,GoFiles,Imports,Incomplete,Error,DepsErrors"}, patterns...)
-	out, outcome, reason := runVerificationCommand(ctx, goWorkspace(workspace), env, buildVerifyTimeout, "go", args, verifyBuildRunner)
+	out, outcome, reason := runVerificationCommand(ctx, workspace, env, buildVerifyTimeout, "go", args, verifyBuildRunner)
 	if outcome != VerifyPassed {
 		return "the imports changed and their effect on what links could not be listed (" + string(outcome) + suffixed(reason) + ")"
 	}
@@ -209,7 +216,7 @@ func importEditsKeepLinkSet(ctx context.Context, workspace string, env []string,
 		byListedDir[dir] = p
 	}
 	for _, dir := range patterns {
-		pkg, ok := byListedDir[resolveSymlinks(dir)]
+		pkg, ok := byListedDir[resolveSymlinks(filepath.Join(workspace, filepath.FromSlash(dir)))]
 		if !ok {
 			return "the imports changed in " + dir + ", which go list did not load"
 		}

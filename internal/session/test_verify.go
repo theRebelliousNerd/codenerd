@@ -318,10 +318,12 @@ func verifyTestRuns(ctx context.Context, workspace, note string, runs ...testRun
 // build cache it could not read, as opposed to code that does not compile.
 var environmentLoadErrors = []string{
 	"no such file or directory",
+	"the system cannot find the file specified",
+	"the system cannot find the path specified",
 	"is not in std",
 	"cannot find package",
 	"could not import",
-	"unexpected EOF",
+	"unexpected eof",
 }
 
 // environmentBuildFailure reports whether a failed run failed only in the
@@ -345,8 +347,9 @@ func environmentBuildFailure(workspace string, res *testfacts.Result) (string, b
 			return "", false
 		}
 		loader := false
+		message := strings.ToLower(bf.Message)
 		for _, msg := range environmentLoadErrors {
-			if strings.Contains(bf.Message, msg) {
+			if strings.Contains(message, msg) {
 				loader = true
 				break
 			}

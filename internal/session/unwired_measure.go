@@ -56,12 +56,16 @@ func (e *Executor) measureNewFuncs(ctx context.Context, result *ExecutionResult)
 	idx := world.SharedStructureIndex(workspace)
 	funcs := map[string]newFunc{}
 	seen := map[string]bool{}
-	for _, path := range result.WrittenPaths {
+	for _, reported := range result.WrittenPaths {
+		path, err := verificationRelativePath(workspace, reported)
+		if err != nil {
+			continue
+		}
 		if seen[path] || !strings.HasSuffix(strings.ToLower(path), ".go") || isTestPath(path) || ignoredByGoTool(path) {
 			continue
 		}
 		seen[path] = true
-		pre, ok := preImageFor(workspace, path, result.PreWriteContents)
+		pre, ok := preImageFor(workspace, reported, result.PreWriteContents)
 		if !ok || !pre.Known() {
 			continue
 		}
@@ -87,18 +91,17 @@ func (e *Executor) measureNewFuncs(ctx context.Context, result *ExecutionResult)
 		if err != nil {
 			continue
 		}
-		symbols, _, err := idx.Outline(ctx, disk)
+		symbols, _, err := idx.Outline(ctx, path)
 		if err != nil {
 			return nil, fmt.Errorf("outline %s: %w", path, err)
 		}
-		rel := filepath.ToSlash(types.CanonicalPath(workspace, disk))
 		for _, sym := range symbols {
 			if !added[sym.Key] || (sym.Kind != "function" && sym.Kind != "method") {
 				continue
 			}
 			fn := newFunc{ref: sym.Ref, file: sym.File, line: sym.StartLine, signature: sym.Signature, doc: sym.Doc}
 			funcs[fn.ref] = fn
-			if err := e.measureNewFunc(ctx, idx, turn, sym, shape, rel); err != nil {
+			if err := e.measureNewFunc(ctx, idx, turn, sym, shape, path); err != nil {
 				return nil, err
 			}
 		}

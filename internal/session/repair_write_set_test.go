@@ -76,6 +76,24 @@ func TestBuildFailuresOutsideWriteSet_Table(t *testing.T) {
 	}
 }
 
+func TestBuildFailuresOutsideWriteSet_ResolvesDiagnosticAliases(t *testing.T) {
+	ws := t.TempDir()
+	mustWrite(t, filepath.Join(ws, "p", "inside.go"), "package p\n")
+	mustWrite(t, filepath.Join(ws, "p", "outside.go"), "package p\n")
+	alias := throughLink(t, ws)
+	measure := func(name string) ([]string, bool) {
+		return testBuildFailuresOutsideWriteSet(&testfacts.Result{
+			BuildFailures: []testfacts.BuildFailure{{File: filepath.Join(alias, "p", name), Message: "undefined"}},
+		}, []string{"p/inside.go"}, ws)
+	}
+	if _, skip := measure("inside.go"); skip {
+		t.Fatal("a diagnostic for the written file was treated as foreign through its alias")
+	}
+	if paths, skip := measure("outside.go"); !skip || strings.Join(paths, ",") != "p/outside.go" {
+		t.Fatalf("foreign diagnostic requires its canonical name: paths=%v skip=%v", paths, skip)
+	}
+}
+
 // A broken dependency the turn never wrote: the test gate runs a real `go
 // test`, the compile failure lands outside the write set, and the gate
 // names it as not this turn's to fix without starting a repair episode

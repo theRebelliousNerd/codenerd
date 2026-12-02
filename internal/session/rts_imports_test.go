@@ -57,6 +57,13 @@ func TestImportEditsKeepLinkSetRequiresCompleteGoList(t *testing.T) {
 			if (tc.reason == "" && got != "") || !strings.Contains(got, tc.reason) {
 				t.Fatalf("import proof returned %q, want %q", got, tc.reason)
 			}
+			t.Run("workspace alias", func(t *testing.T) {
+				edits[0].File = filepath.Join(throughLink(t, ws), "app", tc.file)
+				got := importEditsKeepLinkSet(t.Context(), ws, build.GetBuildEnv(nil, ws), edits)
+				if (tc.reason == "" && got != "") || !strings.Contains(got, tc.reason) {
+					t.Fatalf("import proof through an alias returned %q, want %q", got, tc.reason)
+				}
+			})
 		})
 	}
 }

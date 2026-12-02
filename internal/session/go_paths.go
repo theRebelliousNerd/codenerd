@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 
@@ -38,6 +39,18 @@ func goWorkspace(workspace string) string {
 		return workspace
 	}
 	return root
+}
+
+// verificationRelativePath binds a reported target to the contained,
+// canonical workspace identity. It also handles not-yet-created targets.
+func verificationRelativePath(workspace, target string) (string, error) {
+	root := goWorkspace(workspace)
+	path, err := tools.ResolveWorkspacePath(context.Background(), root, target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, path)
+	return filepath.ToSlash(rel), err
 }
 
 // goOverlayKey is the -overlay Replace key for p, a workspace-relative path

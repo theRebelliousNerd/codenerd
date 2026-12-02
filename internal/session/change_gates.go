@@ -66,6 +66,9 @@ func workspaceFile(workspace, printed string) string {
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(workspace, abs)
 	}
+	if rel, err := verificationRelativePath(workspace, abs); err == nil {
+		return rel
+	}
 	if rel, err := filepath.Rel(workspace, abs); err == nil {
 		return filepath.ToSlash(rel)
 	}

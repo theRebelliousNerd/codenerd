@@ -128,6 +128,14 @@ func TestModuleGuidance_AbsoluteTargetsResolveAgainstTheWorkspace(t *testing.T) 
 	if got := e.moduleGuidance(filepath.Join(filepath.Dir(ws), "internal", "core", "kernel.go"), 0, "test"); got != "" {
 		t.Fatalf("a target outside the workspace got guidance:\n%s", got)
 	}
+	t.Run("workspace alias", func(t *testing.T) {
+		alias := throughLink(t, ws)
+		// The target need not exist yet when guidance is rendered.
+		got := e.moduleGuidance(filepath.Join(alias, "internal", "core", "kernel.go"), 0, "test")
+		if !strings.Contains(got, "CORE-GUIDE") {
+			t.Fatalf("the aliased workspace target lost its module guidance: %q", got)
+		}
+	})
 }
 
 // Module guidance has to reach where a turn's work happens: an inline task's

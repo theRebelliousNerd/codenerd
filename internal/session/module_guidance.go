@@ -57,7 +57,7 @@ func (e *Executor) moduleGuidance(target string, budget int, where string) strin
 	rel := strings.TrimSpace(target)
 	if ws := e.workspaceForVerification(); ws != "" && rel != "" {
 		var err error
-		if rel, err = workspaceRelative(ws, rel); err != nil {
+		if rel, err = verificationRelativePath(ws, rel); err != nil {
 			return ""
 		}
 	}
