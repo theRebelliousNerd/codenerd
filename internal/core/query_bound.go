@@ -39,7 +39,8 @@ func BoundQuery(pred string, arity int, bound map[int]any) string {
 				return ""
 			}
 			b.WriteByte('"')
-			b.WriteString(text)
+			// The parser normalizes a raw carriage return to a newline.
+			b.WriteString(strings.ReplaceAll(text, "\r", `\x0d`))
 			b.WriteByte('"')
 		default:
 			b.WriteString("V")
