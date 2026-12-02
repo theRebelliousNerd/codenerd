@@ -214,15 +214,20 @@ func validateEmbeddingBatchResponse(want int, embeddings [][]float32) error {
 	if len(embeddings) != want {
 		return fmt.Errorf("embedding batch returned %d vectors for %d inputs", len(embeddings), want)
 	}
-	if want == 0 {
-		return nil
-	}
-
-	dimensions := len(embeddings[0])
 	for i, values := range embeddings {
 		if err := validateEmbeddingVector(values); err != nil {
 			return fmt.Errorf("embedding %d: %w", i, err)
 		}
+	}
+	return validateBatchDimensions(embeddings)
+}
+
+func validateBatchDimensions(embeddings [][]float32) error {
+	if len(embeddings) == 0 {
+		return nil
+	}
+	dimensions := len(embeddings[0])
+	for i, values := range embeddings {
 		if len(values) != dimensions {
 			return fmt.Errorf("embedding %d has %d dimensions; want %d", i, len(values), dimensions)
 		}

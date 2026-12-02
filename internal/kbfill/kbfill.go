@@ -96,7 +96,19 @@ func (g Gap) String() string {
 // blob.
 func emptyValue(col string) string {
 	q := quoteIdent(col)
-	return fmt.Sprintf(`(%s IS NULL OR trim(CAST(%s AS TEXT)) IN ('', '[]', '{}', 'null') OR (typeof(%s) = 'blob' AND length(%s) = 0))`, q, q, q, q)
+	const whitespace = "9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288"
+	clean := "trim(" + q + ", char(" + whitespace + "))"
+	return fmt.Sprintf(`CASE typeof(%[1]s)
+		WHEN 'null' THEN 1
+		WHEN 'text' THEN CASE
+			WHEN %[1]s IN ('', '[]', '{}', 'null') THEN 1
+			WHEN unicode(%[1]s) IN (91, 110, 123, %[3]s) THEN CASE
+				WHEN %[2]s IN ('', '[]', '{}', 'null') THEN 1
+				WHEN substr(%[2]s, 1, 1) IN ('[', '{') AND json_valid(%[2]s) THEN json(%[2]s) IN ('[]', '{}')
+				ELSE 0 END
+			ELSE 0 END
+		WHEN 'blob' THEN length(%[1]s) = 0
+		ELSE 0 END`, q, clean, whitespace)
 }
 
 func quoteIdent(name string) string {
@@ -112,55 +124,70 @@ func Audit(ctx context.Context, db *sql.DB, spec Spec) ([]Gap, error) {
 	var gaps []Gap
 	for _, name := range tables {
 		table, listed := spec.Tables[name]
-		var rows int
-		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteIdent(name)).Scan(&rows); err != nil {
-			return nil, fmt.Errorf("count %s: %w", name, err)
-		}
-		if rows == 0 {
-			switch {
-			case listed && table.MayBeEmpty != "":
-			case !listed && spec.OtherTables != "":
-			default:
-				gaps = append(gaps, Gap{Spec: spec.Name, Table: name, Kind: GapEmptyTable})
-			}
-			continue
-		}
-		if table.Filler != "" {
-			var content int
-			if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteIdent(name)+" WHERE NOT ("+table.Filler+")").Scan(&content); err != nil {
-				return nil, fmt.Errorf("count %s content: %w", name, err)
-			}
-			if content == 0 {
-				gaps = append(gaps, Gap{Spec: spec.Name, Table: name, Kind: GapPlaceholderOnly, Empty: rows, Rows: rows})
-			}
-		}
 		cols, err := tableColumns(ctx, db, name)
 		if err != nil {
 			return nil, err
 		}
-		for _, col := range cols {
-			rule := table.Columns[col]
-			if rule.Optional != "" {
-				continue
+		var rows, content int
+		type counts struct{ required, empty int }
+		countsByColumn := make([]counts, len(cols))
+		// Keep wide schemas below SQLite's result-column limit. Typical
+		// tables aggregate all their columns in one pass.
+		const columnsPerPass = 256
+		for start := 0; start == 0 || start < len(cols); start += columnsPerPass {
+			aggregates := []string{"COUNT(*)"}
+			args := []any{&rows}
+			if start == 0 && table.Filler != "" {
+				aggregates = append(aggregates, "COUNT(CASE WHEN NOT ("+table.Filler+") THEN 1 END)")
+				args = append(args, &content)
 			}
-			scope := ""
-			if rule.When != "" {
-				scope = " WHERE (" + rule.When + ")"
+			end := min(start+columnsPerPass, len(cols))
+			for i := start; i < end; i++ {
+				col := cols[i]
+				rule := table.Columns[col]
+				if rule.Optional != "" {
+					continue
+				}
+				empty := emptyValue(col)
+				if rule.When != "" {
+					scope := "(" + rule.When + ")"
+					aggregates = append(aggregates, "COUNT(CASE WHEN "+scope+" THEN 1 END)")
+					args = append(args, &countsByColumn[i].required)
+					empty = scope + " AND (" + empty + ")"
+				}
+				aggregates = append(aggregates, "COUNT(CASE WHEN "+empty+" THEN 1 END)")
+				args = append(args, &countsByColumn[i].empty)
 			}
-			var required, empty int
-			query := fmt.Sprintf("SELECT COUNT(*), COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) FROM %s%s",
-				emptyValue(col), quoteIdent(name), scope)
-			if err := db.QueryRowContext(ctx, query).Scan(&required, &empty); err != nil {
-				return nil, fmt.Errorf("audit %s.%s: %w", name, col, err)
+			query := "SELECT " + strings.Join(aggregates, ", ") + " FROM main." + quoteIdent(name)
+			if err := db.QueryRowContext(ctx, query).Scan(args...); err != nil {
+				return nil, fmt.Errorf("audit %s: %w", name, err)
 			}
-			if empty == 0 || required == 0 {
+			if rows == 0 {
+				break
+			}
+		}
+		if rows == 0 {
+			if (listed && table.MayBeEmpty == "") || (!listed && spec.OtherTables == "") {
+				gaps = append(gaps, Gap{Spec: spec.Name, Table: name, Kind: GapEmptyTable})
+			}
+			continue
+		}
+		if table.Filler != "" && content == 0 {
+			gaps = append(gaps, Gap{Spec: spec.Name, Table: name, Kind: GapPlaceholderOnly, Empty: rows, Rows: rows})
+		}
+		for i, col := range cols {
+			c := countsByColumn[i]
+			if table.Columns[col].When == "" {
+				c.required = rows
+			}
+			if c.empty == 0 {
 				continue
 			}
 			kind := GapPartial
-			if empty == required {
+			if c.empty == c.required {
 				kind = GapNeverWritten
 			}
-			gaps = append(gaps, Gap{Spec: spec.Name, Table: name, Column: col, Kind: kind, Empty: empty, Rows: required})
+			gaps = append(gaps, Gap{Spec: spec.Name, Table: name, Column: col, Kind: kind, Empty: c.empty, Rows: c.required})
 		}
 	}
 	// A listed table missing from the schema is a gap too: nothing was ever
@@ -182,45 +209,24 @@ func Audit(ctx context.Context, db *sql.DB, spec Spec) ([]Gap, error) {
 // virtual table (the sqlite-vec indexes), not a virtual table's shadow
 // tables.
 func auditedTables(ctx context.Context, db *sql.DB) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("list tables: %w", err)
 	}
 	defer rows.Close()
 	var names []string
-	var virtual []string
 	for rows.Next() {
-		var name, ddl string
-		if err := rows.Scan(&name, &ddl); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return nil, err
-		}
-		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(ddl)), "CREATE VIRTUAL TABLE") {
-			virtual = append(virtual, name)
-			continue
 		}
 		names = append(names, name)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := names[:0]
-	for _, name := range names {
-		shadow := false
-		for _, v := range virtual {
-			if strings.HasPrefix(name, v+"_") {
-				shadow = true
-				break
-			}
-		}
-		if !shadow {
-			out = append(out, name)
-		}
-	}
-	return out, nil
+	return names, rows.Err()
 }
 
 func tableColumns(ctx context.Context, db *sql.DB, table string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, "SELECT name FROM pragma_table_info(?)", table)
+	rows, err := db.QueryContext(ctx, "SELECT name FROM pragma_table_xinfo(?, 'main') WHERE hidden != 1", table)
 	if err != nil {
 		return nil, fmt.Errorf("columns of %s: %w", table, err)
 	}

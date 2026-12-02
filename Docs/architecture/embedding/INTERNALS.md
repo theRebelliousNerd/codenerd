@@ -77,3 +77,25 @@ see `WIRING-AND-NOT-BUILT.md`.
 - `validateEmbeddingVector` (`engine.go:219`) and
   `validateEmbeddingBatchResponse` (`engine.go:231`, also enforcing uniform
   dimensionality at `:244`) are the shared gates both engines call.
+
+### GAP-EMBEDDING-LEAF-POOLING
+
+Long-input splitting must pool by the rune-weighted sum of all leaf vectors,
+normalizing once after the complete split tree. A flat reference with opposing
+child directions must match nested splitting. Cosine similarity must reject
+non-finite results and clamp rounding error to its documented range.
+
+### GAP-EMBEDDING-BATCH-SHAPE
+
+All chunks of one caller's batch share a vector dimension. A provider's
+uniform chunk cannot establish the shape of the returned batch by itself.
+The gate checks dimensions across completed chunks without rereading vector
+components. A nil provider response is an explicit error.
+
+Both gaps are implemented. The split evaluator accumulates leaf vectors in
+one float64 sum and normalizes once. Cosine checks finite magnitudes in the
+same pass used for ranking (`internal/embedding/long_input.go:59`, `:76`;
+`internal/embedding/math.go:18`). The caller's assembled batch is validated
+across all returned GenAI vectors, and the GenAI provider boundary rejects a missing
+response (`internal/embedding/engine.go:225`;
+`internal/embedding/genai.go:58`; `internal/embedding/ollama.go:335`).

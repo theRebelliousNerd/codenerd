@@ -64,6 +64,9 @@ func (e *GenAIEngine) embedContent(ctx context.Context, contents []*genai.Conten
 	for attempt := 1; ; attempt++ {
 		resp, err := call(ctx, e.model, contents, cfg)
 		if err == nil {
+			if resp == nil {
+				return nil, fmt.Errorf("GenAI returned no embedding response")
+			}
 			return resp, nil
 		}
 		if attempt >= genaiMaxAttempts || ctx.Err() != nil || !retryableGenAIError(err) {
@@ -315,6 +318,9 @@ func (e *GenAIEngine) embedBatchWithTask(ctx context.Context, texts []string, ta
 	allEmbeddings := make([][]float32, 0, len(texts))
 	for _, chunk := range chunkResults {
 		allEmbeddings = append(allEmbeddings, chunk...)
+	}
+	if err := validateBatchDimensions(allEmbeddings); err != nil {
+		return nil, err
 	}
 
 	dimensions := 0

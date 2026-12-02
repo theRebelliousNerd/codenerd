@@ -1,6 +1,7 @@
 package experts
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -72,5 +73,24 @@ func TestOverlappingSelectionsOwnTheirFacts(t *testing.T) {
 		if rows, _ := k.Query(predicate); len(rows) != 0 {
 			t.Errorf("%s left behind after both selections: %v", predicate, rows)
 		}
+	}
+}
+
+type partialExpertKernel struct{ *core.RealKernel }
+
+func (k partialExpertKernel) AssertBatch(facts []types.Fact) error {
+	return errors.Join(k.RealKernel.AssertBatch(facts[:1]), errors.New("batch rejected remaining facts"))
+}
+
+func TestFailedExpertBatchRetractsAcceptedPrefix(t *testing.T) {
+	k, err := core.NewRealKernel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Select(partialExpertKernel{k}, Task{Verb: "/review", Targets: []string{"ordinary.go"}}); err == nil {
+		t.Fatal("selection ignored a failed assertion")
+	}
+	if rows, err := k.Query("expert_task"); err != nil || len(rows) != 0 {
+		t.Fatalf("failed selection leaked its temporary facts: %v, %v", rows, err)
 	}
 }

@@ -21,10 +21,13 @@ func CosineSimilarity(a, b []float32) (float64, error) {
 		return 0, fmt.Errorf("vectors must have the same length: %d != %d", len(a), len(b))
 	}
 	dot, aa, bb := cosineSums(a, b)
+	if math.IsNaN(aa) || math.IsNaN(bb) || math.IsInf(aa, 0) || math.IsInf(bb, 0) {
+		return 0, fmt.Errorf("cosine similarity requires finite vectors")
+	}
 	if aa == 0 || bb == 0 {
 		return 0, nil
 	}
-	return dot / (math.Sqrt(aa) * math.Sqrt(bb)), nil
+	return max(-1, min(1, dot/(math.Sqrt(aa)*math.Sqrt(bb)))), nil
 }
 
 // cosineSumsScalar is the reference kernel: the dot product and both squared

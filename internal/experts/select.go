@@ -16,6 +16,7 @@ package experts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -123,7 +124,10 @@ func Select(kernel types.Kernel, task Task) (Selection, error) {
 }
 
 // SelectContext is Select under ctx, which bounds the step reading.
-func SelectContext(ctx context.Context, kernel types.Kernel, task Task) (Selection, error) {
+func SelectContext(ctx context.Context, kernel types.Kernel, task Task) (selection Selection, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	verb := strings.TrimSpace(task.Verb)
 	if kernel == nil || !validName(verb) {
 		return Selection{}, nil
@@ -133,24 +137,26 @@ func SelectContext(ctx context.Context, kernel types.Kernel, task Task) (Selecti
 	if len(facts) <= 1 {
 		return Selection{Task: id}, nil
 	}
+	defer func() {
+		if cleanupErr := kernel.RetractExactFactsBatch(facts); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("retract expert task: %w", cleanupErr))
+			selection = Selection{Task: id}
+		}
+	}()
 	if err := kernel.AssertBatch(facts); err != nil {
 		return Selection{Task: id}, fmt.Errorf("assert expert task: %w", err)
 	}
 	if readings := readStep(ctx, kernel, id, task); len(readings) > 0 {
+		facts = append(facts, readings...)
 		if err := kernel.AssertBatch(readings); err != nil {
-			logging.Get(logging.CategorySession).Warn("expert selection: step readings for %s not asserted: %v", id, err)
-		} else {
-			facts = append(facts, readings...)
+			return Selection{Task: id}, fmt.Errorf("assert expert step readings: %w", err)
 		}
 	}
-	sel, readErr := read(kernel, id)
-	if err := kernel.RetractExactFactsBatch(facts); err != nil && readErr == nil {
-		readErr = fmt.Errorf("retract expert task: %w", err)
+	selection, err = read(kernel, id)
+	if err != nil {
+		return Selection{Task: id}, err
 	}
-	if readErr != nil {
-		return Selection{Task: id}, readErr
-	}
-	return sel, nil
+	return selection, nil
 }
 
 // taskFacts is the measured task: its verb, each canonical target, and the
@@ -171,7 +177,7 @@ func taskFacts(id, verb string, task Task) []types.Fact {
 			facts = append(facts, types.Fact{Predicate: "expert_task_extension", Args: []any{id, canonical, ext}})
 		}
 	}
-	if speaker := AgentKey(task.Speaker); speaker != "" && validName("/"+speaker) {
+	if speaker := AgentKey(task.Speaker); len(facts) > 1 && speaker != "" && validName("/"+speaker) {
 		facts = append(facts, types.Fact{Predicate: "expert_task_speaker", Args: []any{id, AgentAtom(speaker)}})
 	}
 	return facts
@@ -191,38 +197,64 @@ func readStep(ctx context.Context, kernel types.Kernel, id string, task Task) []
 		logging.Get(logging.CategorySession).Warn("expert selection: task_import_candidate: %v", err)
 		return nil
 	}
-	imports := map[string][]string{}
+	files := make(map[string]map[string][]string)
+	expected := make(map[string]int)
 	for _, f := range rows {
 		if len(f.Args) < 4 || types.ExtractString(f.Args[0]) != id {
 			continue
 		}
+		file := types.ExtractString(f.Args[1])
 		tech := strings.TrimPrefix(types.ExtractString(f.Args[2]), "/")
-		if tech != "" {
-			imports[tech] = appendUnique(imports[tech], types.ExtractString(f.Args[3]))
-		}
-	}
-	if len(imports) == 0 {
-		return nil
-	}
-	techs := make([]string, 0, len(imports))
-	for tech := range imports {
-		sort.Strings(imports[tech])
-		techs = append(techs, tech)
-	}
-	sort.Strings(techs)
-	file := types.CanonicalPath(task.Workspace, strings.TrimSpace(task.Targets[0]))
-	readings, err := task.Reader.ReadStep(ctx, file, change, imports)
-	if err != nil {
-		logging.Get(logging.CategorySession).Warn("expert selection: step reading for %s failed, the import rule stands: %v", file, err)
-		return nil
-	}
-	var out []types.Fact
-	for _, tech := range techs {
-		p, ok := readings[tech]
-		if !ok {
+		if file == "" || tech == "" {
 			continue
 		}
-		out = append(out, types.Fact{Predicate: "expert_step_reading", Args: []any{id, types.MangleAtom("/" + tech), p}})
+		imports := files[file]
+		if imports == nil {
+			imports = make(map[string][]string)
+			files[file] = imports
+		}
+		if _, ok := imports[tech]; !ok {
+			expected[tech]++
+		}
+		imports[tech] = appendUnique(imports[tech], types.ExtractString(f.Args[3]))
+	}
+	observed := make(map[string]int)
+	strongest := make(map[string]int64)
+	fileNames := make([]string, 0, len(files))
+	for file := range files {
+		fileNames = append(fileNames, file)
+	}
+	sort.Strings(fileNames)
+	for _, file := range fileNames {
+		if ctx.Err() != nil {
+			break
+		}
+		imports := files[file]
+		for tech := range imports {
+			sort.Strings(imports[tech])
+		}
+		readings, err := task.Reader.ReadStep(ctx, file, change, imports)
+		if err != nil {
+			logging.Get(logging.CategorySession).Warn("expert selection: step reading for %s failed, the import rule stands: %v", file, err)
+			continue
+		}
+		for tech := range imports {
+			if probability, ok := readings[tech]; ok && probability >= 0 && probability <= 100 {
+				observed[tech]++
+				strongest[tech] = max(strongest[tech], probability)
+			}
+		}
+	}
+	techs := make([]string, 0, len(expected))
+	for tech, n := range expected {
+		if observed[tech] == n {
+			techs = append(techs, tech)
+		}
+	}
+	sort.Strings(techs)
+	var out []types.Fact
+	for _, tech := range techs {
+		out = append(out, types.Fact{Predicate: "expert_step_reading", Args: []any{id, types.MangleAtom("/" + tech), strongest[tech]}})
 	}
 	return out
 }

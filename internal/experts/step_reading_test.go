@@ -104,3 +104,17 @@ func TestSelect_StepReadingDecidesImportedTechnology(t *testing.T) {
 		})
 	}
 }
+
+func TestSelectReadsImportAgainstItsOwnTarget(t *testing.T) {
+	k := stepKernel(t)
+	reader := &fakeStepReader{readings: map[string]int64{"mangle": 91}}
+	task := stepTask(reader)
+	task.Targets = append([]string{"unrelated.go"}, task.Targets...)
+	got, err := SelectContext(t.Context(), k, task)
+	if err != nil || !slices.Contains(got.Agents(), "mangleexpert") {
+		t.Fatalf("selection = %+v, %v", got, err)
+	}
+	if len(reader.asked) != 1 || reader.asked[0][0] != "internal/core/kernel_query.go" {
+		t.Fatalf("reader was given the wrong file: %v", reader.asked)
+	}
+}

@@ -244,23 +244,23 @@ func TestEmbedLong_PropagatesPieceErrorsWithoutPartialVector(t *testing.T) {
 }
 
 func TestPoolVectors_RejectsMismatchedLengths(t *testing.T) {
-	if _, err := poolVectors([]float32{1, 2}, 1, []float32{1}, 1); err == nil {
+	if _, err := poolTwoVectors([]float32{1, 2}, 1, []float32{1}, 1); err == nil {
 		t.Fatal("poolVectors with different lengths should return error")
 	}
 }
 
 func TestPoolVectors_ZeroVectorsStayZero(t *testing.T) {
-	got, err := poolVectors([]float32{0, 0}, 3, []float32{0, 0}, 5)
+	got, err := poolTwoVectors([]float32{0, 0}, 3, []float32{0, 0}, 5)
 	if err != nil {
-		t.Fatalf("poolVectors(zero, zero) error: %v", err)
+		t.Fatalf("poolTwoVectors(zero, zero) error: %v", err)
 	}
 	if len(got) != 2 || got[0] != 0 || got[1] != 0 {
-		t.Fatalf("poolVectors(zero, zero) = %v, want [0 0]", got)
+		t.Fatalf("poolTwoVectors(zero, zero) = %v, want [0 0]", got)
 	}
 }
 
 func TestPoolVectors_WeightedMeanIsUnitLength(t *testing.T) {
-	got, err := poolVectors([]float32{1, 0}, 1, []float32{0, 1}, 3)
+	got, err := poolTwoVectors([]float32{1, 0}, 1, []float32{0, 1}, 3)
 	if err != nil {
 		t.Fatalf("poolVectors error: %v", err)
 	}
@@ -309,5 +309,71 @@ func TestInputTooLongError_MessageMentionsCharsAndModel(t *testing.T) {
 	err := (&InputTooLongError{Chars: 1234, Model: "tiny-model"}).Error()
 	if !strings.Contains(err, "1234") || !strings.Contains(err, "tiny-model") {
 		t.Fatalf("InputTooLongError.Error() = %q, want chars and model", err)
+	}
+}
+
+func poolTwoVectors(a []float32, wa int, b []float32, wb int) ([]float32, error) {
+	var pool vectorPool
+	if err := pool.add(a, wa); err != nil {
+		return nil, err
+	}
+	if err := pool.add(b, wb); err != nil {
+		return nil, err
+	}
+	return pool.normalized(), nil
+}
+
+func TestLongInputPoolsAcrossTheEntireSplitTree(t *testing.T) {
+	var ceiling inputCeiling
+	text := strings.Repeat("A", 64) + strings.Repeat("B", 64) + strings.Repeat("C", 128)
+	got, err := embedLong(t.Context(), text, &ceiling, func(_ context.Context, piece string) ([]float32, error) {
+		if len(piece) > 64 {
+			return nil, &InputTooLongError{Chars: len(piece)}
+		}
+		switch piece[0] {
+		case 'A':
+			return []float32{1, 0}, nil
+		case 'B':
+			return []float32{-0.5, 0}, nil
+		default:
+			return []float32{0, 1}, nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []float32{float32(1 / math.Sqrt(17)), float32(4 / math.Sqrt(17))}
+	for i := range want {
+		if math.Abs(float64(got[i]-want[i])) > 1e-6 {
+			t.Fatalf("pool = %v, flat reference = %v", got, want)
+		}
+	}
+}
+
+func TestCosineRejectsNonFiniteOperands(t *testing.T) {
+	for _, bad := range []float32{float32(math.NaN()), float32(math.Inf(1))} {
+		if score, err := CosineSimilarity([]float32{bad}, []float32{0}); err == nil {
+			t.Errorf("cosine accepted nonfinite value %v, score %v", bad, score)
+		}
+	}
+}
+
+func BenchmarkNestedLongInputPooling(b *testing.B) {
+	text := strings.Repeat("문단과 줄 바꿈을 모으는 입력입니다.\n\n", 120)
+	var ceiling inputCeiling
+	vector := make([]float32, 768)
+	vector[0] = 1
+	once := func(_ context.Context, piece string) ([]float32, error) {
+		n := utf8.RuneCountInString(piece)
+		if n > 128 {
+			return nil, &InputTooLongError{Chars: n}
+		}
+		return vector, nil
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := embedLong(b.Context(), text, &ceiling, once); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

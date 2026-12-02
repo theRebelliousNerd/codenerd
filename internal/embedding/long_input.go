@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -57,29 +58,53 @@ const minSplitChars = 64
 // embedding of the whole text approximates. The learned ceiling splits a text
 // up front once a shorter one has been refused.
 func embedLong(ctx context.Context, text string, ceiling *inputCeiling, once func(context.Context, string) ([]float32, error)) ([]float32, error) {
+	var pooled vectorPool
+	// Keep the provider's original vector for input that fits in one call.
+	vec, err := embedPieces(ctx, text, ceiling, once, nil)
+	if err != nil || vec != nil {
+		return vec, err
+	}
+	left, right := splitForEmbedding(text)
+	for _, piece := range []string{left, right} {
+		if _, err := embedPieces(ctx, piece, ceiling, once, &pooled); err != nil {
+			return nil, err
+		}
+	}
+	return pooled.normalized(), nil
+}
+
+// A nil pool means the caller wants the original vector or a split signal.
+func embedPieces(ctx context.Context, text string, ceiling *inputCeiling, once func(context.Context, string) ([]float32, error), pool *vectorPool) ([]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	chars := utf8.RuneCountInString(text)
 	small := chars < 2*minSplitChars
 	if small || !ceiling.tooLong(chars) {
 		vec, err := once(ctx, text)
+		if err == nil {
+			if pool == nil {
+				return vec, nil
+			}
+			return nil, pool.add(vec, chars)
+		}
 		var tooLong *InputTooLongError
 		if !errors.As(err, &tooLong) {
-			return vec, err
+			return nil, err
 		}
 		ceiling.note(chars)
 		if small {
 			return nil, fmt.Errorf("%w, and so is a %d-character piece of it: splitting cannot help, configure a model with a longer context", err, chars)
 		}
 	}
+	if pool == nil {
+		return nil, nil
+	}
 	left, right := splitForEmbedding(text)
-	lv, err := embedLong(ctx, left, ceiling, once)
-	if err != nil {
+	if _, err := embedPieces(ctx, left, ceiling, once, pool); err != nil {
 		return nil, err
 	}
-	rv, err := embedLong(ctx, right, ceiling, once)
-	if err != nil {
-		return nil, err
-	}
-	return poolVectors(lv, utf8.RuneCountInString(left), rv, utf8.RuneCountInString(right))
+	return embedPieces(ctx, right, ceiling, once, pool)
 }
 
 // splitBoundaries are tried in order; the first one found inside the middle
@@ -98,7 +123,7 @@ func splitForEmbedding(text string) (string, string) {
 		sepRunes := []rune(sep)
 		best := -1
 		for i := lo; i+len(sepRunes) <= hi; i++ {
-			if string(runes[i:i+len(sepRunes)]) != sep {
+			if !slices.Equal(runes[i:i+len(sepRunes)], sepRunes) {
 				continue
 			}
 			cut := i + len(sepRunes)
@@ -116,28 +141,34 @@ func splitForEmbedding(text string) (string, string) {
 	return string(runes[:mid]), string(runes[mid:])
 }
 
-// poolVectors is the length-weighted mean of two vectors, scaled to unit
-// length, the measure cosine similarity compares.
-func poolVectors(a []float32, wa int, b []float32, wb int) ([]float32, error) {
-	if len(a) != len(b) {
-		return nil, fmt.Errorf("pooling embeddings of different lengths %d and %d", len(a), len(b))
+type vectorPool struct{ sum []float64 }
+
+func (p *vectorPool) add(vector []float32, weight int) error {
+	if p.sum == nil {
+		p.sum = make([]float64, len(vector))
 	}
-	total := float64(wa + wb)
-	out := make([]float32, len(a))
-	var norm float64
-	for i := range a {
-		v := (float64(a[i])*float64(wa) + float64(b[i])*float64(wb)) / total
-		out[i] = float32(v)
-		norm += v * v
+	if len(vector) != len(p.sum) {
+		return fmt.Errorf("pooling embeddings of different lengths %d and %d", len(p.sum), len(vector))
 	}
-	if norm == 0 {
-		return out, nil
+	for i, value := range vector {
+		p.sum[i] += float64(value) * float64(weight)
 	}
-	scale := 1 / math.Sqrt(norm)
-	for i := range out {
-		out[i] = float32(float64(out[i]) * scale)
+	return nil
+}
+
+func (p *vectorPool) normalized() []float32 {
+	var squared float64
+	for _, value := range p.sum {
+		squared += value * value
 	}
-	return out, nil
+	out := make([]float32, len(p.sum))
+	if squared != 0 {
+		scale := 1 / math.Sqrt(squared)
+		for i, value := range p.sum {
+			out[i] = float32(value * scale)
+		}
+	}
+	return out
 }
 
 func absInt(v int) int {
