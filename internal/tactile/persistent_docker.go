@@ -60,9 +60,10 @@ type PersistentContainer struct {
 	LastError    string            `json:"last_error,omitempty"`
 
 	// Protected by the owning executor's mutex.
-	activeExecs int
-	reaping     bool
-	createOpts  ContainerCreateOptions
+	activeExecs           int
+	reaping               bool
+	daemonExitUnconfirmed bool
+	createOpts            ContainerCreateOptions
 }
 
 // ContainerMount defines a volume mount for the container.
@@ -185,7 +186,7 @@ func (e *PersistentDockerExecutor) detectDocker() {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, dockerPath, "version", "--format", "{{.Server.Version}}")
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		logging.TactileWarn("Docker found but not responsive: %v", err)
 		e.available = false
 		return
@@ -422,7 +423,7 @@ func (e *PersistentDockerExecutor) CreateContainer(ctx context.Context, opts Con
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		logging.TactileError("Failed to create container: %v, stderr: %s", err, stderr.String())
 		return nil, fmt.Errorf("failed to create container: %w: %s", err, stderr.String())
 	}
@@ -472,14 +473,14 @@ func (e *PersistentDockerExecutor) StartContainer(ctx context.Context, container
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		logging.TactileError("Failed to start container: %v, stderr: %s", err, stderr.String())
 		return fmt.Errorf("failed to start container: %w: %s", err, stderr.String())
 	}
 
 	// Update state
 	e.mu.Lock()
-	if container, ok := e.containers[containerID]; ok {
+	if container, ok := e.containers[containerID]; ok && !container.daemonExitUnconfirmed {
 		container.State = ContainerStateRunning
 	}
 	e.mu.Unlock()
@@ -510,7 +511,7 @@ func (e *PersistentDockerExecutor) StopContainer(ctx context.Context, containerI
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		logging.TactileError("Failed to stop container: %v, stderr: %s", err, stderr.String())
 		return fmt.Errorf("failed to stop container: %w: %s", err, stderr.String())
 	}
@@ -519,6 +520,7 @@ func (e *PersistentDockerExecutor) StopContainer(ctx context.Context, containerI
 	e.mu.Lock()
 	if container, ok := e.containers[containerID]; ok {
 		container.State = ContainerStateStopped
+		container.daemonExitUnconfirmed = false
 	}
 	e.mu.Unlock()
 
@@ -548,7 +550,7 @@ func (e *PersistentDockerExecutor) RemoveContainer(ctx context.Context, containe
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		logging.TactileError("Failed to remove container: %v, stderr: %s", err, stderr.String())
 		return fmt.Errorf("failed to remove container: %w: %s", err, stderr.String())
 	}
@@ -585,6 +587,10 @@ func (e *PersistentDockerExecutor) ExecInContainer(ctx context.Context, opts Con
 	if container != nil && container.reaping {
 		e.mu.Unlock()
 		return nil, fmt.Errorf("container %s is being reaped", getLogID(opts.ContainerID))
+	}
+	if container != nil && container.daemonExitUnconfirmed {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("container %s has an earlier exec with unconfirmed daemon exit; stop or remove the container before reusing it", getLogID(opts.ContainerID))
 	}
 	if container != nil {
 		container.activeExecs++
@@ -661,7 +667,7 @@ func (e *PersistentDockerExecutor) ExecInContainer(ctx context.Context, opts Con
 	}()
 
 	// Run the command
-	err := processutil.Run(execCmd)
+	err := processutil.RunContext(execCtx, execCmd)
 
 	// Record completion
 	result.FinishedAt = time.Now()
@@ -678,23 +684,25 @@ func (e *PersistentDockerExecutor) ExecInContainer(ctx context.Context, opts Con
 		result.Combined += result.Stderr
 	}
 
-	// Process error
+	// Killing the local Docker client cannot establish that the daemon-side
+	// command terminated. Keep the partial transcript and quarantine only
+	// tracked containers until an actual stop or removal confirms isolation.
 	if err != nil {
-		if execCtx.Err() == context.DeadlineExceeded {
-			result.Killed = true
-			result.KillReason = fmt.Sprintf("timeout after %s", timeout)
-			result.Success = true
-			logging.TactileWarn("Docker exec killed (timeout): %s after %s", opts.Binary, timeout)
-		} else if execCtx.Err() == context.Canceled {
-			result.Killed = true
-			result.KillReason = "context canceled"
-			result.Success = true
-		} else if exitErr, ok := err.(*exec.ExitError); ok {
+		if execCtx.Err() != nil && execCmd.Process != nil {
+			result.DaemonExitUnconfirmed = true
+			result.Error = fmt.Sprintf("Docker client stopped (%v); daemon command termination is unconfirmed", execCtx.Err())
+			e.mu.Lock()
+			if container != nil {
+				container.daemonExitUnconfirmed = true
+				container.State = ContainerStateError
+			}
+			e.mu.Unlock()
+			logging.TactileWarn("%s", result.Error)
+		} else if exitErr, ok := err.(*exec.ExitError); ok && exitErr.Exited() {
 			result.Success = true
 			result.ExitCode = exitErr.ExitCode()
 			logging.TactileDebug("Docker exec exited non-zero: %s -> %d", opts.Binary, result.ExitCode)
 		} else {
-			result.Success = false
 			result.Error = err.Error()
 			logging.TactileError("Docker exec failed: %s - %v", opts.Binary, err)
 			return result, nil
@@ -756,7 +764,7 @@ func (e *PersistentDockerExecutor) HealthCheck(ctx context.Context, containerID 
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		return false, err
 	}
 
@@ -766,10 +774,12 @@ func (e *PersistentDockerExecutor) HealthCheck(ctx context.Context, containerID 
 	e.mu.Lock()
 	if container, ok := e.containers[containerID]; ok {
 		container.HealthChecks++
-		if running {
-			container.State = ContainerStateRunning
-		} else {
-			container.State = ContainerStateStopped
+		if !container.daemonExitUnconfirmed {
+			if running {
+				container.State = ContainerStateRunning
+			} else {
+				container.State = ContainerStateStopped
+			}
 		}
 	}
 	e.mu.Unlock()
@@ -822,7 +832,7 @@ func (e *PersistentDockerExecutor) CreateSnapshot(ctx context.Context, container
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		logging.TactileError("Failed to create snapshot: %v, stderr: %s", err, stderr.String())
 		return nil, fmt.Errorf("failed to create snapshot: %w: %s", err, stderr.String())
 	}
@@ -907,7 +917,7 @@ func (e *PersistentDockerExecutor) DeleteSnapshot(ctx context.Context, snapshotI
 	logging.Tactile("Deleting snapshot: %s", snapshot.ImageTag)
 
 	cmd := exec.CommandContext(ctx, e.dockerPath, "rmi", "--", snapshot.ImageTag)
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		return fmt.Errorf("failed to delete snapshot: %w", err)
 	}
 
@@ -1021,7 +1031,7 @@ func (e *PersistentDockerExecutor) CopyToContainer(ctx context.Context, containe
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		return fmt.Errorf("failed to copy to container: %w: %s", err, stderr.String())
 	}
 
@@ -1062,7 +1072,7 @@ func (e *PersistentDockerExecutor) CopyFromContainer(ctx context.Context, contai
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		return fmt.Errorf("failed to copy from container: %w: %s", err, stderr.String())
 	}
 

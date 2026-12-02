@@ -61,7 +61,7 @@ func Run(ctx context.Context, root string, g Gate, node string) Result {
 	cmd.Stderr = out
 
 	start := time.Now()
-	err = processutil.Run(cmd)
+	err = processutil.RunContext(ctx, cmd)
 	res.Duration = time.Since(start)
 	res.Output = out.String()
 	res.Truncated = out.dropped > 0

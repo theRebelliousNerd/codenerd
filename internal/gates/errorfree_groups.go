@@ -152,7 +152,7 @@ func RunWitness(ctx context.Context, root string, argv []string) (WitnessResult,
 		cmd.Env = build.GoToolEnv(root, root)
 	}
 	cmd.Dir = root
-	out, err := processutil.CombinedOutput(cmd)
+	out, err := processutil.CombinedOutputContext(ctx, cmd)
 	res := WitnessResult{Output: string(out)}
 	if ctx.Err() != nil {
 		return res, ctx.Err()

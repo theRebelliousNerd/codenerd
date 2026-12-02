@@ -695,3 +695,28 @@ func TestReadState_ConcurrentReadersResumeOnce(t *testing.T) {
 		t.Fatalf("restore resumed %d times, want one", resumed)
 	}
 }
+
+func TestRestartRefusesAReplacementAfterTheCandidateSettles(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "candidate")
+	if err := os.WriteFile(binary, []byte("first"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	next, err := IdentityOf(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRestarter(Identity{}, filepath.Join(dir, "restore"), nil)
+	r.BinaryChanged(next)
+	if err := os.WriteFile(binary, []byte("replacement"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = r.Restart(State{SessionID: "saved-work"}, []string{"nerd"})
+	if !errors.Is(err, ErrExecutableChanged) {
+		t.Fatalf("expected changed candidate refusal, got %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "restore"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("refused handover left a restore file: %v, %v", entries, err)
+	}
+}

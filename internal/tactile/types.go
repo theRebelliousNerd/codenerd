@@ -196,6 +196,10 @@ type ExecutionResult struct {
 	// KillReason explains why the command was killed.
 	KillReason string `json:"kill_reason,omitempty"`
 
+	// DaemonExitUnconfirmed means the local Docker client stopped without an
+	// exit verdict for the command running in the Docker daemon.
+	DaemonExitUnconfirmed bool `json:"daemon_exit_unconfirmed,omitempty"`
+
 	// Truncated indicates output was truncated due to size limits.
 	Truncated bool `json:"truncated"`
 

@@ -182,8 +182,8 @@ esac
 	run := make(chan error, 1)
 	go func() {
 		result, err := e.ExecInContainer(ctx, ContainerExecOptions{ContainerID: id, Binary: "pytest"})
-		if err == nil && (result == nil || !result.Killed) {
-			err = fmt.Errorf("canceled exec did not report interruption: %+v", result)
+		if err == nil && (result == nil || !result.DaemonExitUnconfirmed || result.Killed || result.Success || result.ExitCode != -1) {
+			err = fmt.Errorf("canceled client implied a daemon verdict: %+v", result)
 		}
 		run <- err
 	}()
@@ -202,6 +202,10 @@ esac
 		}
 	case <-time.After(time.Second):
 		t.Fatal("exec did not stop")
+	}
+
+	if _, err := e.ExecInContainer(t.Context(), ContainerExecOptions{ContainerID: id, Binary: "pytest"}); err == nil || !strings.Contains(err.Error(), "unconfirmed daemon exit") {
+		t.Fatalf("exec admitted before the daemon's outcome was reconciled: %v", err)
 	}
 
 	reap := make(chan bool, 1)

@@ -75,7 +75,7 @@ func runVerificationProcess(ctx context.Context, dir string, env []string, name 
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = env
-	out, err := processutil.CombinedOutput(cmd)
+	out, err := processutil.CombinedOutputContext(ctx, cmd)
 	var exitErr *exec.ExitError
 	if err != nil && (!errors.As(err, &exitErr) || !exitErr.Exited()) {
 		err = &verificationProcessError{err}

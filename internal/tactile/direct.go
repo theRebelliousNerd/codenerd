@@ -201,7 +201,7 @@ func (e *DirectExecutor) Execute(ctx context.Context, cmd Command) (*ExecutionRe
 	logging.TactileDebug("Starting process: %s", cmd.Binary)
 
 	// Run the command
-	err := processutil.Run(execCmd)
+	err := processutil.RunContext(execCtx, execCmd)
 
 	// Record completion time
 	result.FinishedAt = time.Now()

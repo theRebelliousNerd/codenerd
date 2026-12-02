@@ -170,7 +170,7 @@ func (e *FirejailExecutor) Execute(ctx context.Context, cmd Command) (*Execution
 	result.StartedAt = time.Now()
 
 	// Run the command
-	err := processutil.Run(execCmd)
+	err := processutil.RunContext(execCtx, execCmd)
 
 	// Record completion time
 	result.FinishedAt = time.Now()

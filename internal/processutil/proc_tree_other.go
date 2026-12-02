@@ -4,6 +4,7 @@ package processutil
 
 import (
 	"os/exec"
+	"sync"
 	"syscall"
 )
 
@@ -18,14 +19,14 @@ func startKillScope(cmd *exec.Cmd) (release func(), err error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
-	cmd.Cancel = func() error {
+	cmd.Cancel = sync.OnceValue(func() error {
 		if cmd.Process == nil {
 			return nil
 		}
 		// Negative pid addresses the process group created by Setpgid.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		return cmd.Process.Kill()
-	}
+	})
 	if err := cmd.Start(); err != nil {
 		return func() {}, err
 	}

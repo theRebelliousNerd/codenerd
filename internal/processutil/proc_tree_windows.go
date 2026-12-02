@@ -6,6 +6,7 @@ import (
 	"context"
 	"os/exec"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -40,7 +41,7 @@ func startKillScope(cmd *exec.Cmd) (release func(), err error) {
 	job, jobErr := windows.CreateJobObject(nil, nil)
 	var fallback atomic.Bool
 	fallback.Store(jobErr != nil)
-	cmd.Cancel = func() error {
+	cmd.Cancel = sync.OnceValue(func() error {
 		if !fallback.Load() {
 			_ = windows.TerminateJobObject(job, 1)
 		} else if cmd.Process != nil {
@@ -53,7 +54,7 @@ func startKillScope(cmd *exec.Cmd) (release func(), err error) {
 			return nil
 		}
 		return cmd.Process.Kill()
-	}
+	})
 	if err := cmd.Start(); err != nil {
 		if jobErr == nil {
 			_ = windows.CloseHandle(job)

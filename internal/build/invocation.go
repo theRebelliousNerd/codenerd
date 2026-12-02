@@ -68,7 +68,7 @@ func BuildBinary(ctx context.Context, workspaceRoot, outputBinary, pkg string) (
 	cmd := exec.CommandContext(ctx, "go", argv...)
 	cmd.Dir = workspaceRoot
 	cmd.Env = env
-	return processutil.CombinedOutput(cmd)
+	return processutil.CombinedOutputContext(ctx, cmd)
 }
 
 // WorkspaceUserConfig loads <workspaceRoot>/.nerd/config.json for a caller

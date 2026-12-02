@@ -312,7 +312,7 @@ func (g commandGate) run(ctx context.Context, root string, args []string, m *Mea
 	cmd.Dir = root
 	stdout, stderr = &boundedBuffer{limit: errorFreeStreamLimit}, &boundedBuffer{limit: errorFreeStreamLimit}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	return stdout, stderr, processutil.Run(cmd)
+	return stdout, stderr, processutil.RunContext(ctx, cmd)
 }
 
 func readCompile(stdout, stderr, dir string) ([]lintreport.Finding, string, error) {

@@ -91,7 +91,7 @@ func goplsCheckProcess(ctx context.Context, bin, workspace string, files []strin
 	cmd := exec.CommandContext(ctx, bin, append([]string{"check"}, files...)...)
 	cmd.Dir = workspace
 	cmd.Env = build.GetBuildEnv(nil, workspace)
-	return processutil.CombinedOutput(cmd)
+	return processutil.CombinedOutputContext(ctx, cmd)
 }
 
 // goDiagnosticFiles is every Go file the turn wrote. Diagnostics are what the

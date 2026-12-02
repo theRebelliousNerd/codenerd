@@ -230,6 +230,17 @@ func RestoreArgs(args []string, path string) []string {
 	return append(out, RestoreFlag, path)
 }
 
+// ErrExecutableChanged reports that the settled rebuild changed before handover.
+var ErrExecutableChanged = errors.New("rebuilt executable changed before handover")
+
+func checkExecutableIdentity(expected Identity, st os.FileInfo) error {
+	got := Identity{Size: st.Size(), ModTime: st.ModTime(), Inode: inodeOf(st)}
+	if !st.Mode().IsRegular() || expected.Changed(got) {
+		return ErrExecutableChanged
+	}
+	return nil
+}
+
 // ExecFunc replaces the process image (syscall.Exec on Unix).
 type ExecFunc func(argv0 string, argv []string, envv []string) error
 
@@ -248,9 +259,6 @@ type Restarter struct {
 
 // NewRestarter starts from the running build; exec nil means the platform's.
 func NewRestarter(current Identity, stateDir string, exec ExecFunc) *Restarter {
-	if exec == nil {
-		exec = platformExec
-	}
 	return &Restarter{current: current, exec: exec, dir: stateDir}
 }
 
@@ -321,7 +329,12 @@ func (r *Restarter) Restart(st State, args []string) error {
 	r.mu.Lock()
 	exec := r.exec
 	r.mu.Unlock()
-	if err := exec(next.Path, argv, os.Environ()); err != nil {
+	if exec == nil {
+		err = platformExecIdentity(next, argv, os.Environ())
+	} else {
+		err = exec(next.Path, argv, os.Environ())
+	}
+	if err != nil {
 		if cleanupErr := os.Remove(path); cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("remove restore file %q: %w", path, cleanupErr))
 		}

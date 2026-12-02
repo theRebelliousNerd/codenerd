@@ -189,7 +189,7 @@ func (e *LimitedExecutorLinux) Execute(ctx context.Context, cmd Command) (*Execu
 	result.StartedAt = time.Now()
 
 	// Start the command in a kill scope so a timeout/cancel kills the whole tree.
-	release, err := processutil.Start(execCmd)
+	release, err := processutil.StartContext(execCtx, execCmd)
 	if err != nil {
 		result.Success = false
 		result.Error = err.Error()
@@ -744,7 +744,7 @@ func (e *NamespaceExecutor) Execute(ctx context.Context, cmd Command) (*Executio
 	result.StartedAt = time.Now()
 
 	// Run the command
-	err := processutil.Run(execCmd)
+	err := processutil.RunContext(execCtx, execCmd)
 
 	// Record completion time
 	result.FinishedAt = time.Now()

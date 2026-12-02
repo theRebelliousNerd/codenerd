@@ -43,7 +43,7 @@ func (g recurseGit) run(ctx context.Context, stdin []byte, args ...string) (stri
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := processutil.Run(cmd); err != nil {
+	if err := processutil.RunContext(ctx, cmd); err != nil {
 		return stdout.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
