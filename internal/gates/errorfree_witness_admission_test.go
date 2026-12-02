@@ -90,7 +90,8 @@ func TestRunWitness_ReturnsTheOutputOfAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Passed || !strings.Contains(res.Output, "a/a.go") {
+	findings := lintreport.CompileFindings(res.Output, root)
+	if res.Passed || len(findings) != 1 || findings[0].File != "a/a.go" {
 		t.Fatalf("witness = %+v, want a failure naming a/a.go", res)
 	}
 }

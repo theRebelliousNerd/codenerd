@@ -354,7 +354,7 @@ func TestMainDelegatesToClauseFieldListing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read production source: %v", err)
 	}
-	text := string(src)
+	text := strings.ReplaceAll(string(src), "\r\n", "\n")
 	idx := strings.Index(text, "func main()")
 	if idx < 0 {
 		t.Fatalf("func main() not found in inspect_clause.go")
@@ -416,7 +416,7 @@ func TestClauseFieldListingDelegatesToFor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read production source: %v", err)
 	}
-	text := string(src)
+	text := strings.ReplaceAll(string(src), "\r\n", "\n")
 	start := strings.Index(text, "func clauseFieldListing()")
 	if start < 0 {
 		t.Fatalf("func clauseFieldListing() not found in inspect_clause.go")

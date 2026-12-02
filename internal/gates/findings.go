@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"codenerd/internal/lintreport"
 )
 
 // Finding is one thing a gate run reported wrong.
@@ -207,18 +209,7 @@ func nodeOr(node string) string {
 // file has one spelling across platforms and across absolute and relative
 // tool output.
 func relTarget(root, target string) string {
-	t := strings.TrimSpace(target)
-	// The Windows compiler prints "pkg\file.go". Node directories are
-	// slash-separated, and a captured log has to name the same directory
-	// wherever it is read.
-	t = strings.ReplaceAll(t, `\`, `/`)
-	if filepath.IsAbs(t) && root != "" {
-		if rel, err := filepath.Rel(root, t); err == nil && !strings.HasPrefix(rel, "..") {
-			t = rel
-		}
-	}
-	t = filepath.ToSlash(t)
-	return strings.TrimPrefix(t, "./")
+	return strings.TrimPrefix(lintreport.Path(strings.TrimSpace(target), root), "./")
 }
 
 func signature(root, msg string) string {

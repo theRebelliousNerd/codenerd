@@ -9,7 +9,7 @@ package lintreport
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -39,7 +39,7 @@ const CompileCheck = "compile"
 
 // positionedLine is a compiler diagnostic: path:line:col: message, with an
 // optional tool prefix ("vet: ", go vet on a type error).
-var positionedLine = regexp.MustCompile(`^(?:vet(?:\.exe)?:\s+)?(?:\./)?((?:[A-Za-z]:)?[^\s:]+\.go):(\d+):(\d+):\s+(.+)$`)
+var positionedLine = regexp.MustCompile(`^(?:vet(?:\.exe)?:\s+)?(?:\./)?((?:[A-Za-z]:)?[^:]+\.go):(\d+):(\d+):\s+(.+)$`)
 
 // CompileFindings reads the positioned lines of text as compile findings.
 func CompileFindings(text, dir string) []Finding {
@@ -57,24 +57,76 @@ func CompileFindings(text, dir string) []Finding {
 	return out
 }
 
-// Path reports path relative to dir with forward slashes when it lies
-// inside dir; anything else is returned as the gate wrote it.
-func Path(path, dir string) string {
-	if path == "" {
-		return ""
+// Path reports a diagnostic file relative to dir when it lies inside dir.
+// Paths outside dir keep their reported spelling with forward slashes.
+// Interpret the reported path's syntax independently of the reading host.
+func Path(file, dir string) string {
+	file = strings.ReplaceAll(file, `\`, "/")
+	if file == "" || dir == "" {
+		return file
 	}
-	if dir == "" {
-		return filepath.ToSlash(path)
+	dir = strings.ReplaceAll(dir, `\`, "/")
+	fileVolume, filePath := diagnosticVolume(file)
+	dirVolume, dirPath := diagnosticVolume(dir)
+	switch {
+	case strings.HasPrefix(filePath, "/"):
+		// A POSIX root is distinct from a drive or a UNC share.
+		if !strings.HasPrefix(dirPath, "/") || !strings.EqualFold(fileVolume, dirVolume) {
+			return file
+		}
+	case fileVolume != "":
+		// A drive-relative spelling has no known working directory on that drive.
+		return file
+	default:
+		filePath = path.Join(dirPath, filePath)
 	}
-	abs := path
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(dir, abs)
+
+	base := path.Clean(dirPath)
+	candidate := path.Clean(filePath)
+	if base != "." {
+		baseParts := pathParts(base)
+		candidateParts := pathParts(candidate)
+		if len(candidateParts) < len(baseParts) {
+			return file
+		}
+		for i, part := range baseParts {
+			other := candidateParts[i]
+			if part != other && (dirVolume == "" || !strings.EqualFold(part, other)) {
+				return file
+			}
+		}
+		candidate = strings.Join(candidateParts[len(baseParts):], "/")
 	}
-	rel, err := filepath.Rel(dir, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return filepath.ToSlash(path)
+	if candidate == ".." || strings.HasPrefix(candidate, "../") {
+		return file
 	}
-	return filepath.ToSlash(rel)
+	if candidate == "" {
+		return "."
+	}
+	return candidate
+}
+
+func pathParts(p string) []string {
+	p = strings.TrimPrefix(p, "/")
+	if p == "" {
+		return nil
+	}
+	return strings.Split(p, "/")
+}
+
+// diagnosticVolume takes a slash-normalized Windows drive or UNC share off
+// a path before path.Clean, which does not recognize either form.
+func diagnosticVolume(p string) (volume, rest string) {
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) {
+		return p[:2], p[2:]
+	}
+	if server, remainder, ok := strings.Cut(strings.TrimPrefix(p, "//"), "/"); ok && strings.HasPrefix(p, "//") && server != "" {
+		share, tail, _ := strings.Cut(remainder, "/")
+		if share != "" {
+			return "//" + server + "/" + share, "/" + tail
+		}
+	}
+	return "", p
 }
 
 // splitPosition parses "file:line:col" from the right, so a Windows drive's

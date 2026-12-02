@@ -933,3 +933,36 @@ func TestSplitPosition_PinsZeroLeadingColonAndExtraSegments(t *testing.T) {
 		}
 	}
 }
+
+func TestPath_RecordedPathSyntaxIndependentOfHost(t *testing.T) {
+	for _, tc := range []struct{ name, file, root, want string }{
+		{"POSIX absolute", "/work/sub/a.go", "/work", "sub/a.go"},
+		{"volume-less root", `\work\sub\a.go`, `\work`, "sub/a.go"},
+		{"POSIX case sensitive", "/work/sub/a.go", "/WORK", "/work/sub/a.go"},
+		{"POSIX path stays absolute with drive root", "/work/sub/a.go", `C:\work`, "/work/sub/a.go"},
+		{"drive path stays absolute with POSIX root", `C:\work\sub\a.go`, "/work", "C:/work/sub/a.go"},
+		{"drive path case folded", `c:\WORK\Sub\a.go`, `C:\work`, "Sub/a.go"},
+		{"drive root", `C:\a.go`, `C:\`, "a.go"},
+		{"other drive stays absolute", `D:\work\sub\a.go`, `C:\work`, "D:/work/sub/a.go"},
+		{"drive-relative unresolved", `C:work\a.go`, `C:\work`, "C:work/a.go"},
+		{"UNC path case folded", `\\HOST\Share\WORK\a.go`, `\\host\share\work`, "a.go"},
+		{"UNC different share", `\\host\other\work\a.go`, `\\host\share\work`, "//host/other/work/a.go"},
+		{"relative Windows separators", `.\sub\a.go`, "/work", "sub/a.go"},
+		{"relative parent retained", `..\a.go`, `C:\work`, "../a.go"},
+		{"separators without directory", `a\b.go`, "", "a/b.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Path(tc.file, tc.root); got != tc.want {
+				t.Fatalf("Path(%q, %q) = %q, want %q", tc.file, tc.root, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCompileFindings_RecordedWindowsFileWithSpaces(t *testing.T) {
+	output := "vet: C:\\Checkout With Spaces\\sub\\a.go:7:3: undefined: x\r\n"
+	findings := CompileFindings(output, `c:\checkout with spaces`)
+	if len(findings) != 1 || findings[0].File != "sub/a.go" || findings[0].Line != 7 {
+		t.Fatalf("findings = %+v", findings)
+	}
+}

@@ -169,3 +169,11 @@ func TestFindings_BoundedPerRun(t *testing.T) {
 		t.Fatalf("findings = %d, want the bound %d", len(fs), MaxFindingsPerRun)
 	}
 }
+
+func TestFindings_CanonicalizeRecordedWindowsDiagnostics(t *testing.T) {
+	result := Result{ExitCode: 1, Output: "C:\\Workspace\\pkg\\a.go:9:2: undefined: Missing\r\n"}
+	got := Findings(`c:\workspace`, result)
+	if len(got) != 1 || got[0].Target != "pkg/a.go" {
+		t.Fatalf("Windows diagnostic not workspace-relative: %+v", got)
+	}
+}
