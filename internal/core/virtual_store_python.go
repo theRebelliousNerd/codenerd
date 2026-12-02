@@ -261,22 +261,40 @@ func (v *VirtualStore) handlePythonEnvExec(ctx context.Context, req ActionReques
 
 	logging.VirtualStore("Python exec: project=%s, cmd=%s", projectName, command)
 	result, err := env.ExecInRepo(ctx, command)
-	if err != nil {
-		return actionFailed(fmt.Sprintf("python exec in %q: %v", projectName, err)), nil
+	reply := ActionResult{Metadata: map[string]any{"project_name": projectName, "command": command}}
+	if result != nil {
+		reply.Output = result.Output()
 	}
-	return ActionResult{
-		Success: result.ExitCode == 0,
-		Output:  result.Output(),
-		Error:   nonZeroExit(result.ExitCode),
-		Metadata: map[string]any{
-			"project_name": projectName,
-			"command":      command,
-			"exit_code":    result.ExitCode,
-		},
-		FactsToAdd: []Fact{
+	switch {
+	case err != nil:
+		reply.Error = fmt.Sprintf("python exec in %q: %v", projectName, err)
+	case result == nil:
+		reply.Error = "python runtime returned no command result"
+	case result.DaemonExitUnconfirmed:
+		reply.Metadata["daemon_exit_unconfirmed"] = true
+		reply.Error = "Docker daemon command termination is unconfirmed"
+	case result.Killed:
+		reply.Error = "python command was stopped"
+		if result.KillReason != "" {
+			reply.Error = result.KillReason
+		}
+	case ctx.Err() != nil:
+		reply.Error = ctx.Err().Error()
+	case !result.Success || result.ExitCode < 0:
+		reply.Error = "python command produced no exit verdict"
+	default:
+		reply.Success = result.ExitCode == 0
+		reply.Error = nonZeroExit(result.ExitCode)
+		reply.Metadata["exit_code"] = result.ExitCode
+		reply.FactsToAdd = []Fact{
 			{Predicate: "python_command_executed", Args: []any{projectName, command, int64(result.ExitCode), time.Now().Unix()}},
-		},
-	}, nil
+		}
+		return reply, nil
+	}
+	if err == nil && result != nil && result.Error != "" {
+		reply.Error = result.Error
+	}
+	return reply, nil
 }
 
 // handlePythonRunPytest runs pytest in the environment. The run itself is the
@@ -302,6 +320,17 @@ func (v *VirtualStore) handlePythonRunPytest(ctx context.Context, req ActionRequ
 	result, err := env.RunPytest(ctx, testArgs...)
 	if err != nil {
 		return actionFailed(fmt.Sprintf("pytest in %q: %v", projectName, err)), nil
+	}
+	if result.ExitCode < 0 {
+		reason := result.ErrorMessage
+		if reason == "" {
+			reason = "pytest produced no exit verdict"
+		}
+		return ActionResult{
+			Error:    reason,
+			Output:   result.Output,
+			Metadata: map[string]any{"project_name": projectName, "test_args": testArgs},
+		}, nil
 	}
 	now := time.Now().Unix()
 	return ActionResult{

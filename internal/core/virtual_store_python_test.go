@@ -367,3 +367,67 @@ func TestSWEBenchUnappliedPatchIsNotResolved(t *testing.T) {
 		t.Fatalf("an unapplied patch was resolved: %v", resolved)
 	}
 }
+
+type executionReceiptRuntime struct {
+	*fakeContainerRuntime
+	result *tactile.ExecutionResult
+}
+
+func (f *executionReceiptRuntime) ExecInContainer(ctx context.Context, opts tactile.ContainerExecOptions) (*tactile.ExecutionResult, error) {
+	if strings.HasSuffix(strings.Join(opts.Arguments, " "), "receipt-fixture") {
+		return f.result, nil
+	}
+	return f.fakeContainerRuntime.ExecInContainer(ctx, opts)
+}
+
+func TestPythonHandlers_DoNotPublishUnobservedExit(t *testing.T) {
+	runtime := &executionReceiptRuntime{fakeContainerRuntime: newFakeContainerRuntime()}
+	vs := &VirtualStore{kernel: setupMockKernel(t)}
+	vs.SetContainerRuntime(runtime)
+	ctx := t.Context()
+	if setup, err := vs.handlePythonEnvSetup(ctx, ActionRequest{Payload: map[string]any{"project_name": "receipt"}}); err != nil || !setup.Success {
+		t.Fatalf("environment fixture setup: %+v, %v", setup, err)
+	}
+	execRequest := ActionRequest{Payload: map[string]any{"project_name": "receipt", "command": "echo receipt-fixture"}}
+	for _, tt := range []struct {
+		name   string
+		result *tactile.ExecutionResult
+	}{
+		{"no result", nil},
+		{"runtime failed", &tactile.ExecutionResult{Error: "runtime unavailable", Combined: "partial setup"}},
+		{"stopped", &tactile.ExecutionResult{Success: true, Killed: true, KillReason: "timeout", Combined: "partial transcript"}},
+		{"daemon outcome unknown", &tactile.ExecutionResult{DaemonExitUnconfirmed: true, ExitCode: -1, Error: "daemon command termination is unconfirmed", Combined: "last observed line"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runtime.result = tt.result
+			got, err := vs.handlePythonEnvExec(ctx, execRequest)
+			if err != nil || got.Success || got.Error == "" || len(got.FactsToAdd) != 0 || got.Metadata["exit_code"] != nil {
+				t.Fatalf("incomplete command result published execution evidence: %+v, %v", got, err)
+			}
+			if tt.result != nil && got.Output != tt.result.Combined {
+				t.Fatalf("lost partial command output: %+v", got)
+			}
+			if tt.result != nil && tt.result.DaemonExitUnconfirmed && got.Metadata["daemon_exit_unconfirmed"] != true {
+				t.Fatalf("lost Docker daemon uncertainty: %+v", got)
+			}
+		})
+	}
+
+	runtime.result = &tactile.ExecutionResult{Success: true, ExitCode: 3, Combined: "command exited"}
+	failed, err := vs.handlePythonEnvExec(ctx, execRequest)
+	if err != nil || failed.Success || !hasFact(failed.FactsToAdd, "python_command_executed", 2, int64(3)) {
+		t.Fatalf("ordinary failed command lost its observed exit: %+v, %v", failed, err)
+	}
+
+	runtime.result = &tactile.ExecutionResult{
+		DaemonExitUnconfirmed: true, ExitCode: -1,
+		Error: "daemon command termination is unconfirmed", Combined: "pytest was collecting",
+	}
+	pytest, err := vs.handlePythonRunPytest(ctx, ActionRequest{
+		Payload: map[string]any{"project_name": "receipt", "test_args": []any{"receipt-fixture"}},
+	})
+	if err != nil || pytest.Success || pytest.Output != runtime.result.Combined ||
+		pytest.Error != runtime.result.Error || len(pytest.FactsToAdd) != 0 {
+		t.Fatalf("incomplete pytest run was recorded as a test result: %+v, %v", pytest, err)
+	}
+}
