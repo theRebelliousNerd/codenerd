@@ -231,7 +231,10 @@ func (cr *CheckpointRunner) runTestsCheckpoint(ctx context.Context) (passed bool
 
 	// Check for non-zero exit code which definitely indicates failure
 	// DirectExecutor returns Success=true but ExitCode!=0 for command failures
-	hasExitError := res != nil && res.ExitCode != 0
+	if res == nil {
+		return false, "Test command returned no execution result", nil
+	}
+	hasExitError := res.ExitCode != 0 || !res.Success
 
 	// Count passed/failed from output
 	if isGoTest {
@@ -243,7 +246,7 @@ func (cr *CheckpointRunner) runTestsCheckpoint(ctx context.Context) (passed bool
 			}
 			return false, fmt.Sprintf("Tests: %d passed, %d failed (%.2fs)\n%s", passedCount, failedCount, duration.Seconds(), output), nil
 		}
-		return true, fmt.Sprintf("All %d tests passed (%.2fs)", passedCount, duration.Seconds()), nil
+		return passedCount > 0, fmt.Sprintf("%s (%.2fs)", successfulTestSummary(passedCount), duration.Seconds()), nil
 	}
 
 	if isNpmTest {
@@ -251,23 +254,29 @@ func (cr *CheckpointRunner) runTestsCheckpoint(ctx context.Context) (passed bool
 		// Only read the report requested for this invocation.
 		if jsonPath != "" {
 			if data, readErr := os.ReadFile(jsonPath); readErr == nil {
-				p, f := cr.parseJestJSON(data)
-				if p+f > 0 {
-					passedCount, failedCount = p, f
+				if counts := cr.parseJestJSON(data); counts.Parsed {
+					passedCount, failedCount = counts.Passed, counts.Failed
 				}
 			}
 		}
 		if failedCount > 0 || hasExitError {
 			return false, fmt.Sprintf("Tests: %d passed, %d failed\n%s", passedCount, failedCount, output), nil
 		}
-		return true, fmt.Sprintf("All %d tests passed", passedCount), nil
+		return passedCount > 0, successfulTestSummary(passedCount), nil
 	}
 
 	passedCount, failedCount := cr.parseTestOutput(output)
 	if failedCount > 0 || hasExitError {
 		return false, fmt.Sprintf("Tests: %d passed, %d failed\n%s", passedCount, failedCount, output), nil
 	}
-	return true, fmt.Sprintf("All %d tests passed", passedCount), nil
+	return passedCount > 0, successfulTestSummary(passedCount), nil
+}
+
+func successfulTestSummary(passed int) string {
+	if passed == 0 {
+		return "Test command succeeded. No passing tests were reported."
+	}
+	return fmt.Sprintf("All %d tests passed", passed)
 }
 
 // runBuildCheckpoint runs the build and checks if it succeeds.
@@ -490,13 +499,11 @@ func (cr *CheckpointRunner) detectBuildCommand() string {
 
 // parseTestOutput counts passed and failed tests in a runner's plain output.
 //
-// The parser itself lives in internal/testoutput, because the chat model needs
-// the same answer to summarize a tester shard and had grown its own version
-// that could not produce one. This keeps the checkpoint runner's convention:
-// unreadable output is optimistically one pass, so a runner the parser cannot
-// read does not manufacture a failure that fails a campaign phase.
+// Checkpoint and chat summaries share the same parser. The caller records
+// command exit status separately when the output contains no test results.
 func (cr *CheckpointRunner) parseTestOutput(output string) (passed, failed int) {
-	return testoutput.ParseOptimistic(output)
+	counts := testoutput.Parse(output)
+	return counts.Passed, counts.Failed
 }
 
 // parseGoTestJSON parses go test -json output for pass/fail counts.
@@ -574,15 +581,22 @@ func (cr *CheckpointRunner) parseGoTestJSON(output string) (passed, failed int, 
 }
 
 // parseJestJSON parses a Jest-style JSON report if available.
-func (cr *CheckpointRunner) parseJestJSON(data []byte) (passed, failed int) {
+func (cr *CheckpointRunner) parseJestJSON(data []byte) testoutput.Counts {
 	var report struct {
-		NumPassedTests int `json:"numPassedTests"`
-		NumFailedTests int `json:"numFailedTests"`
+		Passed       *int  `json:"numPassedTests"`
+		Failed       *int  `json:"numFailedTests"`
+		FailedSuites int   `json:"numFailedTestSuites"`
+		Success      *bool `json:"success"`
 	}
-	if err := json.Unmarshal(data, &report); err != nil {
-		return 0, 0
+	if err := json.Unmarshal(data, &report); err != nil || report.Passed == nil || report.Failed == nil ||
+		*report.Passed < 0 || *report.Failed < 0 || report.FailedSuites < 0 {
+		return testoutput.Counts{}
 	}
-	return report.NumPassedTests, report.NumFailedTests
+	counts := testoutput.Counts{Parsed: true, Passed: *report.Passed, Failed: *report.Failed}
+	if counts.Failed == 0 && (report.FailedSuites > 0 || (report.Success != nil && !*report.Success)) {
+		counts.Failed = 1 // Runner or suite setup failure with no failed test case.
+	}
+	return counts
 }
 
 // RunAll runs all checkpoints for a phase.

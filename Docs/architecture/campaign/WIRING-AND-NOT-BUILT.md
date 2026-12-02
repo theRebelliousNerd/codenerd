@@ -204,3 +204,10 @@ Restart normalization must publish pending phase/task status to the kernel and l
 | Gap ID | Capability | Current state | Exit criteria |
 |---|---|---|---|
 | GAP-CAMPAIGN-STORAGE-HOLD | New dispatch while the snapshot cannot be written | Built. `persistCampaign` failure asserts `campaign_storage_uncertain(Campaign, Checkpoint)` (`internal/campaign/storage_hold.go`); `policy/campaign_tasks.mg` derives `campaign_storage_hold()`, withholds `eligible_task`, and keeps `has_next_campaign_task()` true (a wait, not `/all_tasks_blocked`). Running tasks finish; pause and cancel stay available; the next autosave that lands retracts the fact. | `TestStorageHold_AFailedSnapshotHoldsDispatchUntilAWriteLands` |
+
+**GAP-CAMPAIGN-PLAIN-COUNTS.** Checkpoint summaries used to count each line as
+one test and could infer a failure from "0 failed". The exit condition is a
+mixed runner summary reaching the checkpoint with both exact counts, and a
+quiet successful command leaving the test checkpoint unverified with zero witnessed tests.
+
+Implemented in `internal/testoutput/testoutput.go:49` (Parse) and `internal/campaign/checkpoint.go` (runTestsCheckpoint). The mixed-summary and quoted-log regressions are in `internal/testoutput/testoutput_test.go:453`.

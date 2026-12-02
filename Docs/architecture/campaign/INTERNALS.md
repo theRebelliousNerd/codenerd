@@ -190,3 +190,8 @@ files by base name, and found no dependents for any Go file
 (`TestEdgeCaseDetector_GoFileDependentsComeFromPackageImports`,
 `TestEdgeCaseDetector_SameBaseNameFilesDoNotShareDependents`,
 `TestEdgeCaseDetector_AsksOnlyForTheFilesRows`).
+
+### Test checkpoint counts
+
+Plain test reports preserve explicit numeric outcomes, including mixed and zero
+counts. Go verbose markers identify individual tests. A passing test checkpoint requires a successful process, at least one reported passing test, and no reported failure. A quiet, empty or skip-only run leaves the checkpoint unverified. A fresh, complete Jest report takes precedence over text output and retains suite-level failures.

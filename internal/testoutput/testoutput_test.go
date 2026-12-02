@@ -51,9 +51,9 @@ ok  	codenerd/internal/thing	0.02s`
 	if got.Failed != 1 {
 		t.Errorf("failed = %d, want 1 — a test named ...Failed... was double counted", got.Failed)
 	}
-	// A skip is neither, and the trailing "ok" summary line is a pass.
-	if got.Passed != 2 {
-		t.Errorf("passed = %d, want 2 (one --- PASS and the ok summary)", got.Passed)
+	// The package summary repeats the individual test outcomes.
+	if got.Passed != 1 {
+		t.Errorf("passed = %d, want 1 (one --- PASS)", got.Passed)
 	}
 }
 
@@ -61,14 +61,13 @@ func TestParseIsSymmetricForNonGoRunners(t *testing.T) {
 	// The generic passing branch used to be empty while the failing branch
 	// incremented, so "12 passed, 1 failed" scored zero passes.
 	got := Parse("12 passed, 1 failed")
-	// Failure wins a tie on a single mixed line: a summary naming a failure is
-	// a failing summary, and treating it as a pass is the dangerous direction.
-	if got.Failed != 1 || got.Passed != 0 {
-		t.Errorf("mixed summary = %+v, want the failure to win the line", got)
+	// Preserve the test counts even when both outcomes share a summary line.
+	if got.Failed != 1 || got.Passed != 12 {
+		t.Errorf("mixed summary = %+v, want 12 passes and one failure", got)
 	}
 
-	if got := Parse("12 passed"); got.Passed != 1 || got.Failed != 0 {
-		t.Errorf("passing summary = %+v, want one pass", got)
+	if got := Parse("12 passed"); got.Passed != 12 || got.Failed != 0 {
+		t.Errorf("passing summary = %+v, want 12 passes", got)
 	}
 }
 
@@ -297,8 +296,8 @@ func TestGenericLines_ShouldRecognizePassFailWords(t *testing.T) {
 		t.Error("genericFailureLine matched 'error' inside 'terror'")
 	}
 	c := Parse("1 failed, 3 passed")
-	if c.Failed != 1 || c.Passed != 0 {
-		t.Errorf("reversed mixed summary = %+v, want the failure to win the line", c)
+	if c.Failed != 1 || c.Passed != 3 {
+		t.Errorf("reversed mixed summary = %+v, want 1 failure and 3 passes", c)
 	}
 }
 
@@ -329,19 +328,19 @@ func TestWordChar_ShouldClassifyWordCharacters(t *testing.T) {
 }
 
 func TestParse_GenericPassVariantsCountAsPass(t *testing.T) {
-	cases := []string{
-		"12 passed",
-		"3 passing",
-		"ok suite",
-		"OK suite",
+	cases := map[string]int{
+		"12 passed": 12,
+		"3 passing": 3,
+		"ok suite":  1,
+		"OK suite":  1,
 	}
-	for _, input := range cases {
+	for input, want := range cases {
 		c := Parse(input)
 		if !c.Parsed {
 			t.Errorf("Parse(%q).Parsed = false, want true", input)
 		}
-		if c.Passed != 1 {
-			t.Errorf("Parse(%q).Passed = %d, want 1", input, c.Passed)
+		if c.Passed != want {
+			t.Errorf("Parse(%q).Passed = %d, want %d", input, c.Passed, want)
 		}
 		if c.Failed != 0 {
 			t.Errorf("Parse(%q).Failed = %d, want 0", input, c.Failed)
@@ -350,20 +349,20 @@ func TestParse_GenericPassVariantsCountAsPass(t *testing.T) {
 }
 
 func TestParse_GenericFailureVariantsCountAsFail(t *testing.T) {
-	cases := []string{
-		"1 failed",
-		"2 failing",
-		"error occurred",
-		"3 errors",
-		"ERROR boom",
+	cases := map[string]int{
+		"1 failed":       1,
+		"2 failing":      2,
+		"error occurred": 1,
+		"3 errors":       3,
+		"ERROR boom":     1,
 	}
-	for _, input := range cases {
+	for input, want := range cases {
 		c := Parse(input)
 		if !c.Parsed {
 			t.Errorf("Parse(%q).Parsed = false, want true", input)
 		}
-		if c.Failed != 1 {
-			t.Errorf("Parse(%q).Failed = %d, want 1", input, c.Failed)
+		if c.Failed != want {
+			t.Errorf("Parse(%q).Failed = %d, want %d", input, c.Failed, want)
 		}
 		if c.Passed != 0 {
 			t.Errorf("Parse(%q).Passed = %d, want 0", input, c.Passed)
@@ -441,12 +440,35 @@ func TestGenericFailureLine_PinsFailureWordsDirectly(t *testing.T) {
 	}
 }
 
-func TestParse_FailureWinsTieOverPass(t *testing.T) {
+func TestParse_MixedSummaryIncludesBothOutcomes(t *testing.T) {
 	c := Parse("1 failed, 3 passed")
-	if c.Failed != 1 || c.Passed != 0 {
-		t.Errorf("Parse tie = %+v, want 1 failure and 0 passes", c)
+	if c.Failed != 1 || c.Passed != 3 {
+		t.Errorf("mixed counts = %+v, want 1 failure and 3 passes", c)
 	}
 	if !c.Parsed {
 		t.Errorf("Parse tie Parsed = false, want true")
+	}
+}
+
+func TestNumericAndVerboseEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		output         string
+		passed, failed int
+	}{
+		{"Tests: 11 passed, 0 failed, 11 total", 11, 0},
+		{"===== 2 failed, 9 passed, 1 skipped in 1.25s =====", 9, 2},
+		{"0 passing, 0 failing", 0, 0},
+		{"--- PASS: TestGo (0.00s)\n=== 2 failed, 9 passed in 0.25s ===", 9, 2},
+		{"2 passed, 1 rerun in 0.25s", 2, 0},
+		{"ok\tpkg\t0.01s [no tests to run]", 0, 0},
+		{"?   \tpkg\t[no test files]", 0, 0},
+		{"?\tpkg/errors\t[no test files]\n--- PASS: TestA (0.01s)", 1, 0},
+		{"=== RUN   TestParser\n    p_test.go:5: input contains --- FAIL: TestGhost\n--- PASS: TestParser (0.01s)\nok  pkg 0.01s", 1, 0},
+		{"Test Suites: 2 passed, 2 total\nTests: 12 passed, 12 total", 12, 0},
+	} {
+		got := Parse(tc.output)
+		if !got.Parsed || got.Passed != tc.passed || got.Failed != tc.failed || len(got.FailedNames) != 0 {
+			t.Errorf("Parse(%q) = %+v, want %d passed, %d failed", tc.output, got, tc.passed, tc.failed)
+		}
 	}
 }

@@ -8,9 +8,9 @@ func TestParseTestOutput(t *testing.T) {
 	if p != 1 || f != 1 {
 		t.Errorf("parseTestOutput=(%d,%d), want (1,1)", p, f)
 	}
-	// Empty/unparseable output optimistically assumes a single pass.
-	if p, f := cr.parseTestOutput(""); p != 1 || f != 0 {
-		t.Errorf("parseTestOutput(empty)=(%d,%d), want (1,0)", p, f)
+	// An empty log contains no evidence of a passing test.
+	if p, f := cr.parseTestOutput(""); p != 0 || f != 0 {
+		t.Errorf("parseTestOutput(empty)=(%d,%d), want (0,0)", p, f)
 	}
 }
 
@@ -30,12 +30,12 @@ func TestParseGoTestJSON(t *testing.T) {
 
 func TestParseJestJSON(t *testing.T) {
 	cr := &CheckpointRunner{}
-	if p, f := cr.parseJestJSON([]byte(`{"numPassedTests":5,"numFailedTests":2}`)); p != 5 || f != 2 {
-		t.Errorf("parseJestJSON=(%d,%d), want (5,2)", p, f)
+	if c := cr.parseJestJSON([]byte(`{"numPassedTests":5,"numFailedTests":2}`)); !c.Parsed || c.Passed != 5 || c.Failed != 2 {
+		t.Errorf("parseJestJSON=%+v, want (5,2)", c)
 	}
 	// Malformed input yields zeros rather than an error/panic.
-	if p, f := cr.parseJestJSON([]byte("not json")); p != 0 || f != 0 {
-		t.Errorf("parseJestJSON(bad)=(%d,%d), want (0,0)", p, f)
+	if c := cr.parseJestJSON([]byte("not json")); c.Parsed {
+		t.Errorf("parseJestJSON(bad)=%+v, want unparsed", c)
 	}
 }
 
@@ -60,8 +60,8 @@ func TestParseTestOutput_ShouldCountGenericPassesNotJustFailures(t *testing.T) {
 	// The generic passing branch was empty while the failing branch
 	// incremented, so this suite scored (0 passed, 1 failed).
 	p, f := cr.parseTestOutput("12 passed\n1 failed\n")
-	if p != 1 || f != 1 {
-		t.Errorf("(passed,failed)=(%d,%d), want (1,1): the two generic branches must be symmetric", p, f)
+	if p != 12 || f != 1 {
+		t.Errorf("(passed,failed)=(%d,%d), want (12,1)", p, f)
 	}
 }
 

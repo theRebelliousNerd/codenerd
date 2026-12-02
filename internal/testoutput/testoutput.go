@@ -13,7 +13,11 @@
 // One parser, so a fix to how a runner is read reaches both.
 package testoutput
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 // Counts is what a runner's output says happened.
 type Counts struct {
@@ -38,62 +42,117 @@ type Counts struct {
 
 // Parse counts passed and failed tests in a runner's plain output.
 //
-// Two defects lived in the original and both skewed every checkpoint verdict
-// toward failure:
-//
-//   - A Go result line fell through into the generic patterns below, so any
-//     test whose name contained "failed" was counted twice. "--- FAIL:
-//     TestFailedLogin" matched "--- fail" and then matched "failed" again.
-//   - The generic passing branch was empty while the generic failing branch
-//     incremented, so a non-Go runner reporting "12 passed, 1 failed" scored
-//     zero passes and one failure.
-//
-// Go's own markers are unambiguous, so they win and stop the line. The generic
-// heuristics are symmetric, and match "ok" and "error" as whole words: a plain
-// Contains matched "ok" inside "token" and "error" inside "errorless".
+// Prefer runner-issued counts to diagnostic text. Go's per-test markers and
+// its package summaries describe different units and must not be added.
 func Parse(output string) Counts {
-	var c Counts
-
+	var goTests, totals, fallback Counts
+	var groupFailed bool
 	for line := range strings.SplitSeq(output, "\n") {
 		trimmed := strings.TrimSpace(line)
 		lower := strings.ToLower(trimmed)
-		if lower == "" {
-			continue
-		}
-
 		switch {
-		case strings.Contains(lower, "--- pass"):
-			c.Passed++
-			c.Parsed = true
-			continue
-		case strings.Contains(lower, "--- fail"):
-			c.Failed++
-			c.Parsed = true
-			if name := failedTestName(trimmed, strings.Index(lower, "--- fail")); name != "" {
-				c.FailedNames = append(c.FailedNames, name)
+		case goMarker(lower, "--- pass"):
+			goTests.Passed++
+			goTests.Parsed = true
+		case goMarker(lower, "--- fail"):
+			goTests.Failed++
+			goTests.Parsed = true
+			if name := failedTestName(trimmed, 0); name != "" {
+				goTests.FailedNames = append(goTests.FailedNames, name)
 			}
-			continue
-		case strings.Contains(lower, "--- skip"):
-			// A skipped test is neither a pass nor a failure. Counting it
-			// either way misreports the suite. It is still evidence that this
-			// is test output.
-			c.Parsed = true
-			continue
-		}
-
-		// Failure wins a tie: a line reading "1 failed, 3 passed" is a failing
-		// summary, and treating it as a pass is the dangerous direction.
-		switch {
-		case genericFailureLine(lower):
-			c.Failed++
-			c.Parsed = true
-		case genericPassLine(lower):
-			c.Passed++
-			c.Parsed = true
+		case goMarker(lower, "--- skip"):
+			goTests.Parsed = true
+		case (strings.HasPrefix(lower, "ok ") || strings.HasPrefix(lower, "ok\t")) && strings.HasSuffix(lower, "[no tests to run]"),
+			(strings.HasPrefix(lower, "? ") || strings.HasPrefix(lower, "?\t")) && strings.HasSuffix(lower, "[no test files]"):
+			fallback.Parsed = true
+		case strings.HasPrefix(trimmed, "FAIL\t"):
+			groupFailed = true
+		case strings.HasPrefix(lower, "test suites:"):
+			// A suite setup failure can leave no individual test failure.
+			n, _ := numericSummary(strings.TrimPrefix(lower, "test suites:"))
+			groupFailed = groupFailed || n.Failed > 0
+			fallback.Parsed = true
+		default:
+			if n, ok := numericSummary(lower); ok {
+				totals.Passed += n.Passed
+				totals.Failed += n.Failed
+				totals.Parsed = true
+			} else if genericFailureLine(lower) {
+				fallback.Failed++
+				fallback.Parsed = true
+			} else if genericPassLine(lower) {
+				fallback.Passed++
+				fallback.Parsed = true
+			}
 		}
 	}
+	result := fallback
+	if totals.Parsed {
+		result = totals
+	}
+	if goTests.Parsed {
+		// The generic fallback may repeat Go markers or quote diagnostics.
+		// Explicit numeric runner totals can also come from a second suite.
+		result = goTests
+		result.Failed = max(result.Failed, totals.Failed)
+		result.Passed = max(result.Passed, totals.Passed)
+	}
+	if groupFailed && result.Failed == 0 {
+		result.Failed, result.Parsed = 1, true
+	}
+	return result
+}
 
-	return c
+func goMarker(line, mark string) bool {
+	rest, ok := strings.CutPrefix(line, mark)
+	return ok && (rest == "" || rest[0] == ':' || rest[0] == ' ' || rest[0] == '\t')
+}
+
+// numericSummary accepts complete count lists from pytest, Jest and Mocha.
+// A leading number in a test name or diagnostic sentence is not a summary.
+func numericSummary(line string) (Counts, bool) {
+	line = strings.TrimSpace(strings.Trim(line, "="))
+	line = strings.TrimSpace(strings.TrimPrefix(line, "tests:"))
+	if line == "" || line[0] < '0' || line[0] > '9' {
+		return Counts{}, false
+	}
+	if counts, duration, ok := strings.Cut(line, " in "); ok {
+		if _, err := time.ParseDuration(duration); err != nil {
+			return Counts{}, false
+		}
+		line = counts
+	} else if counts, duration, ok := strings.Cut(line, " ("); ok && strings.HasSuffix(duration, ")") {
+		if _, err := time.ParseDuration(strings.TrimSuffix(duration, ")")); err != nil {
+			return Counts{}, false
+		}
+		line = counts
+	}
+	var c Counts
+	for field := range strings.SplitSeq(line, ",") {
+		parts := strings.Fields(field)
+		if len(parts) != 2 {
+			return Counts{}, false
+		}
+		n, err := strconv.Atoi(parts[0])
+		if err != nil || n < 0 {
+			return Counts{}, false
+		}
+		switch parts[1] {
+		case "passed", "passing":
+			c.Passed += n
+			c.Parsed = true
+		case "failed", "failing", "error", "errors":
+			c.Failed += n
+			c.Parsed = true
+		case "skipped", "pending", "todo", "deselected", "xfailed", "xpassed", "rerun", "reruns":
+			c.Parsed = true
+		case "total", "warning", "warnings":
+			// Descriptive fields that accompany the test counts.
+		default:
+			return Counts{}, false
+		}
+	}
+	return c, c.Parsed
 }
 
 // failedTestName pulls the test name out of a Go failure marker.
@@ -127,7 +186,7 @@ func failedTestName(line string, markerAt int) string {
 	return strings.TrimSpace(rest)
 }
 
-// ParseOptimistic is Parse with the checkpoint runner's convention that
+// ParseOptimistic is Parse with the legacy convention that
 // unreadable output counts as a single pass.
 //
 // Preserved deliberately and kept separate: a runner this package cannot read

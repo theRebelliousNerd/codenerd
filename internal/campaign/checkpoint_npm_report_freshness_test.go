@@ -69,7 +69,8 @@ func TestRunTestsCheckpoint_IgnoresStaleNpmReport(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
-				p, f := cr.parseJestJSON([]byte(tt.data))
+				c := cr.parseJestJSON([]byte(tt.data))
+				p, f := c.Passed, c.Failed
 				if p != tt.wantPassed || f != tt.wantFailed {
 					t.Errorf("parseJestJSON = (%d,%d), want (%d,%d)", p, f, tt.wantPassed, tt.wantFailed)
 				}
@@ -79,17 +80,21 @@ func TestRunTestsCheckpoint_IgnoresStaleNpmReport(t *testing.T) {
 
 	tests := []struct {
 		name        string
+		stdout      string
 		staleReport string
 		freshReport string
 		exitCode    int
 		wantPassed  bool
 		wantDetails string
 	}{
-		{name: "no report", wantPassed: true, wantDetails: "All 1 tests passed"},
-		{name: "stale failures do not fail a passing run", staleReport: `{"numPassedTests":0,"numFailedTests":4}`, wantPassed: true, wantDetails: "All 1 tests passed"},
-		{name: "stale successes do not change the count", staleReport: `{"numPassedTests":7,"numFailedTests":0}`, wantPassed: true, wantDetails: "All 1 tests passed"},
+		{name: "no report", wantDetails: "No passing tests were reported"},
+		{name: "stale failures do not change empty evidence", staleReport: `{"numPassedTests":0,"numFailedTests":4}`, wantDetails: "No passing tests were reported"},
+		{name: "stale successes do not change the count", staleReport: `{"numPassedTests":7,"numFailedTests":0}`, wantDetails: "No passing tests were reported"},
 		{name: "fresh failures are used", staleReport: `{"numPassedTests":0,"numFailedTests":4}`, freshReport: `{"numPassedTests":5,"numFailedTests":2}`, wantDetails: "Tests: 5 passed, 2 failed"},
-		{name: "nonzero exit remains a failure", staleReport: `{"numPassedTests":7,"numFailedTests":0}`, exitCode: 1, wantDetails: "Tests: 1 passed, 0 failed"},
+		{name: "suite setup failure with green tests", freshReport: `{"numPassedTests":2,"numFailedTests":0,"numFailedTestSuites":1,"success":false}`, wantDetails: "Tests: 2 passed, 1 failed"},
+		{name: "passing fresh individual tests", freshReport: `{"numPassedTests":2,"numFailedTests":0}`, wantPassed: true, wantDetails: "All 2 tests passed"},
+		{name: "fresh empty suite with misleading stdout", stdout: "Tests: 3 passed, 3 total", freshReport: `{"numPassedTests":0,"numFailedTests":0,"success":true}`, wantDetails: "No passing tests were reported"},
+		{name: "nonzero exit remains a failure", staleReport: `{"numPassedTests":7,"numFailedTests":0}`, exitCode: 1, wantDetails: "Tests: 0 passed, 0 failed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -113,8 +118,12 @@ func TestRunTestsCheckpoint_IgnoresStaleNpmReport(t *testing.T) {
 				}
 			}
 
+			stdout := tt.stdout
+			if stdout == "" {
+				stdout = "Test Suites: 1 passed, 1 total\n"
+			}
 			fake := &npmFreshExecutor{
-				result: tactile.ExecutionResult{Success: true, ExitCode: tt.exitCode, Stdout: "Test Suites: 1 passed, 1 total\n"},
+				result: tactile.ExecutionResult{Success: true, ExitCode: tt.exitCode, Stdout: stdout},
 				report: tt.freshReport,
 			}
 			cr := &CheckpointRunner{executor: fake, workspace: ws}
