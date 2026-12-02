@@ -560,6 +560,15 @@ func (s *StructureIndex) FindSymbol(ctx context.Context, q SymbolFilter) ([]Stru
 	return out, stats.scoped(s.target(q.Path)), nil
 }
 
+// filepath.Dir returns "." for files at the root. Dots inside ordinary
+// directory names are part of their identity.
+func workspaceDirectory(dir string) string {
+	if dir == "." {
+		return ""
+	}
+	return dir
+}
+
 // scopeLocked returns a predicate over files for a path filter: a file, or a
 // directory searched recursively. An empty path is the whole workspace.
 func (s *StructureIndex) scopeLocked(path string) func(string, *structFile) bool {
@@ -568,7 +577,7 @@ func (s *StructureIndex) scopeLocked(path string) func(string, *structFile) bool
 		return func(string, *structFile) bool { return true }
 	}
 	return func(canonical string, f *structFile) bool {
-		dir := strings.Trim(f.dir, "/.")
+		dir := workspaceDirectory(f.dir)
 		return canonical == target || dir == target || strings.HasPrefix(dir, target+"/")
 	}
 }
@@ -593,7 +602,7 @@ func (s *StructureIndex) Outline(ctx context.Context, path string) ([]StructSymb
 	target := s.target(path)
 	var out []StructSymbol
 	for canonical, f := range s.files {
-		if filepath.ToSlash(canonical) == target || ((dirRefs(f.lang) || codemodel.IsCompiledLang(f.lang)) && strings.Trim(f.dir, "/.") == target) {
+		if filepath.ToSlash(canonical) == target || ((dirRefs(f.lang) || codemodel.IsCompiledLang(f.lang)) && workspaceDirectory(f.dir) == target) {
 			out = append(out, f.symbols...)
 		}
 	}

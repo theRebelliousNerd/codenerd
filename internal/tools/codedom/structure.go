@@ -275,7 +275,7 @@ func PackageOutlineTool() *tools.Tool {
 	return &tools.Tool{
 		Name:          "package_outline",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral, tools.CategoryResearch},
-		Description:   "List every declaration in a directory (the Go, Python, TypeScript and JavaScript files directly in it) or in one file, with file, line span, kind, ref, rev, signature and doc line, in file and line order. Use this instead of list_files plus read_file to learn what a package contains.",
+		Description:   "List every declaration in a source file or directly in a directory of supported code files, with file, line span, kind, ref, rev, signature and doc line, in file and line order. Use this instead of list_files plus read_file to learn what a package contains.",
 		Category:      tools.CategoryCode,
 		Priority:      94,
 		Effect:        tools.EffectRead,

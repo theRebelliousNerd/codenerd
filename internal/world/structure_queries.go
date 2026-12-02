@@ -70,7 +70,7 @@ func (s *StructureIndex) importPathLocked(pkg string) (string, error) {
 	dirs := make(map[string]string) // dir -> package name
 	for _, f := range s.files {
 		if f.lang == codemodel.LangGo && !strings.HasSuffix(f.pkg, "_test") {
-			dirs[strings.Trim(f.dir, "/.")] = f.pkg
+			dirs[workspaceDirectory(f.dir)] = f.pkg
 		}
 	}
 	if _, ok := dirs[pkg]; ok {
@@ -93,7 +93,7 @@ func (s *StructureIndex) importPathLocked(pkg string) (string, error) {
 }
 
 func (s *StructureIndex) importPathOfDir(dir string) string {
-	dir = strings.Trim(dir, "/.")
+	dir = workspaceDirectory(dir)
 	switch {
 	case s.module == "":
 		return dir

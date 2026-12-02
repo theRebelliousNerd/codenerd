@@ -2,7 +2,7 @@
 
 ## Required behavior
 
-A file listed as structurally supported must expose declarations from its parsed source through the registered `get_elements`, `get_element`, and `find_symbol` tools. A returned declaration must carry a source span and revision. A comment containing a declaration-like phrase cannot introduce a symbol. After a same-size rewrite, rename, or deletion, the next query must reflect the new bytes or the absence of the file.
+A file listed as structurally supported must expose declarations from its parsed source through the registered `get_elements`, `get_element`, and `find_symbol` tools. A returned declaration must carry a source span and revision. Directory scopes preserve literal dots in directory names. A comment containing a declaration-like phrase cannot introduce a symbol. After a same-size rewrite, rename, or deletion, the next query must reflect the new bytes or the absence of the file.
 
 C, C++, C#, Java, and Rust should share this declaration contract. Each language uses its own grammar. Syntax support alone gives no evidence about a linker target, an overload, a runtime dispatch, or the set of all references to a symbol. Tools must distinguish unavailable coverage from a proven empty reference set.
 

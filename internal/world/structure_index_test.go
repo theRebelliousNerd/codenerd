@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -588,5 +589,22 @@ func Run() {
 	_, callees, _, err := idx.Callees(ctx, "app.Run")
 	if err != nil || len(callees) != 3 || len(callees[0].Candidates) != 1 || len(callees[1].Candidates) != 0 || len(callees[2].Candidates) != 1 {
 		t.Fatalf("app.Run callees = %+v, %v", callees, err)
+	}
+}
+
+func TestDirectoryScopePreservesLiteralDots(t *testing.T) {
+	index := NewStructureIndex(t.TempDir())
+	index.module = "example.org/project"
+	for _, dir := range []string{".config", "sdk."} {
+		f := &structFile{dir: dir}
+		if !index.scopeLocked(dir)(dir+"/Lib.java", f) || index.scopeLocked(strings.Trim(dir, "."))(dir+"/Lib.java", f) {
+			t.Fatalf("scope lost directory identity for %q", dir)
+		}
+		if got := index.importPathOfDir(dir); got != index.module+"/"+dir {
+			t.Errorf("import directory %q = %q", dir, got)
+		}
+	}
+	if got := index.importPathOfDir("."); got != index.module {
+		t.Errorf("root import path = %q", got)
 	}
 }
