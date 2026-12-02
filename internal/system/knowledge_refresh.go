@@ -35,7 +35,7 @@ import (
 // replaces the last run's.
 var knowledgeRefreshPredicates = []string{
 	"knowledge_wanted", "knowledge_outcome", "knowledge_source_available",
-	"knowledge_atom_held", "knowledge_atom_row", "knowledge_atom_origin_gone",
+	"knowledge_atom_held", "knowledge_atom_row", "knowledge_atom_row_age", "knowledge_atom_origin_gone",
 	"knowledge_atom_retrieved", "knowledge_miss", "knowledge_miss_recovered",
 	"knowledge_acquired_version", "dependency_pin",
 }
@@ -53,7 +53,7 @@ type knowledgeRefresher struct {
 
 // KnowledgeRefreshReport is what one knowledge refresh run did.
 type KnowledgeRefreshReport struct {
-	// Refreshed names each subject acquired again, as agent:subject (reason).
+	// Refreshed names each subject with a committed acquisition.
 	Refreshed []string
 	Outcomes  []knowledge.Outcome
 	Added     int
@@ -179,7 +179,16 @@ func (r *knowledgeRefresher) run(ctx context.Context) (KnowledgeRefreshReport, e
 		_ = db.Close()
 		report.Added += added
 		report.Outcomes = append(report.Outcomes, outcomes...)
+		acquired := make(map[string]bool)
+		for _, outcome := range outcomes {
+			if outcome.Status == knowledge.StatusAcquired {
+				acquired[outcome.Subject] = true
+			}
+		}
 		for _, s := range plan.refresh[key] {
+			if !acquired[s.Key()] {
+				continue
+			}
 			report.Refreshed = append(report.Refreshed, fmt.Sprintf("%s:%s (%s)", key, s.Key(), plan.reasons[key+"\x00"+s.Key()]))
 		}
 		if err != nil {
@@ -203,7 +212,7 @@ func (r *knowledgeRefresher) run(ctx context.Context) (KnowledgeRefreshReport, e
 		// above may have written a concept's replacement since; it is not
 		// the row the policy judged, so the deletion is bound to the
 		// measured generation and the replacement survives.
-		n, err := db.DeleteKnowledgeAtomsByConceptThrough(generations[key], plan.prune[key]...)
+		n, err := db.DeleteKnowledgeAtomsByIDThrough(generations[key], plan.prune[key]...)
 		_ = db.Close()
 		report.Pruned += n
 		if err != nil {
@@ -328,13 +337,13 @@ func originGoneFacts(workspace string, agent types.MangleAtom, measured []types.
 type knowledgePlan struct {
 	refresh map[string][]knowledge.Subject
 	reasons map[string]string
-	prune   map[string][]string
+	prune   map[string][]int64
 }
 
 // plan reads the derived refresh priorities within the budget, and the
 // prunes.
 func (r *knowledgeRefresher) plan(subjects map[string]map[string]knowledge.Subject) (knowledgePlan, error) {
-	plan := knowledgePlan{refresh: map[string][]knowledge.Subject{}, reasons: map[string]string{}, prune: map[string][]string{}}
+	plan := knowledgePlan{refresh: map[string][]knowledge.Subject{}, reasons: map[string]string{}, prune: map[string][]int64{}}
 	budget, err := queryInt(r.kernel, "knowledge_refresh_budget")
 	if err != nil {
 		return plan, err
@@ -413,11 +422,13 @@ func (r *knowledgeRefresher) plan(subjects map[string]map[string]knowledge.Subje
 		return plan, fmt.Errorf("query knowledge_prune: %w", err)
 	}
 	for _, row := range pruneRows {
-		if len(row.Args) < 2 {
-			continue
+		if len(row.Args) != 4 {
+			continue // Three-argument concept summaries carry no row authority.
 		}
 		key := experts.AgentKey(types.ExtractString(row.Args[0]))
-		plan.prune[key] = append(plan.prune[key], types.ExtractString(row.Args[1]))
+		if id, ok := row.Args[2].(int64); ok && id > 0 {
+			plan.prune[key] = append(plan.prune[key], id)
+		}
 	}
 	return plan, nil
 }
@@ -466,7 +477,7 @@ func (r *knowledgeRefresher) serve(lifetime context.Context, schedule knowledgeR
 		if err != nil && !errors.Is(err, errKnowledgeRefreshSuspended) && !errors.Is(err, context.Canceled) && lifetime.Err() == nil {
 			log.Warn("knowledge refresh: %v", err)
 		}
-		if len(report.Refreshed) > 0 || report.Pruned > 0 {
+		if len(report.Refreshed) > 0 || report.Pruned > 0 || len(report.Outcomes) > 0 {
 			log.Info("knowledge refresh in %s: %d subject(s) acquired again (%s), %d atom(s) added, %d pruned; sources: %s",
 				time.Since(started).Round(time.Millisecond), len(report.Refreshed), strings.Join(report.Refreshed, "; "),
 				report.Added, report.Pruned, knowledge.SummarizeOutcomes(report.Outcomes))

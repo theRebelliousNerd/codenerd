@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"codenerd/internal/processutil"
 	"codenerd/internal/types"
@@ -26,8 +27,8 @@ func slug(s string) string {
 // sections splits prose into its paragraphs of at least min characters.
 func sections(text string, min int) []string {
 	var out []string
-	for _, part := range strings.Split(text, "\n\n") {
-		if part = strings.TrimSpace(part); len(part) >= min {
+	for part := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n\n") {
+		if part = strings.TrimSpace(part); utf8.RuneCountInString(part) >= min {
 			out = append(out, part)
 		}
 	}
@@ -92,7 +93,18 @@ func webQuestion(s Subject) string {
 	}
 	q := fmt.Sprintf("What should an engineer working with %s know: current idioms, correct API usage, common mistakes and their fixes", s.Topic)
 	if s.Module != "" {
-		q += fmt.Sprintf(" (the Go module %s)", s.Module)
+		kind := "package"
+		switch s.Ecosystem {
+		case "go":
+			kind = "Go module"
+		case "npm":
+			kind = "npm package"
+		}
+		q += fmt.Sprintf(" (the %s %s", kind, s.Module)
+		if s.Version != "" {
+			q += " at version " + s.Version
+		}
+		q += ")"
 	}
 	return q + "?"
 }
@@ -223,6 +235,13 @@ func (g GoDocSource) Acquire(ctx context.Context, s Subject) ([]Atom, error) {
 		run = ExecRun
 	}
 	version := ModuleVersion(ctx, run, g.Workspace, s.Module)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.Version != "" && s.Version != version {
+		return nil, fmt.Errorf("workspace Go module %s resolved to %s, requested %s", s.Module, version, s.Version)
+	}
+
 	pkgs := []string{s.Module}
 	if g.Packages != nil {
 		if err := ctx.Err(); err != nil {
@@ -254,7 +273,7 @@ func (g GoDocSource) Acquire(ctx context.Context, s Subject) ([]Atom, error) {
 		}
 		atoms = append(atoms, Atom{
 			Concept:    fmt.Sprintf("godoc/%s@%s", pkg, version),
-			Content:    fmt.Sprintf("%s at %s, as pinned in go.mod (go doc):\n\n%s", pkg, version, doc),
+			Content:    fmt.Sprintf("Go documentation for %s (resolved version: %s):\n\n%s", pkg, version, doc),
 			Confidence: 0.95,
 			Source:     source,
 		})
@@ -280,7 +299,7 @@ func ModuleVersion(ctx context.Context, run RunFunc, workspace, module string) s
 	if run == nil || strings.TrimSpace(workspace) == "" || strings.TrimSpace(module) == "" {
 		return "unknown"
 	}
-	out, err := run(ctx, workspace, "go", "list", "-m", "-f", "{{.Version}}", module)
+	out, err := run(ctx, workspace, "go", "list", "-m", "-f", "{{if not .Replace}}{{.Version}}{{end}}", module)
 	if ctx.Err() != nil {
 		return "unknown"
 	}

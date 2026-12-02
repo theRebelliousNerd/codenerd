@@ -37,6 +37,9 @@ knowledge_prune_min_consultations(20).
 knowledge_acquired(Agent, Subject) :-
     knowledge_outcome(Agent, Subject, _, /acquired, _).
 
+knowledge_subject_retired(Agent, Subject) :-
+    knowledge_outcome(Agent, Subject, _, /retired, _).
+
 knowledge_recently_attempted(Agent, Subject) :-
     knowledge_outcome(Agent, Subject, _, _, Age),
     knowledge_retry_after_days(Window),
@@ -73,6 +76,7 @@ knowledge_refresh(Agent, Subject, /version_changed) :-
 knowledge_refresh(Agent, Subject, /unlearned) :-
     knowledge_wanted(Agent, Subject),
     !knowledge_acquired(Agent, Subject),
+    !knowledge_subject_retired(Agent, Subject),
     !knowledge_recently_attempted(Agent, Subject).
 
 # An acquisition past its source's age.
@@ -93,6 +97,11 @@ knowledge_refresh(Agent, Subject, /retry) :-
     knowledge_retry_after_days(Window),
     Age >= Window.
 
+# A historically successful fetch whose exact rows are missing or unverified.
+knowledge_refresh(Agent, Subject, /retry) :-
+    knowledge_outcome(Agent, Subject, Source, /unmaterialized, _),
+    knowledge_source_available(Source).
+
 # A question a search of the agent's KB found nothing for, not yet answered
 # by any source, not tried today, and not delivered from the KB since its
 # latest miss (a recovered miss is history, not a gap).
@@ -112,8 +121,9 @@ knowledge_refresh_priority(Agent, Subject, Weight, Uses) :-
 
 # An acquired row nobody used: old, never retrieved, from an agent consulted
 # often enough that the silence means something. It can be acquired again.
-knowledge_prune(Agent, Concept, /never_retrieved) :-
-    knowledge_atom_held(Agent, Concept, Kind, Age),
+knowledge_prune(Agent, Concept, RowID, /never_retrieved) :-
+    knowledge_atom_row(Agent, Concept, _, RowID),
+    knowledge_atom_row_age(Agent, RowID, Kind, Age),
     !knowledge_concept_retrieved(Agent, Concept),
     knowledge_prunable_kind(Kind),
     knowledge_prune_after_days(Max),
@@ -151,9 +161,13 @@ knowledge_concept_has_own_content(Agent, Concept) :-
     knowledge_atom_row(Agent, Concept, Digest, _),
     !knowledge_content_held_earlier(Agent, Concept, Digest).
 
-knowledge_prune(Agent, Concept, /duplicate) :-
-    knowledge_concept_ord(Agent, Concept, _),
+knowledge_prune(Agent, Concept, RowID, /duplicate) :-
+    knowledge_atom_row(Agent, Concept, _, RowID),
     !knowledge_concept_has_own_content(Agent, Concept).
 
-knowledge_prune(Agent, Concept, /source_gone) :-
+knowledge_prune(Agent, Concept, RowID, /source_gone) :-
+    knowledge_atom_row(Agent, Concept, _, RowID),
     knowledge_atom_origin_gone(Agent, Concept).
+
+knowledge_prune(Agent, Concept, Reason) :-
+    knowledge_prune(Agent, Concept, _, Reason).

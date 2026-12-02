@@ -106,21 +106,7 @@ func (s *LocalStore) StoreKnowledgeAtom(concept, content string, confidence floa
 
 	logging.StoreDebug("Storing knowledge atom: concept=%s content_len=%d confidence=%.2f", concept, len(content), confidence)
 
-	// Compute content hash for deduplication
-	contentHash := ComputeContentHash(concept, content)
-	tagsJSON := encodeKnowledgeAtomTags(deriveKnowledgeAtomTags(concept, source))
-
-	// Insert the knowledge atom with content_hash and tags
-	_, err := s.db.Exec(
-		`INSERT INTO knowledge_atoms (concept, content, confidence, content_hash, source, tags) VALUES (?, ?, ?, ?, ?, ?)`,
-		concept, content, confidence, contentHash, source, tagsJSON,
-	)
-	if err != nil && strings.Contains(strings.ToLower(err.Error()), "tags") {
-		_, err = s.db.Exec(
-			`INSERT INTO knowledge_atoms (concept, content, confidence, content_hash, source) VALUES (?, ?, ?, ?, ?)`,
-			concept, content, confidence, contentHash, source,
-		)
-	}
+	_, err := insertKnowledgeAtom(s.db.Exec, KnowledgeAtom{Concept: concept, Content: content, Confidence: confidence, Source: source})
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to store knowledge atom %s: %v", concept, err)
 		return err
@@ -128,6 +114,21 @@ func (s *LocalStore) StoreKnowledgeAtom(concept, content string, confidence floa
 
 	logging.StoreDebug("Knowledge atom stored: concept=%s", concept)
 	return nil
+}
+
+func insertKnowledgeAtom(exec func(string, ...any) (sql.Result, error), atom KnowledgeAtom) (int64, error) {
+	hash := ComputeContentHash(atom.Concept, atom.Content)
+	tags := encodeKnowledgeAtomTags(deriveKnowledgeAtomTags(atom.Concept, atom.Source))
+	result, err := exec(`INSERT INTO knowledge_atoms (concept, content, confidence, content_hash, source, tags) VALUES (?, ?, ?, ?, ?, ?)`,
+		atom.Concept, atom.Content, atom.Confidence, hash, atom.Source, tags)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no column named tags") {
+		result, err = exec(`INSERT INTO knowledge_atoms (concept, content, confidence, content_hash, source) VALUES (?, ?, ?, ?, ?)`,
+			atom.Concept, atom.Content, atom.Confidence, hash, atom.Source)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
 }
 
 // ensureContentHashes backfills content_hash for any existing atoms that are missing it.
@@ -511,6 +512,12 @@ func (s *LocalStore) StoreKnowledgeAtomWithEmbedding(ctx context.Context, concep
 		return err
 	}
 
+	s.embedKnowledgeAtom(ctx, KnowledgeAtom{Concept: concept, Content: content, Confidence: confidence})
+	return nil
+}
+
+func (s *LocalStore) embedKnowledgeAtom(ctx context.Context, atom KnowledgeAtom) {
+	concept, content, confidence := atom.Concept, atom.Content, atom.Confidence
 	// 2. Also store to vectors table with embedding for semantic search
 	// This makes knowledge atoms discoverable via VectorRecallSemanticFiltered.
 	// The engine pointer is snapshotted under RLock: SetEmbeddingEngine
@@ -524,6 +531,9 @@ func (s *LocalStore) StoreKnowledgeAtomWithEmbedding(ctx context.Context, concep
 			"content_type": "knowledge_atom",
 			"concept":      concept,
 			"confidence":   confidence,
+		}
+		if atom.ID != 0 {
+			metadata["knowledge_atom_id"] = atom.ID
 		}
 		if err := s.StoreVectorWithEmbedding(ctx, content, metadata); err != nil {
 			// Log but don't fail - the knowledge atom is still stored. The
@@ -541,7 +551,6 @@ func (s *LocalStore) StoreKnowledgeAtomWithEmbedding(ctx context.Context, concep
 		logging.StoreDebug("Knowledge atom stored without embedding (no engine): concept=%s", concept)
 	}
 
-	return nil
 }
 
 // SearchKnowledgeAtomsSemantic performs semantic search over knowledge atoms.

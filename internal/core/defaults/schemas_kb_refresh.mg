@@ -21,8 +21,13 @@ Decl knowledge_wanted(Agent, Subject) bound [/name, /string].
 # knowledge_outcome(Agent, Subject, Source, Status, AgeDays) - a source's last
 # attempt on a subject: Source is "web", "context7", "godoc" or "repo/world";
 # Status /acquired, /empty, /failed, /unavailable (the source could not run)
-# or /inapplicable (the source reads no such subject); AgeDays whole days ago.
+# or /inapplicable (the source reads no such subject). /unmaterialized means
+# a successful receipt lacks verified materialization. /retired records a
+# policy removal of all its rows. AgeDays is in whole days.
 Decl knowledge_outcome(Agent, Subject, Source, Status, AgeDays) bound [/name, /string, /string, /name, /number].
+
+# A recorded acquisition whose evidence was deliberately retired.
+Decl knowledge_subject_retired(Agent, Subject) bound [/name, /string].
 
 # knowledge_acquired_version(Agent, Subject, Version) - the manifest version
 # a source acquired the subject at (knowledge_acquisitions.version).
@@ -48,6 +53,10 @@ Decl knowledge_atom_held(Agent, Concept, Kind, AgeDays) bound [/name, /string, /
 # sha256 of its content and its row id (insertion order). Producer:
 # internal/knowledge (Measure); placeholders excluded.
 Decl knowledge_atom_row(Agent, Concept, Digest, RowID) bound [/name, /string, /string, /number].
+
+# knowledge_atom_row_age(Agent, RowID, Kind, AgeDays) - the producer and age
+# of the same canonical row named by knowledge_atom_row.
+Decl knowledge_atom_row_age(Agent, RowID, Kind, AgeDays) bound [/name, /number, /string, /number].
 
 # knowledge_atom_origin_gone(Agent, Concept) - the row was imported from a
 # workspace file (an ecosystem paragraph names its path) that is no longer a
@@ -149,9 +158,11 @@ Decl knowledge_content_held_earlier(Agent, Concept, Digest) bound [/name, /strin
 # holds content no earlier standing concept holds.
 Decl knowledge_concept_has_own_content(Agent, Concept) bound [/name, /string].
 
-# knowledge_prune(Agent, Concept, Reason) - delete the row. Reason
+# knowledge_prune(Agent, Concept, RowID, Reason) - delete this measured row. Reason
 # /never_retrieved: acquired, old, and unused by a consulted agent;
 # /duplicate: every row of the concept repeats content an earlier concept
 # holds; /source_gone: imported from a file that is no longer a source.
 # Consumer: internal/system/knowledge_refresh.go.
+Decl knowledge_prune(Agent, Concept, RowID, Reason) bound [/name, /string, /number, /name].
+# The three-argument version summarizes the authorized rows by concept.
 Decl knowledge_prune(Agent, Concept, Reason) bound [/name, /string, /name].

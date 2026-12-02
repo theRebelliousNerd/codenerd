@@ -194,24 +194,32 @@ func RecordRetrieval(ctx context.Context, db *sql.DB, concepts []string, now tim
 		ordered = append(ordered, concept)
 	}
 	sort.Strings(ordered)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin knowledge usage: %w", err)
+	}
+	defer tx.Rollback()
 	for _, concept := range ordered {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if _, err := db.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO knowledge_usage (concept, retrieved, last_retrieved_at) VALUES (?, 1, ?)
-			 ON CONFLICT(concept) DO UPDATE SET retrieved = retrieved + 1, last_retrieved_at = excluded.last_retrieved_at`,
+			 ON CONFLICT(concept) DO UPDATE SET retrieved = retrieved + 1, last_retrieved_at = MAX(knowledge_usage.last_retrieved_at, excluded.last_retrieved_at)`,
 			concept, at); err != nil {
 			return fmt.Errorf("record retrieval of %s: %w", concept, err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }
+
+// Fixed-width UTC timestamps preserve sub-second ordering in SQL. Legacy
+// records use the same form without the fractional seconds.
+const knowledgeObservationTime = "2006-01-02T15:04:05.000000000Z"
 
 // RecordMiss counts a consultation that found nothing for query (the task's
 // own words, kept whole: it is what a gap is researched as). The timestamp
-// comes only from the injected now clock; the upsert keeps the write
-// idempotent across retries.
+// comes only from the injected now clock. Each call counts one miss.
 func RecordMiss(ctx context.Context, db *sql.DB, query string, now time.Time) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -226,10 +234,14 @@ func RecordMiss(ctx context.Context, db *sql.DB, query string, now time.Time) er
 	if err := ensureMissesTable(ctx, db); err != nil {
 		return err
 	}
-	at := now.UTC().Format(time.RFC3339)
+	at := now.UTC().Format(knowledgeObservationTime)
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO knowledge_misses (query, misses, last_missed_at, origin) VALUES (?, 1, ?, ?)
-		 ON CONFLICT(query) DO UPDATE SET misses = misses + 1, last_missed_at = excluded.last_missed_at, origin = excluded.origin`,
+		 ON CONFLICT(query) DO UPDATE SET misses = misses + 1, last_missed_at = MAX(
+			  CASE WHEN length(knowledge_misses.last_missed_at)=20
+			    THEN substr(knowledge_misses.last_missed_at,1,19)||'.000000000Z'
+			    ELSE knowledge_misses.last_missed_at END, excluded.last_missed_at),
+			  origin = excluded.origin`,
 		query, at, missOriginLookup); err != nil {
 		return fmt.Errorf("record miss: %w", err)
 	}
@@ -254,10 +266,12 @@ func RecordRecovery(ctx context.Context, db *sql.DB, query string, now time.Time
 	if err := ensureMissesTable(ctx, db); err != nil {
 		return err
 	}
-	at := now.UTC().Format(time.RFC3339)
+	at := now.UTC().Format(knowledgeObservationTime)
 	if _, err := db.ExecContext(ctx,
-		`UPDATE knowledge_misses SET recovered_at = ? WHERE query = ?`,
-		at, query); err != nil {
+		`UPDATE knowledge_misses SET recovered_at = ? WHERE query = ? AND (
+			recovered_at IS NULL OR (CASE WHEN length(recovered_at)=20 THEN substr(recovered_at,1,19)||'.000000000Z'
+				ELSE recovered_at END) <= ?)`,
+		at, query, at); err != nil {
 		return fmt.Errorf("record recovery: %w", err)
 	}
 	return nil

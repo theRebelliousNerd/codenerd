@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -213,5 +214,55 @@ func (s *LocalStore) RetireKnowledgeAtomsFromSource(source string, keep map[stri
 			}
 		}
 		return deleted, nil
+	})
+}
+
+// KnowledgeRetiredAtomSchema records deliberate retirement separately from
+// loss of a row that a successful acquisition still expects to be held.
+const KnowledgeRetiredAtomSchema = `CREATE TABLE IF NOT EXISTS knowledge_acquisition_retired_atoms (atom_id INTEGER PRIMARY KEY)`
+
+// DeleteKnowledgeAtomsByIDThrough retires only authorized canonical rows.
+// A legacy vector without row ownership remains usable by another canonical
+// row with the same concept and body. The atom generation bounds the deletion,
+// and the vector generation additionally bounds legacy vectors.
+func (s *LocalStore) DeleteKnowledgeAtomsByIDThrough(g KnowledgeGeneration, ids ...int64) (int64, error) {
+	selected := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 && id <= g.Atoms {
+			selected = append(selected, id)
+		}
+	}
+	if len(selected) == 0 {
+		return 0, nil
+	}
+	encoded, err := json.Marshal(selected)
+	if err != nil {
+		return 0, err
+	}
+	return s.deleteKnowledgeAtoms(func(exec func(query string, args ...any) (int64, error)) (int64, error) {
+		if _, err := exec(KnowledgeRetiredAtomSchema); err != nil {
+			return 0, err
+		}
+		if _, err := exec(`INSERT OR IGNORE INTO knowledge_acquisition_retired_atoms(atom_id)
+			SELECT id FROM knowledge_atoms WHERE id IN (SELECT value FROM json_each(?))`, string(encoded)); err != nil {
+			return 0, err
+		}
+		if _, err := exec(`WITH selected(id) AS (SELECT value FROM json_each(?)),
+			retiring AS (SELECT id,concept,content FROM knowledge_atoms WHERE id IN (SELECT id FROM selected))
+			DELETE FROM vectors AS v
+			WHERE CASE WHEN json_valid(v.metadata) THEN
+			  json_extract(v.metadata,'$.content_type')='knowledge_atom'
+			  AND (
+				json_extract(v.metadata,'$.knowledge_atom_id') IN (SELECT id FROM retiring)
+				OR (v.id <= ? AND json_extract(v.metadata,'$.knowledge_atom_id') IS NULL
+				    AND EXISTS (SELECT 1 FROM retiring k WHERE k.concept=json_extract(v.metadata,'$.concept') AND k.content=v.content)
+				    AND NOT EXISTS (SELECT 1 FROM knowledge_atoms k
+				        WHERE k.concept=json_extract(v.metadata,'$.concept') AND k.content=v.content
+				          AND k.id NOT IN (SELECT id FROM selected)))
+			  )
+			ELSE 0 END`, string(encoded), g.Vectors); err != nil {
+			return 0, err
+		}
+		return exec("DELETE FROM knowledge_atoms WHERE id IN (SELECT value FROM json_each(?))", string(encoded))
 	})
 }

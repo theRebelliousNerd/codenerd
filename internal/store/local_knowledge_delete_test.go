@@ -105,3 +105,47 @@ func TestDeleteKnowledgeAtomsByPrefix_RefusesEmptyPrefix(t *testing.T) {
 		t.Fatal("an empty prefix would empty the table; want an error")
 	}
 }
+
+func TestDeleteKnowledgeAtomsByIDPreservesSameLabelAndLegacyVector(t *testing.T) {
+	s := newTestStore(t)
+	const concept, text = "web/shared", "same document"
+	for range 2 {
+		if err := s.StoreKnowledgeAtom(concept, text, 0.8, "web"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var target, sibling int64
+	if err := s.db.QueryRow("SELECT MIN(id), MAX(id) FROM knowledge_atoms WHERE concept=?", concept).Scan(&target, &sibling); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO vectors(content,metadata) VALUES (?,json_object('concept',?,'content_type','knowledge_atom'))`, text, concept); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := s.KnowledgeGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exact-ID embeddings may land after measurement. They still belong
+	// to the row removed by the prune, and are not a distinct generation.
+	for _, id := range []int64{target, sibling} {
+		if _, err := s.db.Exec(`INSERT INTO vectors(content,metadata) VALUES (?,json_object('concept',?,'content_type','knowledge_atom','knowledge_atom_id',?))`, text, concept, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.StoreKnowledgeAtom(concept, "after measurement", 0.8, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DeleteKnowledgeAtomsByIDThrough(generation, target, sibling+1); err != nil || n != 1 {
+		t.Fatalf("pruned %d, %v", n, err)
+	}
+	rows, err := s.GetKnowledgeAtomsByPrefix(concept)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("held rows = %+v, %v", rows, err)
+	}
+	var removed, kept int
+	if err := s.db.QueryRow(`SELECT COUNT(CASE WHEN json_extract(metadata,'$.knowledge_atom_id')=? THEN 1 END),
+		COUNT(CASE WHEN json_extract(metadata,'$.knowledge_atom_id')=? OR json_extract(metadata,'$.knowledge_atom_id') IS NULL THEN 1 END)
+		FROM vectors`, target, sibling).Scan(&removed, &kept); err != nil || removed != 0 || kept != 2 {
+		t.Fatalf("owned vector count=%d, preserved vector count=%d, %v", removed, kept, err)
+	}
+}

@@ -141,6 +141,9 @@ type Acquirer struct {
 func (a Acquirer) Available() []string {
 	var out []string
 	for _, src := range a.Sources {
+		if src == nil {
+			continue
+		}
 		if av, ok := src.(availability); ok && !av.Available() {
 			continue
 		}
@@ -252,30 +255,12 @@ func fill(ctx context.Context, db *store.LocalStore, acq Acquirer, subjects []Su
 	if err := ensureAcquisitionsTable(ctx, db.GetDB()); err != nil {
 		return 0, nil, err
 	}
-	existing, err := db.GetAllKnowledgeAtoms()
-	if err != nil {
-		return 0, nil, fmt.Errorf("read knowledge: %w", err)
-	}
-	seen := make(map[string]bool, len(existing))
-	hashesByConcept := make(map[string][]string, len(existing))
-	for _, atom := range existing {
-		hash := store.ComputeContentHash(atom.Concept, atom.Content)
-		seen[hash] = true
-		hashesByConcept[atom.Concept] = append(hashesByConcept[atom.Concept], hash)
-	}
-	prior, err := Outcomes(ctx, db.GetDB())
-	if err != nil {
-		return 0, nil, fmt.Errorf("read outcomes: %w", err)
-	}
-	acquired := map[string]map[string]bool{}
-	previous := map[[2]string][]string{}
-	for _, o := range prior {
-		previous[[2]string{o.Source, o.Subject}] = o.Concepts
-		if o.Status == StatusAcquired && !again {
-			if acquired[o.Subject] == nil {
-				acquired[o.Subject] = map[string]bool{}
-			}
-			acquired[o.Subject][o.Source] = true
+	var held map[string]map[string]string
+	if !again {
+		var err error
+		held, err = heldAcquisitions(ctx, db.GetDB())
+		if err != nil {
+			return 0, nil, err
 		}
 	}
 	now := time.Now
@@ -288,56 +273,50 @@ func fill(ctx context.Context, db *store.LocalStore, acq Acquirer, subjects []Su
 		if err := ctx.Err(); err != nil {
 			return added, all, err
 		}
-		atoms, outcomes := acq.acquire(ctx, subject, acquired[subject.Key()])
-		// A source that acquired the subject again replaces what its last
-		// acquisition wrote, the rows it writes again included (their
-		// content may have changed under the same concept).
-		var replaced []string
-		for _, out := range outcomes {
-			if out.Status != StatusAcquired {
-				continue
-			}
-			for _, concept := range previous[[2]string{out.Source, out.Subject}] {
-				if concept == "" {
-					continue
-				}
-				replaced = append(replaced, concept)
-				for _, hash := range hashesByConcept[concept] {
-					delete(seen, hash)
-				}
-				delete(hashesByConcept, concept)
+		var done map[string]bool
+		if previous := held[subject.Key()]; len(previous) > 0 {
+			done = make(map[string]bool, len(previous))
+			for source, version := range previous {
+				done[source] = version == subject.Version
 			}
 		}
-		if len(replaced) > 0 {
-			if _, err := db.DeleteKnowledgeAtomsByConcept(replaced...); err != nil {
-				return added, all, fmt.Errorf("drop replaced knowledge: %w", err)
-			}
+		atoms, outcomes := acq.acquire(ctx, subject, done)
+		if err := ctx.Err(); err != nil {
+			return added, all, err
 		}
-		for _, atom := range atoms {
-			hash := store.ComputeContentHash(atom.Concept, atom.Content)
-			if seen[hash] {
-				continue
-			}
-			if err := db.StoreKnowledgeAtomWithEmbedding(ctx, atom.Concept, atom.Content, atom.Confidence, atom.Source); err != nil {
-				return added, all, fmt.Errorf("store %s: %w", atom.Concept, err)
-			}
-			seen[hash] = true
-			hashesByConcept[atom.Concept] = append(hashesByConcept[atom.Concept], hash)
-			added++
+		if len(outcomes) == 0 {
+			continue
 		}
+		var count int
 		at := now().UTC().Format(time.RFC3339)
-		for _, out := range outcomes {
-			concepts := out.Concepts
-			if out.Status != StatusAcquired {
-				// A failed or empty attempt replaces nothing: the rows the
-				// last acquisition wrote are still what the KB holds.
-				concepts = previous[[2]string{out.Source, out.Subject}]
+		err := db.PublishKnowledgeAtoms(ctx, func(tx *sql.Tx, insert func(store.KnowledgeAtom) (int64, error)) (bool, error) {
+			retired := false
+			next := 0
+			for i := range outcomes {
+				out := &outcomes[i]
+				end := next + out.Atoms
+				wrote, removed, err := publishOutcome(ctx, tx, insert, atoms[next:end], out, at)
+				if err != nil {
+					return false, fmt.Errorf("%s on %s: %w", out.Source, out.Subject, err)
+				}
+				next = end
+				count += wrote
+				retired = retired || removed
 			}
-			if _, err := db.GetDB().ExecContext(ctx,
-				`INSERT INTO knowledge_acquisitions (source, subject, status, atoms, detail, attempted_at, concepts, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-				 ON CONFLICT(source, subject) DO UPDATE SET status = excluded.status, atoms = excluded.atoms, detail = excluded.detail, attempted_at = excluded.attempted_at, concepts = excluded.concepts, version = excluded.version`,
-				out.Source, out.Subject, out.Status, out.Atoms, out.Detail, at, strings.Join(concepts, "\n"), out.Version); err != nil {
-				return added, all, fmt.Errorf("record outcome: %w", err)
+			return retired, nil
+		})
+		if err != nil {
+			return added, all, fmt.Errorf("publish knowledge: %w", err)
+		}
+		added += count
+		if !again {
+			if held[subject.Key()] == nil {
+				held[subject.Key()] = make(map[string]string)
+			}
+			for _, out := range outcomes {
+				if out.Status == StatusAcquired {
+					held[subject.Key()][out.Source] = out.Version
+				}
 			}
 		}
 		all = append(all, outcomes...)
@@ -385,6 +364,15 @@ func ensureAcquisitionsTable(ctx context.Context, db *sql.DB) error {
 			}
 			return fmt.Errorf("add acquisitions column %s: %w", col.name, err)
 		}
+	}
+	if _, err := db.ExecContext(ctx, acquisitionOwnersSchema); err != nil {
+		return fmt.Errorf("acquisition ownership table: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, store.KnowledgeRetiredAtomSchema); err != nil {
+		return fmt.Errorf("acquisition retirement table: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, rememberLegacyAmbiguity); err != nil {
+		return fmt.Errorf("remember legacy ownership ambiguity: %w", err)
 	}
 	return nil
 }

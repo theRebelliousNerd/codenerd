@@ -2,6 +2,7 @@ package system
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ import (
 // never-retrieved row; the refresh installed the replacement under the same
 // concept, and the prune then deleted by concept -- the replacement with it.
 // The prune is now bound to the rows the run measured, so the replacement
-// survives.
+// survives, and a freshly held row under the same concept remains too.
 func TestKnowledgeRefreshDoesNotPruneTheReplacementItAcquired(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping full Cortex boot in -short mode")
@@ -69,6 +70,9 @@ func TestKnowledgeRefreshDoesNotPruneTheReplacementItAcquired(t *testing.T) {
 		if _, err := db.GetDB().Exec(`UPDATE knowledge_atoms SET created_at = datetime('now', '-90 days'), content = 'the old answer' WHERE concept = ?`, concept); err != nil {
 			t.Fatal(err)
 		}
+		if err := db.StoreKnowledgeAtom(concept, "fresh same-label sibling", 0.8, "web/probe"); err != nil {
+			t.Fatal(err)
+		}
 		if err := db.StoreKnowledgeAtom("web/widget storage", "Store widgets flat.", 0.8, "web/probe"); err != nil {
 			t.Fatal(err)
 		}
@@ -88,8 +92,33 @@ func TestKnowledgeRefreshDoesNotPruneTheReplacementItAcquired(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) != 1 || !strings.Contains(rows[0].Content, "calibrate against the reference table") {
-			t.Fatalf("the refreshed replacement was pruned: %+v", rows)
+		var replacement, sibling bool
+		for _, row := range rows {
+			replacement = replacement || strings.Contains(row.Content, "calibrate against the reference table")
+			sibling = sibling || row.Content == "fresh same-label sibling"
+		}
+		if len(rows) != 2 || !replacement || !sibling {
+			t.Fatalf("pruning changed a fresh row: %+v", rows)
 		}
 	})
+
+	refresher.acquirer = knowledge.Acquirer{Sources: []knowledge.Source{failingRefreshSource{}}}
+	withKB(func(db *store.LocalStore) {
+		if _, err := db.GetDB().Exec(`UPDATE knowledge_acquisitions SET attempted_at = datetime('now', '-90 days')`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	report, err = refresher.run(ctx)
+	if err != nil || len(report.Refreshed) != 0 || len(report.Outcomes) != 1 || report.Outcomes[0].Status != knowledge.StatusFailed {
+		t.Fatalf("provider failure was reported as a refresh: %+v, %v", report, err)
+	}
+
+}
+
+type failingRefreshSource struct{}
+
+func (failingRefreshSource) Name() string { return "web" }
+
+func (failingRefreshSource) Acquire(context.Context, knowledge.Subject) ([]knowledge.Atom, error) {
+	return nil, errors.New("fixture provider failed")
 }

@@ -45,7 +45,20 @@ func Measure(ctx context.Context, db *sql.DB, agent any, now time.Time) ([]types
 		} else if cols["version"] {
 			version = "version"
 		}
-		rows, err := db.QueryContext(ctx, `SELECT source, subject, status, CAST(strftime('%s', attempted_at) AS INTEGER), `+version+` FROM knowledge_acquisitions ORDER BY source, subject`)
+		status := "CASE WHEN status='acquired' THEN 'unmaterialized' ELSE status END"
+		if tables["knowledge_acquisition_atoms"] && tables["knowledge_atoms"] {
+			owners := ` FROM knowledge_acquisition_atoms o LEFT JOIN knowledge_atoms k ON k.id=o.atom_id`
+			coverage := "COUNT(k.id)"
+			if tables["knowledge_acquisition_retired_atoms"] {
+				owners += " LEFT JOIN knowledge_acquisition_retired_atoms retired ON retired.atom_id=o.atom_id"
+				coverage = "COUNT(CASE WHEN k.id IS NOT NULL OR retired.atom_id IS NOT NULL THEN 1 END)"
+			}
+			owners += " WHERE o.source=a.source AND o.subject=a.subject"
+			status = "CASE WHEN status='acquired' THEN CASE " +
+				"WHEN atoms=0 OR atoms!=(SELECT " + coverage + owners + ") THEN 'unmaterialized' " +
+				"WHEN (SELECT COUNT(k.id)" + owners + ")=0 THEN 'retired' ELSE status END ELSE status END"
+		}
+		rows, err := db.QueryContext(ctx, `SELECT source, subject, `+status+`, CAST(strftime('%s', attempted_at) AS INTEGER), `+version+` FROM knowledge_acquisitions a ORDER BY source, subject`)
 		if err != nil {
 			return nil, fmt.Errorf("read outcomes: %w", err)
 		}
@@ -55,8 +68,15 @@ func Measure(ctx context.Context, db *sql.DB, agent any, now time.Time) ([]types
 			if err := r.Scan(&source, &subject, &status, &at, &pinned); err != nil {
 				return err
 			}
-			facts = append(facts, types.Fact{Predicate: "knowledge_outcome", Args: []any{agent, subject, source, types.MangleAtom("/" + status), days(at)}})
-			if status == StatusAcquired && pinned != "" {
+			state := types.MangleAtom("/" + status)
+			switch status {
+			case "unmaterialized":
+				state = types.MangleAtom("/unmaterialized")
+			case "retired":
+				state = types.MangleAtom("/retired")
+			}
+			facts = append(facts, types.Fact{Predicate: "knowledge_outcome", Args: []any{agent, subject, source, state, days(at)}})
+			if (status == StatusAcquired || status == "retired") && pinned != "" {
 				facts = append(facts, types.Fact{Predicate: "knowledge_acquired_version", Args: []any{agent, subject, pinned}})
 			}
 			return nil
@@ -81,8 +101,10 @@ func Measure(ctx context.Context, db *sql.DB, agent any, now time.Time) ([]types
 			if IsLegacyPlaceholder(concept, content) {
 				return nil
 			}
+			kind, age := SourceKind(source), days(at)
 			facts = append(facts,
-				types.Fact{Predicate: "knowledge_atom_held", Args: []any{agent, concept, SourceKind(source), days(at)}},
+				types.Fact{Predicate: "knowledge_atom_held", Args: []any{agent, concept, kind, age}},
+				types.Fact{Predicate: "knowledge_atom_row_age", Args: []any{agent, id, kind, age}},
 				types.Fact{Predicate: "knowledge_atom_row", Args: []any{agent, concept, contentDigest(content), id}},
 			)
 			return nil
@@ -141,9 +163,10 @@ func Measure(ctx context.Context, db *sql.DB, agent any, now time.Time) ([]types
 				return err
 			}
 			facts = append(facts, types.Fact{Predicate: "knowledge_miss", Args: []any{agent, query, n}})
-			// Both are RFC 3339 UTC, so they order as strings. A delivery
-			// at or after the latest miss is the newer observation.
-			if recoveredAt.Valid && recoveredAt.String >= missedAt {
+			// Parse both old whole-second and new precision-preserving stamps.
+			missed, missErr := time.Parse(time.RFC3339Nano, missedAt)
+			recovered, recoverErr := time.Parse(time.RFC3339Nano, recoveredAt.String)
+			if recoveredAt.Valid && missErr == nil && recoverErr == nil && !recovered.Before(missed) {
 				facts = append(facts, types.Fact{Predicate: "knowledge_miss_recovered", Args: []any{agent, query}})
 			}
 			return nil

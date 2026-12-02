@@ -70,14 +70,16 @@ func runKnowledgeRefresh(cmd *cobra.Command, _ []string) error {
 	}
 	defer cortex.Close()
 	report, err := cortex.RefreshKnowledge(ctx)
-	printKnowledgeRefresh(cmd.OutOrStdout(), report)
+	if err == nil || len(report.Outcomes) > 0 || report.Pruned > 0 {
+		printKnowledgeRefresh(cmd.OutOrStdout(), report)
+	}
 	return err
 }
 
 // printKnowledgeRefresh writes a refresh report.
 func printKnowledgeRefresh(w io.Writer, report coresys.KnowledgeRefreshReport) {
-	if len(report.Refreshed) == 0 && report.Pruned == 0 {
-		fmt.Fprintln(w, "knowledge is current: the policy derived nothing to refresh or prune")
+	if len(report.Outcomes) == 0 && len(report.Refreshed) == 0 && report.Pruned == 0 {
+		fmt.Fprintln(w, "No knowledge refreshed or pruned.")
 		return
 	}
 	fmt.Fprintf(w, "refreshed %d subject(s), %d atom(s) added, %d pruned\n", len(report.Refreshed), report.Added, report.Pruned)
