@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"codenerd/internal/core"
 	"codenerd/internal/jit/config"
 	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
@@ -142,14 +141,11 @@ func (m *oerMockLLMClient) CompleteWithStreaming(ctx context.Context, prompt str
 // read-only verb, is the correct fix here: in this file the verb is the
 // mechanism under test ("/fix" routes inline, "/research" forces subagent
 // isolation), so swapping it would change what each test exercises.
-func setupRaceEnvironment(t *testing.T, llmDelay time.Duration) (*session.Executor, *session.JITExecutor) {
+func setupRaceEnvironment(t *testing.T, llmDelay time.Duration) (*session.Executor, *session.JITExecutor, string) {
 	t.Helper()
-	kernel, _ := core.NewRealKernel()
-	virtualStore := core.NewVirtualStore(nil)
-	wireDreamer(virtualStore, kernel)
-	registerWriteTurnTool(t)
-
-	writeDir := t.TempDir()
+	execCfg := writeTurnExecutorConfig(t)
+	writeDir := execCfg.WorkspaceRoot
+	kernel, virtualStore, registry := newScopedWriteTurnStore(t, writeDir)
 	llm := &oerMockLLMClient{
 		responseToReturn: &types.LLMToolResponse{
 			Text:      "default success",
@@ -166,16 +162,18 @@ func setupRaceEnvironment(t *testing.T, llmDelay time.Duration) (*session.Execut
 	}}
 
 	executor := session.NewExecutor(kernel, virtualStore, llm, compiler, configFactory, transducer)
-	execCfg := writeTurnExecutorConfig(t)
 	executor.SetConfig(execCfg)
+	executor.SetModularTools(registry)
 
 	// The spawner's subagents (isolated verbs, async tasks) run on the same
 	// executor config, as the production boot wires it (system/factory.go).
 	spawner := session.NewSpawner(kernel, virtualStore, llm, compiler, configFactory, transducer, session.DefaultSpawnerConfig())
 	spawner.SetExecutorConfig(&execCfg)
+	spawner.SetModularTools(registry)
+	wireLifecycleRoles(t, executor, spawner)
 	jitExecutor := session.NewJITExecutor(executor, spawner, transducer)
 
-	return executor, jitExecutor
+	return executor, jitExecutor, writeDir
 }
 
 // ============================================================================
@@ -190,7 +188,7 @@ func TestE2E_OrchestratorExecutor_StateCorruption_ContextBleed(t *testing.T) {
 	ctx := context.Background()
 
 	// Create a slow LLM so that tasks overlap execution significantly
-	_, jitExecutor := setupRaceEnvironment(t, 20*time.Millisecond)
+	_, jitExecutor, root := setupRaceEnvironment(t, 20*time.Millisecond)
 
 	var wg sync.WaitGroup
 	numTasks := 10
@@ -213,7 +211,7 @@ func TestE2E_OrchestratorExecutor_StateCorruption_ContextBleed(t *testing.T) {
 
 			// We must use a short task name so needsSubagent is false, forcing inline execution.
 			// "/fix" is treated as inline.
-			_, err := jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("execute task %d", taskID)}, taskCtx, types.PriorityNormal)
+			_, err := observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("execute task %d", taskID)}, taskCtx, types.PriorityNormal)
 			if err != nil {
 				t.Errorf("Task %d failed: %v", taskID, err)
 			}
@@ -250,7 +248,7 @@ func TestE2E_OrchestratorExecutor_ResourceExhaustion_Spawns(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, jitExecutor := setupRaceEnvironment(t, 1*time.Millisecond)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 1*time.Millisecond)
 
 	numTasks := 1000
 	var wg sync.WaitGroup
@@ -287,7 +285,7 @@ func TestE2E_OrchestratorExecutor_Temporal_WaitCancellation(t *testing.T) {
 
 	ctx := context.Background()
 	// Slow LLM so task takes 2 seconds
-	_, jitExecutor := setupRaceEnvironment(t, 2*time.Second)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 2*time.Second)
 
 	// Start a long async task
 	taskID, err := jitExecutor.ExecuteAsync(ctx, session.TaskRequest{IntentVerb: "/research", Task: "long task"})
@@ -348,7 +346,7 @@ func TestE2E_OrchestratorExecutor_Contract_UnknownTaskID(t *testing.T) {
 	// WHY: If the orchestrator passes a garbage or old task ID, GetResult
 	// must return a clean error, not panic or block.
 
-	_, jitExecutor := setupRaceEnvironment(t, 1*time.Millisecond)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 1*time.Millisecond)
 
 	res, done, err := jitExecutor.GetResult("invalid-task-id-123")
 
@@ -378,16 +376,16 @@ func TestE2E_OrchestratorExecutor_Recovery_Retry(t *testing.T) {
 	// The Executor must handle the same task content being submitted multiple times.
 
 	ctx := context.Background()
-	_, jitExecutor := setupRaceEnvironment(t, 1*time.Millisecond)
+	_, jitExecutor, root := setupRaceEnvironment(t, 1*time.Millisecond)
 
 	// Turn 1
-	res1, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "flaky task"})
+	res1, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "flaky task"})
 	if err != nil {
 		t.Fatalf("Execute 1 failed: %v", err)
 	}
 
 	// Turn 2
-	res2, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "flaky task"})
+	res2, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "flaky task"})
 	if err != nil {
 		t.Fatalf("Execute 2 failed: %v", err)
 	}
@@ -406,7 +404,7 @@ func TestE2E_OrchestratorExecutor_StateCorruption_DoubleSpawn(t *testing.T) {
 	// without corrupting internal map tracking or generating identical task IDs.
 
 	ctx := context.Background()
-	_, jitExecutor := setupRaceEnvironment(t, 5*time.Millisecond)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 5*time.Millisecond)
 
 	var wg sync.WaitGroup
 	numTasks := 50
@@ -505,7 +503,7 @@ func TestE2E_OrchestratorExecutor_Temporal_CancelBeforeSpawn(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
-	_, jitExecutor := setupRaceEnvironment(t, 1*time.Millisecond)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 1*time.Millisecond)
 
 	_, err := jitExecutor.ExecuteAsync(ctx, session.TaskRequest{IntentVerb: "/research", Task: "cancelled task"})
 
@@ -524,7 +522,7 @@ func TestE2E_OrchestratorExecutor_Cascading_ExtremePayload(t *testing.T) {
 	// or buffer limits.
 
 	ctx := context.Background()
-	_, jitExecutor := setupRaceEnvironment(t, 1*time.Millisecond)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 1*time.Millisecond)
 
 	var payloadBuilder strings.Builder
 	for i := 0; i < 50000; i++ {
@@ -562,25 +560,27 @@ func TestE2E_OrchestratorExecutor_Recovery_FailedAsync(t *testing.T) {
 
 	ctx := context.Background()
 
-	// We'll simulate a failure by passing a context that cancels quickly
-	timeoutCtx, cancel := context.WithTimeout(ctx, 1*time.Millisecond)
-	defer cancel()
-
-	_, jitExecutor := setupRaceEnvironment(t, 50*time.Millisecond)
-
-	taskID, err := jitExecutor.ExecuteAsync(timeoutCtx, session.TaskRequest{IntentVerb: "/research", Task: "doomed task"})
+	_, jitExecutor, root := setupRaceEnvironment(t, 50*time.Millisecond)
+	workerCtx, cancelWorker := context.WithCancel(ctx)
+	defer cancelWorker()
+	taskID, err := jitExecutor.ExecuteAsync(workerCtx, session.TaskRequest{IntentVerb: "/research", Task: "doomed task"})
 	if err != nil {
 		t.Fatalf("ExecuteAsync failed: %v", err)
 	}
 
-	// Wait for it (should fail due to context timeout)
-	_, err = jitExecutor.WaitForResult(timeoutCtx, taskID)
-	if err == nil {
-		t.Fatalf("Expected task to fail due to timeout")
+	// Cancel after admission and observe the worker's terminal result with
+	// an independent waiter. A canceled waiter alone would prove nothing
+	// about the task that the spawner accepted.
+	cancelWorker()
+	waitCtx, cancelWait := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelWait()
+	_, err = jitExecutor.WaitForResult(waitCtx, taskID)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected an admitted task to fail after cancellation, got %v", err)
 	}
 
 	// Now prove the system is still healthy
-	res, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "healthy task"})
+	res, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "healthy task"})
 	if err != nil {
 		t.Fatalf("Follow-up task failed after previous task timeout: %v", err)
 	}
@@ -600,7 +600,7 @@ func TestE2E_OrchestratorExecutor_StateCorruption_ResultDataRace(t *testing.T) {
 	// This test ensures `j.mu` is protecting the map properly.
 
 	ctx := context.Background()
-	_, jitExecutor := setupRaceEnvironment(t, 1*time.Millisecond)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 1*time.Millisecond)
 
 	var wg sync.WaitGroup
 	numTasks := 100
@@ -629,7 +629,7 @@ func TestE2E_OrchestratorExecutor_Boundary_SpawnerReaper(t *testing.T) {
 	// the zombie subagent, otherwise we leak goroutines.
 
 	ctx := context.Background()
-	_, jitExecutor := setupRaceEnvironment(t, 50*time.Millisecond)
+	_, jitExecutor, _ := setupRaceEnvironment(t, 50*time.Millisecond)
 
 	taskID, err := jitExecutor.ExecuteAsync(ctx, session.TaskRequest{IntentVerb: "/research", Task: "reaper task"})
 	if err != nil {
@@ -660,22 +660,22 @@ func TestE2E_OrchestratorExecutor_Contract_InlinePrefixing(t *testing.T) {
 	// (e.g. "/fix task" -> "fix task") if it's missing. We verify this parsing doesn't crash.
 
 	ctx := context.Background()
-	_, jitExecutor := setupRaceEnvironment(t, 1*time.Millisecond)
+	_, jitExecutor, root := setupRaceEnvironment(t, 1*time.Millisecond)
 
 	// Task without intent prefix
-	_, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "do something"})
+	_, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "do something"})
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
 
 	// Task with intent prefix already there
-	_, err = jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "fix do something"})
+	_, err = observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "fix do something"})
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
 
 	// Empty task
-	_, err = jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: ""})
+	_, err = observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: ""})
 	if err != nil {
 		t.Fatalf("Execute failed on empty task: %v", err)
 	}

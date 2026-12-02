@@ -151,33 +151,35 @@ func (m *oeMockLLMClient) CompleteWithStreaming(ctx context.Context, systemPromp
 }
 
 // setupTestEnvironment sets up the dependencies for the Executor and JITExecutor.
-func setupTestEnvironment(t *testing.T) (*session.Executor, *session.JITExecutor) {
+func setupTestEnvironment(t *testing.T) (*session.Executor, *session.JITExecutor, string) {
 	t.Helper()
-	kernel, _ := core.NewRealKernel()
-	virtualStore := core.NewVirtualStore(nil)
-	wireDreamer(virtualStore, kernel)
+	execCfg := writeTurnExecutorConfig(t)
+	writeDir := execCfg.WorkspaceRoot
+	kernel, virtualStore, registry := newScopedWriteTurnStore(t, writeDir)
 	llm := &oeMockLLMClient{
 		responseToReturn: &types.LLMToolResponse{
 			Text:      "default success",
-			ToolCalls: []types.ToolCall{writeTurnCall(t)},
+			ToolCalls: []types.ToolCall{writeTurnCallIn(writeDir)},
 		},
-		writeDir: t.TempDir(),
+		writeDir: writeDir,
 	}
 	transducer := &oeMockTransducer{intentToReturn: "/fix"}
 	compiler := &oeMockJITCompiler{promptToReturn: &prompt.CompilationResult{Prompt: "default prompt"}}
 	configFactory := &oeMockConfigFactory{configToReturn: &config.EffectiveAgentRuntimeConfig{AllowedTools: writeTurnAllowedTools()}}
 
 	executor := session.NewExecutor(kernel, virtualStore, llm, compiler, configFactory, transducer)
-	execCfg := writeTurnExecutorConfig(t)
 	executor.SetConfig(execCfg)
+	executor.SetModularTools(registry)
 
 	// The spawner's subagents (isolated verbs, async tasks) run on the same
 	// executor config, as the production boot wires it (system/factory.go).
 	spawner := session.NewSpawner(kernel, virtualStore, llm, compiler, configFactory, transducer, session.DefaultSpawnerConfig())
 	spawner.SetExecutorConfig(&execCfg)
+	spawner.SetModularTools(registry)
+	wireLifecycleRoles(t, executor, spawner)
 	jitExecutor := session.NewJITExecutor(executor, spawner, transducer)
 
-	return executor, jitExecutor
+	return executor, jitExecutor, writeDir
 }
 
 // ============================================================================
@@ -206,7 +208,7 @@ func TestE2E_OrchestratorExecutor_Smoke(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_ConcurrentInlineSetSessionContext_StateCorruption(t *testing.T) {
 	ctx := context.Background()
-	_, jitExecutor := setupTestEnvironment(t)
+	_, jitExecutor, root := setupTestEnvironment(t)
 
 	var wg sync.WaitGroup
 	numTasks := 20
@@ -225,7 +227,7 @@ func TestE2E_OrchestratorExecutor_ConcurrentInlineSetSessionContext_StateCorrupt
 				},
 			}
 
-			_, err := jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("Task %d", taskID)}, sessionCtx, types.PriorityNormal)
+			_, err := observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("Task %d", taskID)}, sessionCtx, types.PriorityNormal)
 			if err != nil {
 				errors <- err
 			}
@@ -246,7 +248,7 @@ func TestE2E_OrchestratorExecutor_ConcurrentInlineSetSessionContext_StateCorrupt
 
 func TestE2E_OrchestratorExecutor_ContextLeak_DreamModeBypass(t *testing.T) {
 	ctx := context.Background()
-	executor, jitExecutor := setupTestEnvironment(t)
+	executor, jitExecutor, root := setupTestEnvironment(t)
 
 	criticalCtx := &types.SessionContext{
 		DreamMode:    false,
@@ -265,7 +267,7 @@ func TestE2E_OrchestratorExecutor_ContextLeak_DreamModeBypass(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		time.Sleep(10 * time.Millisecond)
-		res, err := jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "critical task"}, criticalCtx, types.PriorityNormal)
+		res, err := observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "critical task"}, criticalCtx, types.PriorityNormal)
 		if err != nil {
 			t.Errorf("ExecuteWithContext failed: %v", err)
 		}
@@ -276,7 +278,7 @@ func TestE2E_OrchestratorExecutor_ContextLeak_DreamModeBypass(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
-		res, err := jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "permissive task"}, permissiveCtx, types.PriorityNormal)
+		res, err := observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "permissive task"}, permissiveCtx, types.PriorityNormal)
 		if err != nil {
 			t.Errorf("ExecuteWithContext failed: %v", err)
 		}
@@ -294,7 +296,7 @@ func TestE2E_OrchestratorExecutor_ContextLeak_DreamModeBypass(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_ResourceExhaustion_ConcurrentTasks(t *testing.T) {
 	ctx := context.Background()
-	_, jitExecutor := setupTestEnvironment(t)
+	_, jitExecutor, root := setupTestEnvironment(t)
 
 	numTasks := 100
 	var wg sync.WaitGroup
@@ -305,7 +307,7 @@ func TestE2E_OrchestratorExecutor_ResourceExhaustion_ConcurrentTasks(t *testing.
 		wg.Add(1)
 		go func(taskID int) {
 			defer wg.Done()
-			_, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("Task %d", taskID)})
+			_, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("Task %d", taskID)})
 			if err != nil {
 				errors <- err
 			}
@@ -377,16 +379,16 @@ func TestE2E_OrchestratorExecutor_Cancellation_DoesNotHang(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_Cascading_ContextCorruption(t *testing.T) {
 	ctx := context.Background()
-	executor, jitExecutor := setupTestEnvironment(t)
+	executor, jitExecutor, root := setupTestEnvironment(t)
 
 	initialCtx := &types.SessionContext{
 		ExtraContext: map[string]string{"key": "initial_state"},
 	}
 	executor.SetSessionContext(initialCtx)
 
-	_, _ = jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "trigger error"})
+	_, _ = observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "trigger error"})
 
-	res, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "succeed me"})
+	res, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "succeed me"})
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
@@ -441,10 +443,10 @@ func TestE2E_OrchestratorExecutor_E2E_DataIntegrity(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_MultiTurn_HistoryAccumulation(t *testing.T) {
 	ctx := context.Background()
-	executor, jitExecutor := setupTestEnvironment(t)
+	executor, jitExecutor, root := setupTestEnvironment(t)
 
 	for i := 0; i < 3; i++ {
-		res, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("Turn %d", i)})
+		res, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: fmt.Sprintf("Turn %d", i)})
 		if err != nil {
 			t.Fatalf("Turn %d failed: %v", i, err)
 		}
@@ -573,12 +575,12 @@ func TestE2E_OrchestratorExecutor_ConcurrentCancellation_GoroutineLeaks(t *testi
 
 func TestE2E_OrchestratorExecutor_NestedExecution_PanicRecovery(t *testing.T) {
 	ctx := context.Background()
-	_, jitExecutor := setupTestEnvironment(t)
+	_, jitExecutor, root := setupTestEnvironment(t)
 
 	tasks := []string{"setup", "trigger_panic", "recovery_check"}
 
 	for i, task := range tasks {
-		res, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: "/fix", Task: task})
+		res, err := observeScopedWriteTurn(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: task})
 		if err != nil {
 			t.Fatalf("Task %d (%s) failed: %v", i, task, err)
 		}
@@ -594,7 +596,7 @@ func TestE2E_OrchestratorExecutor_NestedExecution_PanicRecovery(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_TokenBudget_OOMPrevention(t *testing.T) {
 	ctx := context.Background()
-	_, jitExecutor := setupTestEnvironment(t)
+	_, jitExecutor, _ := setupTestEnvironment(t)
 
 	massiveTask := "start "
 	for i := 0; i < 100000; i++ {
@@ -616,7 +618,7 @@ func TestE2E_OrchestratorExecutor_TokenBudget_OOMPrevention(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_SessionState_Isolation(t *testing.T) {
 	ctx := context.Background()
-	executor, jitExecutor := setupTestEnvironment(t)
+	executor, jitExecutor, root := setupTestEnvironment(t)
 
 	customCtx := &types.SessionContext{
 		ExtraContext: map[string]string{
@@ -624,13 +626,13 @@ func TestE2E_OrchestratorExecutor_SessionState_Isolation(t *testing.T) {
 		},
 	}
 
-	_, err := jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "admin action"}, customCtx, types.PriorityHigh)
+	_, err := observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "admin action"}, customCtx, types.PriorityHigh)
 	if err != nil {
 		t.Fatalf("ExecuteWithContext failed: %v", err)
 	}
 
 	blankCtx := &types.SessionContext{}
-	_, err = jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "guest action"}, blankCtx, types.PriorityNormal)
+	_, err = observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "guest action"}, blankCtx, types.PriorityNormal)
 	if err != nil {
 		t.Fatalf("ExecuteWithContext failed: %v", err)
 	}
@@ -737,23 +739,23 @@ func TestE2E_OrchestratorExecutor_LateCancellation(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_ContextSwapping_Integrity(t *testing.T) {
 	ctx := context.Background()
-	executor, jitExecutor := setupTestEnvironment(t)
+	executor, jitExecutor, root := setupTestEnvironment(t)
 
 	ctx1 := &types.SessionContext{ExtraContext: map[string]string{"id": "A"}}
 	ctx2 := &types.SessionContext{ExtraContext: map[string]string{"id": "B"}}
 	ctx3 := &types.SessionContext{ExtraContext: map[string]string{"id": "C"}}
 
-	_, err := jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "task 1"}, ctx1, types.PriorityNormal)
+	_, err := observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "task 1"}, ctx1, types.PriorityNormal)
 	if err != nil {
 		t.Fatalf("Task 1 failed: %v", err)
 	}
 
-	_, err = jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "task 2"}, ctx2, types.PriorityNormal)
+	_, err = observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "task 2"}, ctx2, types.PriorityNormal)
 	if err != nil {
 		t.Fatalf("Task 2 failed: %v", err)
 	}
 
-	_, err = jitExecutor.ExecuteWithContext(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "task 3"}, ctx3, types.PriorityNormal)
+	_, err = observeScopedWriteTurnWithContext(ctx, jitExecutor, root, session.TaskRequest{IntentVerb: "/fix", Task: "task 3"}, ctx3, types.PriorityNormal)
 	if err != nil {
 		t.Fatalf("Task 3 failed: %v", err)
 	}
@@ -771,18 +773,31 @@ func TestE2E_OrchestratorExecutor_ContextSwapping_Integrity(t *testing.T) {
 // ============================================================================
 
 func TestE2E_OrchestratorExecutor_RapidIntentSwitching(t *testing.T) {
-	ctx := context.Background()
-	_, jitExecutor := setupTestEnvironment(t)
-
-	intents := []string{"/fix", "/test", "/review", "/implement", "/refactor"}
-
-	for i, intent := range intents {
-		res, err := jitExecutor.Execute(ctx, session.TaskRequest{IntentVerb: intent, Task: fmt.Sprintf("Action %d", i)})
-		if err != nil {
-			t.Fatalf("Execution failed for intent %s: %v", intent, err)
+	ctx := t.Context()
+	_, jitExecutor, root := setupTestEnvironment(t)
+	// Alternate verbs that allow the fixture model's write and verbs
+	// that must withhold it from their catalogs.
+	for i, test := range []struct {
+		intent string
+		writes bool
+	}{
+		{"/fix", true},
+		{"/test", true},
+		{"/review", false},
+		{"/implement", true},
+		{"/refactor", true},
+	} {
+		req := session.TaskRequest{IntentVerb: test.intent, Task: fmt.Sprintf("Action %d", i)}
+		if test.writes {
+			res, err := observeScopedWriteTurn(ctx, jitExecutor, root, req)
+			if err != nil || res == "" {
+				t.Fatalf("write route %s did not yield its expected observation: %q %v", test.intent, res, err)
+			}
+			continue
 		}
-		if res == "" {
-			t.Fatalf("Empty result for intent %s", intent)
+		result, err := jitExecutor.ExecuteObserved(ctx, req)
+		if len(result.Changed) != 0 || (result.Output == "" && err == nil) {
+			t.Fatalf("non-writing route %s accepted a write or had no observable outcome: %+v %v", test.intent, result, err)
 		}
 	}
 }
@@ -793,7 +808,7 @@ func TestE2E_OrchestratorExecutor_RapidIntentSwitching(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_AsyncExecution_TaskTracking(t *testing.T) {
 	ctx := context.Background()
-	_, jitExecutor := setupTestEnvironment(t)
+	_, jitExecutor, _ := setupTestEnvironment(t)
 
 	taskID, err := jitExecutor.ExecuteAsync(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "async task"})
 	if err != nil {
@@ -823,7 +838,7 @@ func TestE2E_OrchestratorExecutor_AsyncExecution_TaskTracking(t *testing.T) {
 
 func TestE2E_OrchestratorExecutor_AsyncExecution_WaitForResult(t *testing.T) {
 	ctx := context.Background()
-	_, jitExecutor := setupTestEnvironment(t)
+	_, jitExecutor, _ := setupTestEnvironment(t)
 
 	taskID, err := jitExecutor.ExecuteAsync(ctx, session.TaskRequest{IntentVerb: "/fix", Task: "async wait task"})
 	if err != nil {

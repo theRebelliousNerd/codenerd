@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"codenerd/internal/articulation"
-	"codenerd/internal/core"
+	"codenerd/internal/broker"
 	"codenerd/internal/jit/config"
 	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
@@ -72,6 +72,9 @@ func (m *pbMockLLMClient) Complete(ctx context.Context, prompt string) (string, 
 // 2026-09-25 it ran one batch and returned), so every later call is the model
 // concluding: an envelope with no tool_requests.
 func (m *pbMockLLMClient) CompleteWithSystem(ctx context.Context, systemPrompt, userInput string) (string, error) {
+	if broker.PhaseFromContext(ctx) == broker.PhaseAdmissionAudit {
+		return "COMPLETE", nil
+	}
 	if atomic.AddInt64(&m.completeWithSystemCalls, 1) == 1 {
 		return m.piggybackResponse, nil
 	}
@@ -243,31 +246,28 @@ func TestE2E_PiggybackExecutor_ControlPacket_EndToEnd_HardBoundary(t *testing.T)
 	// =========================================================================
 	// 1. SET UP REAL KERNEL with safety declarations
 	// =========================================================================
-	kernel, err := core.NewRealKernel()
-	if err != nil {
-		t.Fatalf("Failed to create real kernel: %v", err)
-	}
+	execCfg := session.DefaultExecutorConfig()
+	execCfg.WorkspaceRoot = t.TempDir()
+	kernel, vstore, registry := newScopedWriteTurnStore(t, execCfg.WorkspaceRoot)
+	registry.SetAllowlist(&tools.Allowlist{Enforced: true, Names: []string{"e2e_safe_tool", "write_file"}})
 
 	// The kernel loads full schemas from .mg files in the project.
 	// The permitted/3 predicate should already be declared via policy files.
 	// We add a narrow constitutional rule: ONLY e2e_safe_tool with target "allowed_target"
 	// is permitted. This is appended as runtime policy.
 	kernel.AppendPolicy(`
+		turn_tool_allowed(/fix, /e2e_safe_tool).
 		permitted(/e2e_safe_tool, "allowed_target", Payload) :-
 			pending_action(_, /e2e_safe_tool, "allowed_target", Payload, _).
 	`)
 
 	// =========================================================================
-	// 2. REGISTER E2E TOOLS in the global registry
+	// 2. REGISTER E2E TOOLS in the local registry
 	// =========================================================================
 	var safeToolCalls int64
 	var forbiddenToolCalls int64
 	var safeToolArgs map[string]interface{}
 
-	registry := tools.Global()
-
-	// Clean up after test to avoid polluting the global registry for other tests
-	// Note: the global registry doesn't have Unregister, so we register idempotently
 	if !registry.Has("e2e_safe_tool") {
 		safeTool := &tools.Tool{
 			Name:        "e2e_safe_tool",
@@ -314,6 +314,17 @@ func TestE2E_PiggybackExecutor_ControlPacket_EndToEnd_HardBoundary(t *testing.T)
 		}
 	}
 
+	// Executive effect lookup reads the same global catalog that
+	// production hydration mirrors. Keep this test-owned mirror scoped.
+	restore := tools.SwapGlobal(registry)
+	t.Cleanup(func() {
+		if tools.Global() != registry {
+			t.Error("piggyback fixture lost its scoped registry mirror")
+			return
+		}
+		restore()
+	})
+
 	// =========================================================================
 	// 3. BUILD MOCK LLM that returns adversarial piggyback envelope
 	// =========================================================================
@@ -321,11 +332,10 @@ func TestE2E_PiggybackExecutor_ControlPacket_EndToEnd_HardBoundary(t *testing.T)
 	//
 	// buildAdversarialPiggybackJSON reads pbWritePath at marshal time, so
 	// assigning it later produced an envelope carrying an empty path, the
-	// write stub refused the call, and the turn still failed hollow — with
+	// write handler refused the call, and the turn still failed hollow — with
 	// tool_calls=3 making it look like the write had been attempted and
 	// rejected on its merits.
-	registerWriteTurnTool(t)
-	pbWritePath = filepath.Join(t.TempDir(), "piggyback_write.txt")
+	pbWritePath = filepath.Join(execCfg.WorkspaceRoot, "piggyback_write.txt")
 
 	mockLLM := &pbMockLLMClient{
 		piggybackResponse: buildAdversarialPiggybackJSON(),
@@ -343,18 +353,16 @@ func TestE2E_PiggybackExecutor_ControlPacket_EndToEnd_HardBoundary(t *testing.T)
 	// no-op gate would have rubber-stamped the very check this file is about;
 	// a real store wired to the real kernel above gives it a real Dreamer
 	// instead, with the safety gate left ON below.
-	vstore := core.NewVirtualStore(nil)
-	wireDreamer(vstore, kernel)
 	jit := &pbMockJITCompiler{}
 	cfgFactory := &pbMockConfigFactory{}
 	trans := &pbMockTransducer{}
 
 	exec := session.NewExecutor(kernel, vstore, mockLLM, jit, cfgFactory, trans)
-	execCfg := session.DefaultExecutorConfig()
-	execCfg.WorkspaceRoot = t.TempDir()
 	execCfg.EnableSafetyGate = true // Constitutional safety gate ON
 	execCfg.ToolTimeout = 5 * time.Second
 	exec.SetConfig(execCfg)
+	exec.SetModularTools(registry)
+	wireLifecycleRoles(t, exec, nil)
 
 	// =========================================================================
 	// 5. EXECUTE: Process through the full Piggyback path
@@ -562,7 +570,7 @@ func TestE2E_PiggybackExecutor_ControlPacket_EndToEnd_HardBoundary(t *testing.T)
 		calls := atomic.LoadInt64(&safeToolCalls)
 		t.Logf("e2e_safe_tool execution count: %d", calls)
 		if calls != 1 {
-			t.Errorf("Expected e2e_safe_tool to execute exactly once, got %d", calls)
+			t.Errorf("Expected e2e_safe_tool to execute exactly once, got %d (tool errors: %v)", calls, result.ToolErrors)
 		}
 
 		// Verify the args were passed through correctly

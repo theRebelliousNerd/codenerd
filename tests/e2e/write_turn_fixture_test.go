@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"codenerd/internal/core"
 	"codenerd/internal/session"
 	"codenerd/internal/tools"
+	toolscore "codenerd/internal/tools/core"
 	"codenerd/internal/types"
 )
 
@@ -168,4 +170,55 @@ func wireDreamer(vs *core.VirtualStore, k *core.RealKernel) {
 		return
 	}
 	vs.SetKernel(k)
+}
+
+// newScopedWriteTurnStore gives the legacy orchestrator cases the same local
+// workspace at kernel, VirtualStore and registry boundaries. It registers
+// the production write handler without binding the process-global registry.
+func newScopedWriteTurnStore(t *testing.T, root string) (*core.RealKernel, *core.VirtualStore, *tools.Registry) {
+	t.Helper()
+	kernel, err := core.NewRealKernelWithWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := core.DefaultVirtualStoreConfig()
+	cfg.WorkingDir, cfg.WorkspaceRoot = root, root
+	vs := core.NewVirtualStoreWithConfig(nil, cfg)
+	wireDreamer(vs, kernel)
+	registry := tools.NewRegistry()
+	registry.SetWorkspaceRoot(root)
+	registry.SetAllowlist(&tools.Allowlist{Enforced: true, Names: writeTurnAllowedTools()})
+	tool := toolscore.WriteFileTool()
+	tool.Effect = tools.EffectWrite
+	if err := registry.Register(tool); err != nil {
+		t.Fatal(err)
+	}
+	return kernel, vs, registry
+}
+
+// observeScopedWriteTurn checks what the legacy context and lifecycle cases
+// actually exercise: a write and its observed, still-unverified outcome.
+func observeScopedWriteTurn(ctx context.Context, jit *session.JITExecutor, root string, req session.TaskRequest) (string, error) {
+	return observeScopedWriteTurnWithContext(ctx, jit, root, req, nil, types.PriorityNormal)
+}
+
+func observeScopedWriteTurnWithContext(ctx context.Context, jit *session.JITExecutor, root string, req session.TaskRequest, scope *types.SessionContext, priority types.SpawnPriority) (string, error) {
+	result, err := jit.ExecuteObservedWithContext(ctx, req, scope, priority)
+	if err != nil {
+		return result.Output, err
+	}
+	if result.Outcome != "/unverified" || len(result.Changed) != 1 || len(result.Missing) == 0 {
+		return result.Output, fmt.Errorf("expected one changed fixture and unresolved verification: %+v", result)
+	}
+	path := result.Changed[0]
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	base := strings.TrimSuffix(filepath.Base(path), ".txt")
+	id, ok := strings.CutPrefix(base, "fixture_write_")
+	data, err := os.ReadFile(path)
+	if !ok || err != nil || string(data) != "write-turn fixture "+id {
+		return result.Output, fmt.Errorf("expected exact fixture bytes at %q: %q (%v)", path, data, err)
+	}
+	return result.Output, nil
 }

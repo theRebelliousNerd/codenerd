@@ -102,7 +102,9 @@ func TestInlineWitnessLegacyRefusal(t *testing.T) {
 			t.Error("legacy diagnostic lost registry ownership")
 		}
 	})
-	executor, _ := setupTestEnvironment(t)
+	executor, _, _ := setupTestEnvironment(t)
+	executor.SetModularTools(owned)
+	executor.SetConfig(writeTurnExecutorConfig(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	result, err := executor.ProcessWithIntent(ctx, "diagnose the legacy carrier write", &perception.Intent{Verb: "/fix"})

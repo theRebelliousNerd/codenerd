@@ -598,11 +598,14 @@ func TestE2E_SchedulerSession_Cascading_PiggybackMalformed(t *testing.T) {
 		t.Fatalf("Cascading failure: Malformed Piggyback crashed the executor: %v", err)
 	}
 
-	// The executor must swallow the parse error and degrade gracefully: an
-	// unterminated envelope is indistinguishable from truncation, so the
-	// emitter answers with the truncation notice instead of raw garbage.
-	if !strings.Contains(res.Response, "cut off") {
-		t.Errorf("Expected truncation-notice fallback, got: %s", res.Response)
+	// No provider finish reason establishes truncation in this fixture.
+	// The malformed envelope yields a readable failure notice without
+	// exposing the structured packet or dispatching a tool.
+	if res == nil || !strings.Contains(res.Response, "did not contain a readable reply") {
+		t.Fatalf("expected unreadable-response notice, got: %+v", res)
+	}
+	if strings.Contains(res.Response, "control_packet") || res.ToolCallsExecuted != 0 {
+		t.Fatalf("malformed envelope escaped to the user or tool dispatch: %+v", res)
 	}
 }
 

@@ -4,20 +4,24 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"codenerd/internal/broker"
 	"codenerd/internal/core"
 	"codenerd/internal/jit/config"
 	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
 	"codenerd/internal/session"
 	"codenerd/internal/tools"
+	toolcore "codenerd/internal/tools/core"
 	"codenerd/internal/types"
 )
 
@@ -67,7 +71,6 @@ type spawnerMockConfigFactory struct {
 	mu           sync.Mutex
 	delay        time.Duration
 	failGenerate bool
-	nilConfig    bool
 	genCount     int
 }
 
@@ -76,7 +79,6 @@ func (m *spawnerMockConfigFactory) Generate(ctx context.Context, res *prompt.Com
 	m.genCount++
 	delay := m.delay
 	fail := m.failGenerate
-	nilCfg := m.nilConfig
 	m.mu.Unlock()
 
 	if delay > 0 {
@@ -89,10 +91,6 @@ func (m *spawnerMockConfigFactory) Generate(ctx context.Context, res *prompt.Com
 
 	if fail {
 		return nil, errors.New("mock config generation failure")
-	}
-
-	if nilCfg {
-		return &config.EffectiveAgentRuntimeConfig{}, nil
 	}
 
 	return &config.EffectiveAgentRuntimeConfig{
@@ -134,8 +132,10 @@ func (m *spawnerMockTransducer) SetStrategicContext(context string) {}
 // We will use a real Spawner, a real TaskExecutor (JITExecutor), and mock only the LLM.
 
 type realTestEnv struct {
+	workspace    string
+	kernel       *core.RealKernel
 	Spawner      *session.Spawner
-	Executor     session.TaskExecutor
+	Executor     *session.JITExecutor
 	MockLLM      *mockRealLLM
 	MockCompiler *spawnerMockJITCompiler
 	MockConfig   *spawnerMockConfigFactory
@@ -147,7 +147,10 @@ type mockRealLLM struct {
 	idx       int
 	// blockCh, when non-nil, parks every completion until it closes or the
 	// context ends, simulating a long-running model for stop/cancel tests.
-	blockCh chan struct{}
+	blockCh        chan struct{}
+	enteredModel   chan struct{}
+	modelStopped   chan error
+	observeResults func([]types.Message)
 	// toolQueue scripts native function-calling turns. When empty,
 	// CompleteWithTools falls back to the text responses so prose-only
 	// fixtures behave identically on the native path.
@@ -170,10 +173,22 @@ func (m *mockRealLLM) awaitUnblock(ctx context.Context) error {
 	if ch == nil {
 		return nil
 	}
+	if m.enteredModel != nil {
+		select {
+		case m.enteredModel <- struct{}{}:
+		default:
+		}
+	}
 	select {
 	case <-ch:
 		return nil
 	case <-ctx.Done():
+		if m.modelStopped != nil {
+			select {
+			case m.modelStopped <- ctx.Err():
+			default:
+			}
+		}
 		return ctx.Err()
 	}
 }
@@ -209,6 +224,9 @@ func (m *mockRealLLM) resetScript(responses []string) {
 }
 
 func (m *mockRealLLM) CompleteWithSystem(ctx context.Context, sys, user string) (string, error) {
+	if broker.PhaseFromContext(ctx) == broker.PhaseAdmissionAudit {
+		return "COMPLETE", nil
+	}
 	if err := m.awaitUnblock(ctx); err != nil {
 		return "", err
 	}
@@ -262,6 +280,9 @@ func (m *mockRealLLM) CompleteWithTools(ctx context.Context, system, prompt stri
 // does. An exhausted script ends the turn with benign prose instead of
 // looping forever.
 func (m *mockRealLLM) CompleteWithToolResults(ctx context.Context, system string, history []types.Message, tools []types.ToolDefinition) (*types.LLMToolResponse, error) {
+	if m.observeResults != nil {
+		m.observeResults(history)
+	}
 	if err := m.awaitUnblock(ctx); err != nil {
 		return nil, err
 	}
@@ -293,54 +314,35 @@ func (m *mockRealLLM) scriptToolTurns(turns ...*types.LLMToolResponse) {
 
 func (m *mockRealLLM) Dimensions() int { return 1536 }
 
-// registerSpawnerMockToolsOnce guards the global fixture-tool registration.
-// buildToolDefinitions filters the config grant against tools.Global(), so
-// the read_file/write_file grant only reaches the model when handlers exist.
-// Real tool names (not fictional ones): the constitutional safety gate derives
-// permitted(...) from safe_action/1, which knows /read_file and /write_file.
-//
-// Only read_file is stubbed here, and reads need no landing so canned text is
-// honest. write_file comes from the shared write-turn fixture
-// (registerWriteTurnTool): the post-action validator checks that a write
-// really landed, so a no-op stub would be correctly judged hollow — and a
-// second global write_file would race the shared one.
-var registerSpawnerMockToolsOnce sync.Once
-
-func registerSpawnerMockTools() {
-	registerSpawnerMockToolsOnce.Do(func() {
-		_ = tools.Global().Register(&tools.Tool{Name: "read_file", Effect: tools.EffectRead, Execute: func(ctx context.Context, args map[string]interface{}) (string, error) {
-			// Size-aware read: the extreme-payload test needs a real 10MB
-			// tool result flowing VS -> Executor -> LLM, not a comment
-			// promising one. Ordinary paths get ordinary canned text.
-			if path, _ := args["path"].(string); path == "big.bin" {
-				return strings.Repeat("x", 10<<20), nil
-			}
-			return "file contents ok", nil
-		}})
-	})
-}
-
 func setupRealIntegrationEnv(t *testing.T, responses ...string) *realTestEnv {
 	t.Helper()
-	registerSpawnerMockTools()
+	return setupIntegrationWithReader(t, toolcore.ReadFileTool(), responses...)
+}
+
+func setupIntegrationWithReader(t *testing.T, read *tools.Tool, responses ...string) *realTestEnv {
+	t.Helper()
+	fixtureCfg := writeTurnExecutorConfig(t)
+	root := fixtureCfg.WorkspaceRoot
+	mockKernel, vstore, registry := newScopedWriteTurnStore(t, root)
+	registry.SetAllowlist(&tools.Allowlist{Enforced: true, Names: []string{"read_file", "write_file", "recall_context"}})
+	read.Effect = tools.EffectRead
+	if err := registry.Register(read); err != nil {
+		t.Fatal(err)
+	}
+	recall := toolcore.RecallContextTool()
+	recall.Effect = tools.EffectRead
+	if err := registry.Register(recall); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"notes.txt", "bug.go", "suite_test.go", "docs.md", "store.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture for "+name+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	mockLLM := &mockRealLLM{responses: responses}
 	mockCompiler := &spawnerMockJITCompiler{}
 	mockConfig := &spawnerMockConfigFactory{}
-	// A real kernel: the executor asserts turn facts into it as soon as an
-	// agent runs, and the nil-embedded mock this used to be panicked on the
-	// first Assert (executor.go recordTurn), so every test here that let an
-	// agent execute died at baseline.
-	mockKernel, err := core.NewRealKernel()
-	if err != nil {
-		t.Fatalf("real kernel: %v", err)
-	}
-	// A real VirtualStore wired to the real kernel: write_file carries
-	// EffectWrite, and executeToolCall requires an InteractiveExecutiveGate
-	// for anything that is not EffectRead. A nil store refuses every write
-	// with "mandatory executive gate unavailable".
-	vstore := core.NewVirtualStore(nil)
-	wireDreamer(vstore, mockKernel)
 	mockTransducer := &spawnerMockTransducer{}
 
 	spawnerConfig := session.DefaultSpawnerConfig()
@@ -362,12 +364,16 @@ func setupRealIntegrationEnv(t *testing.T, responses ...string) *realTestEnv {
 	// test / critic verification is off: fixture files live outside any Go
 	// module (same precedent as writeTurnExecutorConfig). The safety gate and
 	// the landing validator stay ON.
-	fixtureCfg := writeTurnExecutorConfig(t)
 	baseExec.SetConfig(fixtureCfg)
+	baseExec.SetModularTools(registry)
+	s.SetModularTools(registry)
+	wireLifecycleRoles(t, baseExec, s)
 	s.SetExecutorConfig(&fixtureCfg)
 	exec := session.NewJITExecutor(baseExec, s, mockTransducer)
 
 	return &realTestEnv{
+		kernel:       mockKernel,
+		workspace:    root,
 		Spawner:      s,
 		Executor:     exec,
 		MockLLM:      mockLLM,
@@ -732,13 +738,14 @@ func TestE2E_Executor_ExecutesTask_Successfully(t *testing.T) {
 	// fix through the shared write-turn stub (which really lands the file —
 	// the post-action validator rejects no-op writes), then concludes.
 	env := setupRealIntegrationEnv(t)
-	writeCall := writeTurnCall(t)
+	writeCall := writeTurnCallIn(env.workspace)
 	env.MockLLM.scriptToolTurns(
 		&types.LLMToolResponse{Text: "fixing", ToolCalls: []types.ToolCall{
 			{ID: "1", Name: "read_file", Input: map[string]any{"path": "bug.go"}},
 			writeCall,
 		}},
-		&types.LLMToolResponse{Text: `{"message": "I fixed it"}`},
+		&types.LLMToolResponse{Text: "I fixed it"},
+		&types.LLMToolResponse{Text: "I fixed it"},
 	)
 
 	req := session.TaskRequest{
@@ -746,12 +753,16 @@ func TestE2E_Executor_ExecutesTask_Successfully(t *testing.T) {
 		Task:       "fix the bug",
 	}
 
-	res, err := env.Executor.Execute(context.Background(), req)
+	result, err := env.Executor.ExecuteObserved(t.Context(), req)
+	res := result.Output
 
 	if err != nil {
 		t.Fatalf("Expected successful execution, got error: %v", err)
 	}
 
+	if result.Outcome != "/unverified" || len(result.Changed) != 1 || len(result.Missing) == 0 {
+		t.Fatalf("write without a verification run returned %+v", result)
+	}
 	if !strings.Contains(res, "I fixed it") {
 		t.Errorf("Expected response to contain 'I fixed it', got: %s", res)
 	}
@@ -873,11 +884,23 @@ func TestE2E_Spawner_OuroborosPatchDrift(t *testing.T) {
 	t.Parallel()
 	env := setupRealIntegrationEnv(t)
 
+	// The turn catalog comes from Mangle. A factory mock's empty config has no
+	// authority over it. Use a private persona with an independently observable
+	// read grant. A second tool keeps the catalog nonempty after retraction.
+	verb, persona := types.Atom("/fixture_reader"), types.Atom("/fixture_persona")
+	readGrant := types.Fact{Predicate: "persona_tool_allowed", Args: []any{persona, types.Atom("/read_file")}}
+	if err := env.kernel.AssertBatch([]types.Fact{
+		{Predicate: "verb_persona", Args: []any{verb, persona}},
+		{Predicate: "persona_tool_allowed", Args: []any{persona, types.Atom("/write_file")}},
+		readGrant,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	req := session.SpawnRequest{
 		Name:       "patch-test-agent",
 		Task:       "do something",
 		Type:       session.SubAgentTypeEphemeral,
-		IntentVerb: "/test",
+		IntentVerb: string(verb),
 	}
 
 	agent, err := env.Spawner.Spawn(context.Background(), req)
@@ -885,14 +908,9 @@ func TestE2E_Spawner_OuroborosPatchDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate Autopoiesis dynamically removing a tool from the factory
-	env.MockConfig.mu.Lock()
-	env.MockConfig.nilConfig = true
-	env.MockConfig.mu.Unlock()
-
-	// The active agent should retain its JIT snapshot (not dynamically update)
-	// This asserts the behavior of configuration drift.
-	// We cannot access agent.config, but we can spawn a new one to verify the state changed.
+	if err := env.kernel.RetractExactFact(readGrant); err != nil {
+		t.Fatal(err)
+	}
 
 	agent2, err := env.Spawner.Spawn(context.Background(), req)
 	if err != nil {
@@ -904,8 +922,8 @@ func TestE2E_Spawner_OuroborosPatchDrift(t *testing.T) {
 	}
 
 	// Behavioral proof of snapshot isolation: run a read turn on BOTH agents
-	// after the flip. agent must still read (it keeps its spawn-time
-	// grant); agent2 must be denied (empty grant exposes no tools).
+	// after the policy change. The first agent keeps its spawn-time grant;
+	// the new agent must observe the withdrawal.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -914,6 +932,21 @@ func TestE2E_Spawner_OuroborosPatchDrift(t *testing.T) {
 	}
 	conclude := &types.LLMToolResponse{Text: `{"message": "read complete"}`}
 
+	var successfulReads, deniedReads int
+	env.MockLLM.observeResults = func(history []types.Message) {
+		for _, message := range history {
+			for _, result := range message.ToolResults {
+				if result.ToolUseID == "read-1" && result.IsError {
+					deniedReads++
+					return
+				}
+				if result.ToolUseID == "read-1" && !result.IsError && strings.Contains(result.Content, "fixture for notes.txt") {
+					successfulReads++
+					return
+				}
+			}
+		}
+	}
 	env.MockLLM.resetScript(nil)
 	env.MockLLM.scriptToolTurns(readTurn(), conclude)
 	agent.Run(ctx, "read the notes")
@@ -921,16 +954,19 @@ func TestE2E_Spawner_OuroborosPatchDrift(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pre-flip agent lost its grant after the factory flip: %v", err)
 	}
-	if !strings.Contains(res1, "read complete") {
+	if successfulReads == 0 || !strings.Contains(res1, "read complete") {
 		t.Fatalf("pre-flip agent read did not complete: %q", res1)
 	}
 
 	env.MockLLM.resetScript(nil)
 	env.MockLLM.scriptToolTurns(readTurn(), conclude)
+	successfulReads = 0
 	agent2.Run(ctx, "read the notes")
-	res2, err := agent2.WaitWithContext(ctx)
-	if err == nil {
-		t.Fatalf("post-flip agent with an empty grant should have been denied the read, got: %q", res2)
+	_, afterErr := agent2.WaitWithContext(ctx)
+	// A read-only task can still conclude with prose after denial. Only an
+	// observed result proves that the withdrawn read capability was exercised.
+	if successfulReads != 0 || (deniedReads == 0 && afterErr == nil) {
+		t.Fatalf("post-retraction reads: successful=%d denied=%d err=%v", successfulReads, deniedReads, afterErr)
 	}
 }
 
@@ -1062,18 +1098,68 @@ func TestE2E_Session_ToolGating_DeniesUngrantedTool(t *testing.T) {
 
 // TestE2E_Session_ExtremePayload_MemoryBounds_Enforcement verifies that
 // transferring a massive payload (e.g. 10MB file content) from the VirtualStore
-// back through the Executor to the LLM does not crash the system.
+// through the executor is archived and its last page can be recovered by the model.
 func TestE2E_Session_ExtremePayload_MemoryBounds_Enforcement(t *testing.T) {
 	t.Parallel()
 
-	env := setupRealIntegrationEnv(t)
+	var source string
+	read := toolcore.ReadFileTool()
+	// The ordinary read_file handler pages long source lines before dispatch.
+	// This file-backed provider returns one complete result to exercise the
+	// executor's separate contract for a genuinely large tool response.
+	read.Execute = func(_ context.Context, args map[string]any) (string, error) {
+		path, _ := args["path"].(string)
+		if path != source && path != "big.txt" {
+			return "", errors.New("unexpected source path")
+		}
+		body, err := os.ReadFile(source)
+		return string(body), err
+	}
+	env := setupIntegrationWithReader(t, read)
+	source = filepath.Join(env.workspace, "big.txt")
 
-	// A real 10MB tool result flows read_file(big.bin) -> VirtualStore ->
-	// Executor -> model context. The turn must complete without error,
-	// panic, or truncation of the conclude marker.
+	// The tail distinguishes whole archival from successful prefix-only transfer.
+	// Capture the continuation to distinguish bounded model input from a canned answer.
+	const size = 10 << 20
+	const tail = "END-OF-PAYLOAD"
+	data := strings.Repeat("x", size-len(tail)) + tail
+	if err := os.WriteFile(source, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var observed string
+	var recalled types.ToolResult
+	var requested, concluded bool
+	env.MockLLM.observeResults = func(history []types.Message) {
+		for _, msg := range history {
+			for _, result := range msg.ToolResults {
+				switch result.ToolUseID {
+				case "read-big":
+					if requested {
+						continue
+					}
+					requested = true
+					observed = result.Content
+					_, after, ok := strings.Cut(observed, "recall_context id=\"")
+					id, _, quoted := strings.Cut(after, "\"")
+					if !ok || !quoted || id == "" || result.IsError {
+						return
+					}
+					env.MockLLM.scriptToolTurns(&types.LLMToolResponse{ToolCalls: []types.ToolCall{
+						{ID: "read-tail", Name: "recall_context", Input: map[string]any{"id": id, "offset": size - len(tail), "limit": len(tail)}},
+					}})
+				case "read-tail":
+					if concluded {
+						continue
+					}
+					concluded = true
+					recalled = result
+					env.MockLLM.scriptToolTurns(&types.LLMToolResponse{Text: "Big payload test complete"})
+				}
+			}
+		}
+	}
 	env.MockLLM.scriptToolTurns(
-		&types.LLMToolResponse{Text: "reading big", ToolCalls: []types.ToolCall{{ID: "read-big", Name: "read_file", Input: map[string]any{"path": "big.bin"}}}},
-		&types.LLMToolResponse{Text: `{"message": "Big payload test complete"}`},
+		&types.LLMToolResponse{Text: "reading big", ToolCalls: []types.ToolCall{{ID: "read-big", Name: "read_file", Input: map[string]any{"path": "big.txt"}}}},
 	)
 	req := session.TaskRequest{
 		IntentVerb: "/test",
@@ -1084,6 +1170,20 @@ func TestE2E_Session_ExtremePayload_MemoryBounds_Enforcement(t *testing.T) {
 	res, err := env.Executor.Execute(ctx, req)
 	if err != nil {
 		t.Fatalf("Execute failed on 10MB tool result: %v", err)
+	}
+	if !requested || len(observed) == 0 || len(observed) >= size/2 || !strings.Contains(observed, "recall_context") {
+		t.Fatalf("large read continuation: %d bytes, preview=%q", len(observed), observed[:min(len(observed), 240)])
+	}
+	var page struct {
+		Record struct {
+			Body string `json:"body"`
+		} `json:"record"`
+		TotalChars int `json:"total_chars"`
+		Offset     int `json:"offset"`
+		NextOffset int `json:"next_offset"`
+	}
+	if err := json.Unmarshal([]byte(recalled.Content), &page); err != nil || recalled.IsError || page.TotalChars != size || page.Offset != size-len(tail) || page.NextOffset != size || page.Record.Body != tail {
+		t.Fatalf("recall of final %d bytes: err=%v, response=%q", len(tail), err, recalled.Content[:min(len(recalled.Content), 700)])
 	}
 	if !strings.Contains(res, "Big payload test complete") {
 		t.Fatalf("Expected big-payload completion, got %q", res)

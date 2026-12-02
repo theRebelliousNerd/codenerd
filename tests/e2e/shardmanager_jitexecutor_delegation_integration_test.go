@@ -16,7 +16,9 @@ import (
 	"codeberg.org/TauCeti/mangle-go/factstore"
 	"codeberg.org/TauCeti/mangle-go/parse"
 
+	"codenerd/internal/core/shards"
 	"codenerd/internal/mangle"
+	"codenerd/internal/session"
 )
 
 func TestE2E_ShardManager_JITExecutor_GhostFactsOnPanic(t *testing.T) {
@@ -354,30 +356,51 @@ func TestE2E_ShardManager_JITExecutor_StateCorruption_Context(t *testing.T) {
 	// Implementation follows similar pattern to concurrency test
 }
 
-// TestE2E_ShardManager_JITExecutor_TemporalFailure_SlowLLM
-// Scenario: The LLM takes an excessively long time to respond during a delegated task.
-// Expected Behavior: The JITExecutor's internal timeout should trigger, aborting the task
-// and returning a specific timeout error to the ShardManager.
+// delegatedExecutor mirrors the boot adapter from ShardManager to a typed task request.
+type delegatedExecutor struct{ session.TaskExecutor }
+
+func (d delegatedExecutor) Execute(ctx context.Context, intent, task string) (string, error) {
+	return d.TaskExecutor.Execute(ctx, session.TaskRequest{IntentVerb: intent, Task: task})
+}
+
 func TestE2E_ShardManager_JITExecutor_TemporalFailure_SlowLLM(t *testing.T) {
 	t.Parallel()
-	t.Log("Testing timeout handling for slow LLM responses")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	env := setupRealIntegrationEnv(t)
+	env.MockLLM.blockCh = make(chan struct{})
+	env.MockLLM.enteredModel = make(chan struct{}, 1)
+	env.MockLLM.modelStopped = make(chan error, 1)
+	sm := shards.NewShardManager()
+	sm.SetTaskDelegator(delegatedExecutor{env.Executor})
+	t.Cleanup(sm.StopAll)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-
-	// mockTaskRequest payload designed to trigger a slow path in simulateDelegation
-	req := mockTaskRequest{IntentVerb: "/slow_task"}
-
+	done := make(chan error, 1)
 	go func() {
-		time.Sleep(20 * time.Millisecond) // Simulate slow LLM
+		_, err := sm.SpawnWithContext(ctx, "coder", "Inspect the fixture", nil)
+		done <- err
 	}()
-
-	res := simulateDelegation(ctx, req)
-	if res.Success {
-		t.Fatal("Expected slow task to timeout and fail")
+	select {
+	case <-env.MockLLM.enteredModel:
+	case err := <-done:
+		t.Fatalf("delegation returned before the model was called: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the delegated executor never reached the model")
 	}
-	if res.Error != context.DeadlineExceeded {
-		t.Fatalf("Expected DeadlineExceeded, got: %v", res.Error)
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("manager returned %v after the deadline", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("slow delegation did not return")
+	}
+	select {
+	case err := <-env.MockLLM.modelStopped:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("model stopped with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("model did not observe the deadline")
 	}
 }
 

@@ -37,7 +37,9 @@ func TestAsyncResearchLegacyRefusal(t *testing.T) {
 			t.Error("legacy diagnostic lost global ownership")
 		}
 	})
-	executor, _ := setupRaceEnvironment(t, time.Millisecond)
+	executor, _, _ := setupRaceEnvironment(t, time.Millisecond)
+	executor.SetModularTools(owned)
+	executor.SetConfig(writeTurnExecutorConfig(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	result, err := executor.ProcessWithIntent(ctx, "diagnose legacy research carrier", &perception.Intent{Verb: "/research"})
