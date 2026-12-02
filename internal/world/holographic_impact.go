@@ -16,6 +16,7 @@ import (
 
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/tools"
 )
 
 // =============================================================================
@@ -444,23 +445,12 @@ func (h *HolographicProvider) callerSpan(file, funcName string, cache *fileConte
 		return "", "", 0, 0, fmt.Errorf("empty file path")
 	}
 
-	// Resolve relative paths against workDir and verify workspace bounds (security check)
 	resolvedPath := file
 	if h.workDir != "" {
-		cleanWorkDir := filepath.Clean(h.workDir)
-		absPath := file
-		if !filepath.IsAbs(file) {
-			absPath = filepath.Join(cleanWorkDir, file)
-		} else {
-			absPath = filepath.Clean(file)
+		resolvedPath, err = tools.ResolveWorkspacePath(context.Background(), h.workDir, file)
+		if err != nil {
+			return "", "", 0, 0, fmt.Errorf("security violation: cannot resolve caller path %s: %w", file, err)
 		}
-
-		// Verify that absPath has cleanWorkDir as prefix to block path traversal
-		rel, relErr := filepath.Rel(cleanWorkDir, absPath)
-		if relErr != nil || strings.HasPrefix(rel, "..") {
-			return "", "", 0, 0, fmt.Errorf("security violation: path traversal detected: %s is outside workspace %s", file, h.workDir)
-		}
-		resolvedPath = absPath
 	} else if !filepath.IsAbs(file) {
 		return "", "", 0, 0, fmt.Errorf("cannot resolve relative path %s with empty workDir", file)
 	}

@@ -11,6 +11,7 @@ import (
 	"codenerd/internal/config"
 	working "codenerd/internal/context"
 	"codenerd/internal/core"
+	"codenerd/internal/tools"
 )
 
 // impactFixture builds a target with n same-shaped prioritized callers:
@@ -57,10 +58,14 @@ func budgetedRender(t *testing.T, h *HolographicProvider, target string, tune fu
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = set.Close() })
+	wantTarget, err := tools.ResolveWorkspacePath(context.Background(), h.workDir, target)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seen := map[string]measuredDim{}
 	decide := func(ctx context.Context, dimension, tgt string, n, mean, b int) (int, error) {
-		if tgt != target {
-			t.Errorf("decider target = %q, want %q", tgt, target)
+		if tgt != wantTarget {
+			t.Errorf("decider target = %q, want %q", tgt, wantTarget)
 		}
 		if _, ok := seen[dimension]; ok {
 			t.Fatalf("dimension %s measured twice", dimension)
@@ -220,6 +225,15 @@ func TestBudgetedCallers_DeciderFailureWithholdsBehindRemainder(t *testing.T) {
 // packages that each hold a store.go are two different files.
 func TestWorkspaceRel_SameBasenameStaysDistinct(t *testing.T) {
 	root := t.TempDir()
+	for _, rel := range []string{"internal/a/store.go", "internal/b/store.go"} {
+		file := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("package store\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h := NewHolographicProvider(nil, root)
 	a := h.workspaceRel(filepath.Join(root, "internal", "a", "store.go"))
 	b := h.workspaceRel(filepath.Join(root, "internal", "b", "store.go"))

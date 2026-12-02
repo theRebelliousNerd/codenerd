@@ -982,8 +982,14 @@ func TestHolographicContext_BinaryFileFallback(t *testing.T) {
 
 	if len(hc.PackageSiblings) != 1 {
 		t.Errorf("Expected 1 sibling, got %d", len(hc.PackageSiblings))
-	} else if hc.PackageSiblings[0] != siblingBinFile {
-		t.Errorf("Expected sibling %s, got %s", siblingBinFile, hc.PackageSiblings[0])
+	} else {
+		want, err := filepath.EvalSymlinks(siblingBinFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hc.PackageSiblings[0] != want {
+			t.Errorf("Expected sibling %s, got %s", want, hc.PackageSiblings[0])
+		}
 	}
 }
 

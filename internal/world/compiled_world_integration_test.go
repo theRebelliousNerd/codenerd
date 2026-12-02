@@ -87,7 +87,7 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	// A legacy manifest may know all hashes yet have no declaration coverage.
 	cache := NewFileCache(root)
 	for _, fixture := range files {
-		cache.markCompiledSymbols(filepath.Join(root, filepath.FromSlash(fixture.path)), compiledSymbolVersion-1)
+		cache.markCompiledSymbols(physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(fixture.path))), compiledSymbolVersion-1)
 	}
 	require.NoError(t, cache.Save())
 	migration, err := scanner.Refresh(ctx, root, db, kernel, opts)
@@ -125,7 +125,7 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	// but old deep rows cannot claim coverage under the current extractor.
 	cache = NewFileCache(root)
 	for _, fixture := range files {
-		cache.markCompiledSymbols(filepath.Join(root, filepath.FromSlash(fixture.path)), compiledSymbolVersion-1)
+		cache.markCompiledSymbols(physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(fixture.path))), compiledSymbolVersion-1)
 	}
 	require.NoError(t, cache.Save())
 	_, err = scanner.Refresh(ctx, root, db, kernel, opts)

@@ -864,8 +864,8 @@ func writeCallerRemainder(b *strings.Builder, omittedCallers, matchingEdges, sto
 // a path outside it (or with no workspace) stays as given.
 func (h *HolographicProvider) workspaceRel(path string) string {
 	if h.workDir != "" && filepath.IsAbs(path) {
-		if rel, err := filepath.Rel(h.workDir, path); err == nil && !strings.HasPrefix(rel, "..") {
-			return filepath.ToSlash(rel)
+		if resolved, err := tools.ResolveWorkspacePath(context.Background(), h.workDir, path); err == nil {
+			return types.CanonicalPath(h.workDir, resolved)
 		}
 	}
 	return filepath.ToSlash(path)
@@ -1374,9 +1374,16 @@ func (h *HolographicProvider) queryRelationshipsWithContext(ctx context.Context,
 	// still compared in canonical form.
 	canonical := types.CanonicalPath(root, filePath)
 	normalPath := strings.ToLower(canonical)
+	var requested string
+	if hc.readScope != nil {
+		requested = hc.TargetFile
+	}
 	var fileSymbols []string
 	symbolSeen := make(map[string]struct{})
-	for _, spelling := range distinctStrings(canonical, filePath, filepath.ToSlash(filePath)) {
+	for _, spelling := range distinctStrings(canonical, filePath, filepath.ToSlash(filePath), requested, filepath.ToSlash(requested)) {
+		if spelling == "" {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return
 		}
@@ -1389,7 +1396,12 @@ func (h *HolographicProvider) queryRelationshipsWithContext(ctx context.Context,
 				continue
 			}
 			factFile, _ := fact.Args[0].(string)
-			normalFactFile := strings.ToLower(types.CanonicalPath(root, factFile))
+			identity := types.CanonicalPath(root, factFile)
+			// The target spelling has already resolved through the read scope.
+			if requested != "" && (factFile == requested || factFile == filepath.ToSlash(requested)) {
+				identity = canonical
+			}
+			normalFactFile := strings.ToLower(identity)
 			if normalFactFile == "" || normalFactFile != normalPath {
 				continue
 			}

@@ -214,7 +214,7 @@ func TestIncrementalScanRefreshesOrientationForUnchangedWorldAndTrackedDocumentC
 	if err != nil {
 		t.Fatalf("tracked-document-only scan: %v", err)
 	}
-	if docChanged == nil || docChanged.Unchanged || !reflect.DeepEqual(docChanged.ChangedFiles, []string{filepath.Join(root, "README.md")}) {
+	if docChanged == nil || docChanged.Unchanged || !reflect.DeepEqual(docChanged.ChangedFiles, []string{physicalFixturePath(t, filepath.Join(root, "README.md"))}) {
 		t.Fatalf("tracked-document-only scan = %+v; want only README.md in the world delta", docChanged)
 	}
 	if docChanged.Orientation == nil || !docChanged.Orientation.Refreshed {

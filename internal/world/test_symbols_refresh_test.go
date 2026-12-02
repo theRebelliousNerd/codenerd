@@ -23,7 +23,11 @@ func TestIncrementalScanMigratesLegacyTestSymbolsWithoutFullScan(t *testing.T) {
 	}
 	// Emulate the pre-retirement manifest without changing the file.
 	cache := NewFileCache(root)
-	entry := cache.Entries[path]
+	path = physicalFixturePath(t, path)
+	entry, ok := cache.Entries[path]
+	if !ok {
+		t.Fatalf("real scan did not seed the manifest for %s", path)
+	}
 	entry.TestSymbols = false
 	cache.Entries[path] = entry
 	cache.Dirty = true

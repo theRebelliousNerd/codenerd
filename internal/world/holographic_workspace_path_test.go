@@ -270,8 +270,12 @@ func TestHolographicWorkspacePath_NonGoSiblingsAndInvalidRootDoNotUseCWD(t *test
 	}
 	t.Chdir(decoy)
 	h := NewHolographicProvider(nil, root)
+	wantSibling, err := filepath.EvalSymlinks(filepath.Join(root, "pkg/sibling.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	hc, err := h.GetContext("pkg/target.py")
-	if err != nil || !reflect.DeepEqual(hc.PackageSiblings, []string{filepath.Join(root, "pkg/sibling.py")}) {
+	if err != nil || !reflect.DeepEqual(hc.PackageSiblings, []string{wantSibling}) {
 		t.Fatalf("non-Go context used CWD: context=%+v error=%v", hc, err)
 	}
 	section := h.PromptSection(context.Background(), "pkg/target.py")
@@ -284,5 +288,58 @@ func TestHolographicWorkspacePath_NonGoSiblingsAndInvalidRootDoNotUseCWD(t *test
 	}
 	if got := invalid.PromptSection(context.Background(), "pkg/target.py"); got != "" {
 		t.Errorf("invalid configured root produced CWD evidence: %s", got)
+	}
+}
+
+func TestHolographicWorkspacePath_DotDotPrefixIsARealDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "..pkg")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	caller := filepath.Join(dir, "caller.go")
+	if err := os.WriteFile(caller, []byte("package pkg\n\nfunc Caller() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHolographicProvider(nil, root)
+	if got := h.workspaceRel(caller); got != "..pkg/caller.go" {
+		t.Errorf("fact identity = %q, want ..pkg/caller.go", got)
+	}
+	start, end, err := h.locateCallerLines(caller, "Caller", nil)
+	if err != nil || start != 3 || end != 3 {
+		t.Fatalf("caller span = %d:%d, %v, want line 3", start, end, err)
+	}
+}
+
+// physicalFixturePath returns the spelling used by filesystem-facing scanner
+// results. Keep the fixture's original root at the public scan boundary.
+func physicalFixturePath(t *testing.T, path string) string {
+	t.Helper()
+	physical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return physical
+}
+
+func TestHolographicWorkspacePath_AdmittedRequestSpellingFindsLegacyFacts(t *testing.T) {
+	root := t.TempDir()
+	writeHolographicWorkspaceFixture(t, root, "Wanted", false)
+	const requested = "./pkg/target.go"
+	q := &stubQuerier{facts: map[string][]core.Fact{
+		"code_defines": {
+			{Predicate: "code_defines", Args: []any{requested, "Wanted.WantedTarget", "/function", int64(4), int64(4)}},
+		},
+		"code_calls": {
+			{Predicate: "code_calls", Args: []any{"app.Caller", "Wanted.WantedTarget"}},
+		},
+	}}
+	h := NewHolographicProvider(q, root)
+	hc, err := h.GetContext(requested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hc.TargetPkg != "Wanted" || hc.CallGraphEdges != 1 || hc.CallerCount != 1 {
+		t.Fatalf("admitted request lost graph evidence: package=%q edges=%d callers=%d", hc.TargetPkg, hc.CallGraphEdges, hc.CallerCount)
 	}
 }

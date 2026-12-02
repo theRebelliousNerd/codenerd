@@ -214,7 +214,7 @@ func TestIncrementalScanRetiresDemotedFilesAndKeepsCoverageCurrent(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, p := range []string{"data/rows.go", "data/helper_test.go", "data/big/sample.json"} {
-		if !slices.Contains(demoted.DeletedFiles, filepath.Join(root, filepath.FromSlash(p))) {
+		if !slices.Contains(demoted.DeletedFiles, physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(p)))) {
 			t.Errorf("%s was not retired when its scope became names-only: deleted=%v", p, demoted.DeletedFiles)
 		}
 		if !hasFirstArg(demoted.RetractFacts, "file_topology", p) {

@@ -92,7 +92,7 @@ func (h *HolographicProvider) applyDirectImporters(hc *HolographicContext, fileP
 		return
 	}
 
-	self := types.CanonicalPath(h.workDir, filePath)
+	self := h.workspaceRel(filePath)
 	selfDir := filepath.ToSlash(filepath.Dir(self))
 	seen := make(map[string]struct{}, 16)
 	var importers []string
@@ -104,7 +104,7 @@ func (h *HolographicProvider) applyDirectImporters(hc *HolographicContext, fileP
 			continue
 		}
 		importer := filepath.ToSlash(h.stringArg(f.Args[0]))
-		identity := types.CanonicalPath(h.workDir, importer)
+		identity := types.SlashClean(h.workspaceRel(importer))
 		if importer == "" || identity == self {
 			continue
 		}
