@@ -384,7 +384,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List every element of one file with its line span, kind, ref, rev, signature and doc line: for Go the header (package clause, file doc, build tags, imports) and every func, method, type, const and var; for Mangle every Decl, rule, fact and query; for Markdown every section (a heading with its body and nested sections, ref \"docs/guide.md:Install > Linux\"), fenced code block and table. " +
-			"A file that does not parse is listed too, with its errors and its broken region as a syntax_error element. Pass a row's ref to get_element to see the source. C, C++, C#, Java and Rust have read-only declaration models.",
+			"A file that does not parse is listed too, with its errors and its broken region as a syntax_error element. Pass a row's ref to get_element to see the source. C, C++, C#, Java, Rust and Ruby have read-only declaration models.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
@@ -535,7 +535,7 @@ func regexElementList(lf *loadedFile, kind string) string {
 // an index (a bare registry, a file outside the walk), refs are derived from
 // the path alone.
 func canonicalRefs(ctx context.Context, rel string, model *codemodel.File) map[string]string {
-	if codemodel.IsCompiledLang(model.Language) {
+	if codemodel.IsDeclarationOnlyLang(model.Language) {
 		// The compiler-independent declaration model uses file-scoped keys.
 		// A world refresh cannot change their spelling.
 		return nil
@@ -697,7 +697,7 @@ func resolveElement(ctx context.Context, ref, path string) (*resolvedElement, er
 // the ref with the directory prefix or @file discriminator removed, or any
 // name the model's Lookup accepts.
 func lookupInFile(model *codemodel.File, rel, ref string, refs map[string]string) []*codemodel.Element {
-	if model.Language == codemodel.LangMarkdown || codemodel.IsCompiledLang(model.Language) {
+	if model.Language == codemodel.LangMarkdown || codemodel.IsDeclarationOnlyLang(model.Language) {
 		// These keys are file-scoped. Dots and @ may belong to the key and
 		// cannot identify a Go or script directory discriminator.
 		key := ref
@@ -849,7 +849,7 @@ func renderElement(re *resolvedElement, part string, full bool) (string, error) 
 			return sb.String(), nil
 		}
 	}
-	if codemodel.IsCompiledLang(re.model.Language) {
+	if codemodel.IsDeclarationOnlyLang(re.model.Language) {
 		sb.WriteString(re.model.NumberedElement(e))
 	} else {
 		sb.WriteString(re.model.NumberedLines(e.StartLine, e.EndLine))

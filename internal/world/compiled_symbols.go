@@ -4,17 +4,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
+	"strings"
 
 	"codenerd/internal/core"
 	"codenerd/internal/store"
 	"codenerd/internal/world/codemodel"
 )
 
-const compiledSymbolVersion = 2
+const compiledSymbolVersion = 4
+
+var compiledSymbolStamp = "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
 
 // compiledWorldLanguage is the fast and structure declaration projection.
 func compiledWorldLanguage(path string) bool {
-	return codemodel.IsCompiledLang(codemodel.LanguageOf(path))
+	return codemodel.IsDeclarationOnlyLang(codemodel.LanguageOf(path))
 }
 
 func compiledSymbolID(canonical string, element *codemodel.Element) string {
@@ -98,15 +102,18 @@ func staleCompiledDepths(db *store.LocalStore, root string, prior map[string]Cac
 			continue
 		}
 		canonical := canonicalScanPath(root, path)
-		if fresh := hashes[canonical]; fresh != "" && prior[path].Hash == fresh {
+		previous := prior[path]
+		fresh := hashes[canonical]
+		sameContent := fresh != "" && previous.Hash == fresh
+		if sameContent && previous.CompiledSymbolVersion == compiledSymbolVersion {
 			continue
 		}
-		old, _, err := db.LoadWorldFactsForFile(canonical, "deep")
+		old, fingerprint, err := db.LoadWorldFactsForFile(canonical, "deep")
 		if errors.Is(err, store.ErrCorruptWorldCache) {
 			corrupt = true
 		} else if err != nil {
 			return nil, nil, false, err
-		} else if len(old) == 0 {
+		} else if len(old) == 0 || (sameContent && strings.HasPrefix(fingerprint, compiledSymbolStamp)) {
 			continue
 		}
 		paths = append(paths, canonical)

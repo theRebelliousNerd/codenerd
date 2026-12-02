@@ -12,6 +12,7 @@ import (
 	"github.com/smacker/go-tree-sitter/cpp"
 	"github.com/smacker/go-tree-sitter/csharp"
 	"github.com/smacker/go-tree-sitter/java"
+	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
 )
 
@@ -19,13 +20,16 @@ import (
 // admits its member body as a new owner scope. An empty kind with Descend
 // admits a scope without claiming that the owner is a new declaration.
 type compiledDecl struct {
-	name      *sitter.Node
-	kind      Kind
-	body      *sitter.Node
-	span      *sitter.Node
-	qualifier string
-	descend   bool
-	exported  bool
+	name          *sitter.Node
+	namePrefix    *sitter.Node
+	kind          Kind
+	body          *sitter.Node
+	span          *sitter.Node
+	qualifier     string
+	ownerSuffix   string
+	absoluteOwner bool
+	descend       bool
+	exported      bool
 }
 
 type compiledClassifier func(*sitter.Node, []byte) []compiledDecl
@@ -42,6 +46,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return java.GetLanguage(), javaCompiledDecls
 	case LangRust:
 		return rust.GetLanguage(), rustCompiledDecls
+	case LangRuby:
+		return ruby.GetLanguage(), rubyDeclarations
 	}
 	return nil, nil
 }
@@ -130,19 +136,25 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 			"enum_body_declarations", "annotation_type_body", "record_body",
 			"template_declaration", "linkage_specification", "export_declaration",
 			"preproc_if", "preproc_ifdef", "preproc_else", "preproc_elif", "preproc_elifdef",
-			"foreign_mod_item":
+			"foreign_mod_item", "body_statement":
 			s.walkChildren(n, owner)
 		}
 		return
 	}
 	for _, d := range decls {
+		parent := owner
+		if d.absoluteOwner {
+			parent = ""
+		}
+		if d.ownerSuffix != "" {
+			parent = compiledOwner(parent, d.ownerSuffix)
+		}
 		if d.name == nil {
 			if d.descend && d.body != nil {
-				scope := owner
 				if d.qualifier != "" {
-					scope = compiledOwner(owner, d.qualifier)
+					parent = compiledOwner(parent, d.qualifier)
 				}
-				s.walkChildren(d.body, scope)
+				s.walkChildren(d.body, parent)
 			}
 			continue
 		}
@@ -150,10 +162,12 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 			continue
 		}
 		name := d.name.Content(s.source)
+		if d.namePrefix != nil {
+			name = d.namePrefix.Content(s.source) + " " + strings.Join(strings.Fields(name), " ")
+		}
 		if strings.TrimSpace(name) == "" {
 			continue
 		}
-		parent := owner
 		if d.qualifier != "" {
 			parent = d.qualifier
 		}
@@ -200,13 +214,17 @@ func (s *compiledScan) add(n *sitter.Node, d compiledDecl, name, key, owner stri
 	if d.body != nil && d.body.StartByte() > n.StartByte() {
 		sigEnd = int(d.body.StartByte())
 	}
+	nameStart := int(d.name.StartByte())
+	if d.namePrefix != nil {
+		nameStart = int(d.namePrefix.StartByte())
+	}
 	f := s.file
 	f.Elements = append(f.Elements, Element{
 		Key: key, Name: name, Receiver: owner, Kind: d.kind,
 		Start: start, End: end, UnitStart: start, UnitEnd: end,
-		NameStart: int(d.name.StartByte()), NameEnd: int(d.name.EndByte()),
+		NameStart: nameStart, NameEnd: int(d.name.EndByte()),
 		StartLine: f.LineOf(start), EndLine: f.LineOf(max(start, end-1)),
-		DeclLine:  f.LineOf(int(d.name.StartByte())),
+		DeclLine:  f.LineOf(nameStart),
 		Signature: strings.Join(strings.Fields(f.Source[start:sigEnd]), " "),
 		Revision:  Revision(f.Source[start:end]), Exported: d.exported,
 	})

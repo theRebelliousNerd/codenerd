@@ -33,6 +33,8 @@ func rustCompiledDecls(n *sitter.Node, source []byte) []compiledDecl {
 		d.kind, d.descend = KindInterface, true
 	case "mod_item":
 		d.kind, d.descend = KindNamespace, true
+	case "macro_definition":
+		d.kind = KindMacro
 	case "type_item", "associated_type":
 		d.kind = KindType
 	case "const_item":

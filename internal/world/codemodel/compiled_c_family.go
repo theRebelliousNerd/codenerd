@@ -40,7 +40,7 @@ func cFamilyDecls(n *sitter.Node, src []byte, cpp bool) []compiledDecl {
 		return []compiledDecl{cFamilyTag(n)}
 	case "enumerator":
 		return []compiledDecl{{name: n.ChildByFieldName("name"), kind: KindConst}}
-	case "alias_declaration":
+	case "alias_declaration", "concept_definition":
 		return []compiledDecl{{name: n.ChildByFieldName("name"), kind: KindType}}
 	case "function_definition", "declaration", "field_declaration", "type_definition":
 		return cFamilyDeclarators(n, src, cpp)
@@ -99,6 +99,10 @@ func cFamilyDeclarators(n *sitter.Node, src []byte, cpp bool) []compiledDecl {
 			qualifier = cFamilyQualifiedOwner(n, qualifier, src)
 		}
 		decl := compiledDecl{name: name, qualifier: qualifier, kind: KindVar}
+		if name.Type() == "operator_cast" {
+			decl.name = name.ChildByFieldName("type")
+			decl.namePrefix = directToken(name, "operator")
+		}
 		switch {
 		case n.Type() == "type_definition":
 			decl.kind = KindType
@@ -135,12 +139,12 @@ func cFamilyDeclaredName(n *sitter.Node, src []byte) (*sitter.Node, string, bool
 	var absolute bool
 	for n != nil {
 		switch n.Type() {
-		case "identifier", "field_identifier", "type_identifier", "destructor_name", "operator_name":
+		case "identifier", "field_identifier", "type_identifier", "destructor_name", "operator_name", "operator_cast":
 			qualifier := strings.Join(owner, ".")
 			if absolute {
 				qualifier = "::" + qualifier
 			}
-			return n, qualifier, callable
+			return n, qualifier, callable || n.Type() == "operator_cast"
 		case "qualified_identifier":
 			if scope := n.ChildByFieldName("scope"); scope != nil && scope.EndByte() > scope.StartByte() {
 				owner = append(owner, scope.Content(src))

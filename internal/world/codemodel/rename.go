@@ -23,7 +23,7 @@ func RenameSites(decl *File, key string, files []*File) ([]RenameSite, error) {
 	if decl == nil {
 		return nil, fmt.Errorf("rename needs the file that declares the name")
 	}
-	if IsCompiledLang(decl.Language) {
+	if IsDeclarationOnlyLang(decl.Language) {
 		return nil, fmt.Errorf("semantic rename is unavailable for %s declaration models", decl.Language)
 	}
 	e := decl.Element(key)

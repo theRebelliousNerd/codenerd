@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
-	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -67,11 +66,12 @@ type StructSymbol struct {
 	// A file's header element carries the fingerprint of the whole file.
 	Fingerprint string `json:"-"`
 
-	name     string
-	receiver string
-	pkg      string
-	dir      string
-	lang     string
+	startByte, endByte int
+	name               string
+	receiver           string
+	pkg                string
+	dir                string
+	lang               string
 	// bodyPreds are the predicates a Mangle statement's body reads.
 	bodyPreds []string
 }
@@ -314,29 +314,17 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		return f
 	}
 
-	line := func(p token.Pos) int { return fset.Position(p).Line }
-	// A call belongs to the innermost element whose span holds its line;
-	// calls inside a closure belong to the declaration that holds it, and
-	// calls in a package-level initializer to that var: every cobra
-	// command's RunE closure lives in one, and before 2026-09-21 those calls
-	// were never walked, so callers_of answered "tests only" for functions
-	// the CLI calls in production.
-	owner := func(l int) (id, key string) {
-		for i := range f.symbols {
-			sym := &f.symbols[i]
-			if l >= sym.StartLine && l <= sym.EndLine && sym.Kind != string(codemodel.KindSyntaxError) {
-				return sym.ID, sym.Key
-			}
-		}
-		return f.pkg + ".init", ""
-	}
+	// Calls inside closures and package initializers belong to their
+	// containing source declaration, including documented command vars.
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.Ident:
 			f.idents[x.Name]++
 		case *ast.CallExpr:
-			l := line(x.Pos())
-			caller, key := owner(l)
+			start := fset.PositionFor(x.Pos(), false).Offset
+			end := fset.PositionFor(x.End(), false).Offset
+			l := model.LineOf(start)
+			caller, key := f.callOwner(start, end)
 			switch fun := x.Fun.(type) {
 			case *ast.Ident:
 				f.calls = append(f.calls, StructCall{Caller: caller, callerKey: key, File: canonical, Line: l, Name: fun.Name})
@@ -357,6 +345,7 @@ func symbolFromElement(e *codemodel.Element, text, canonical, pkg, dir, lang str
 	sym := StructSymbol{
 		Key: e.Key, Kind: string(e.Kind), File: canonical,
 		StartLine: e.StartLine, EndLine: e.EndLine,
+		startByte: e.Start, endByte: e.End,
 		Signature: e.Signature, Doc: e.Doc, Revision: e.Revision, Exported: e.Exported,
 		Fingerprint: codemodel.Fingerprint(lang, text),
 		name:        e.Name, receiver: e.Receiver, pkg: pkg, dir: dir, lang: lang,
@@ -380,7 +369,7 @@ func symbolFromElement(e *codemodel.Element, text, canonical, pkg, dir, lang str
 
 // indexScriptFile fills one Python, TypeScript or JavaScript file from the
 // element model. Imports are resolved against the file's real directory, and
-// a call is owned by the innermost declaration whose lines hold it: a method
+// a call is owned by the innermost declaration whose bytes hold it: a method
 // sits inside its class, and the call belongs to the method.
 func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 	root := workspaceRootOf(fsPath, canonical)
@@ -420,27 +409,8 @@ func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 		}
 		f.symbols = append(f.symbols, symbolFromElement(e, model.Text(e), canonical, f.pkg, f.dir, f.lang))
 	}
-	owner := func(l int) (id, key string) {
-		bestSpan := int(^uint(0) >> 1)
-		var best *StructSymbol
-		for i := range f.symbols {
-			sym := &f.symbols[i]
-			if l < sym.StartLine || l > sym.EndLine || sym.Kind == string(codemodel.KindSyntaxError) {
-				continue
-			}
-			span := sym.EndLine - sym.StartLine
-			if span < bestSpan {
-				best = sym
-				bestSpan = span
-			}
-		}
-		if best == nil {
-			return f.pkg + ".init", ""
-		}
-		return best.ID, best.Key
-	}
 	for _, c := range model.Calls {
-		id, key := owner(c.Line)
+		id, key := f.callOwner(c.Start, c.End)
 		f.calls = append(f.calls, StructCall{
 			Caller: id, callerKey: key, File: canonical, Line: c.Line,
 			Qualifier: c.Qualifier, Name: c.Name,
@@ -448,6 +418,26 @@ func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 			TargetFile: c.TargetFile, TargetName: c.TargetName, TargetRecv: c.TargetRecv,
 		})
 	}
+}
+
+func (f *structFile) callOwner(start, end int) (id, key string) {
+	bestSpan := int(^uint(0) >> 1)
+	var best *StructSymbol
+	for i := range f.symbols {
+		sym := &f.symbols[i]
+		if start < sym.startByte || end > sym.endByte || sym.Kind == string(codemodel.KindSyntaxError) {
+			continue
+		}
+		span := sym.endByte - sym.startByte
+		if span < bestSpan {
+			best = sym
+			bestSpan = span
+		}
+	}
+	if best == nil {
+		return f.pkg + ".init", ""
+	}
+	return best.ID, best.Key
 }
 
 // workspaceRootOf recovers the workspace root from an absolute file path and
@@ -602,7 +592,7 @@ func (s *StructureIndex) Outline(ctx context.Context, path string) ([]StructSymb
 	target := s.target(path)
 	var out []StructSymbol
 	for canonical, f := range s.files {
-		if filepath.ToSlash(canonical) == target || ((dirRefs(f.lang) || codemodel.IsCompiledLang(f.lang)) && workspaceDirectory(f.dir) == target) {
+		if filepath.ToSlash(canonical) == target || ((dirRefs(f.lang) || codemodel.IsDeclarationOnlyLang(f.lang)) && workspaceDirectory(f.dir) == target) {
 			out = append(out, f.symbols...)
 		}
 	}
@@ -693,7 +683,7 @@ func (s *StructureIndex) Callers(ctx context.Context, query string) ([]StructSym
 func (s *StructureIndex) callersOfLocked(targets []StructSymbol) []StructCallerMatch {
 	names := make(map[string][]StructSymbol)
 	for _, t := range targets {
-		if !codemodel.IsCompiledLang(t.lang) {
+		if !codemodel.IsDeclarationOnlyLang(t.lang) {
 			names[t.name] = append(names[t.name], t)
 		}
 	}
@@ -804,7 +794,7 @@ func (s *StructureIndex) Callees(ctx context.Context, query string) ([]StructSym
 func noteCompiledEdgeDeficits(stats *StructureStats, targets []StructSymbol) {
 	seen := make(map[string]bool)
 	for _, target := range targets {
-		if codemodel.IsCompiledLang(target.lang) && !seen[target.File] {
+		if codemodel.IsDeclarationOnlyLang(target.lang) && !seen[target.File] {
 			seen[target.File] = true
 			stats.Deficits = append(stats.Deficits, StructDeficit{Path: target.File, Reason: "call resolution is unavailable for this language"})
 		}
@@ -816,7 +806,7 @@ func (s *StructureIndex) calleesOfLocked(targets []StructSymbol) []StructCallee 
 	byName := make(map[string][]StructSymbol)
 	for _, f := range s.files {
 		for _, sym := range f.symbols {
-			if !codemodel.IsCompiledLang(sym.lang) && callableKind(sym.Kind) {
+			if !codemodel.IsDeclarationOnlyLang(sym.lang) && callableKind(sym.Kind) {
 				byName[sym.name] = append(byName[sym.name], sym)
 			}
 		}
@@ -885,7 +875,7 @@ func (s *StructureIndex) Unreferenced(ctx context.Context, path string) ([]Struc
 	var out []StructSymbol
 	seenUnsupported := make(map[string]bool)
 	for canonical, f := range s.files {
-		if codemodel.IsCompiledLang(f.lang) && scope(canonical, f) && !seenUnsupported[f.lang] {
+		if codemodel.IsDeclarationOnlyLang(f.lang) && scope(canonical, f) && !seenUnsupported[f.lang] {
 			seenUnsupported[f.lang] = true
 			stats.Deficits = append(stats.Deficits, StructDeficit{Path: path, Reason: fmt.Sprintf("unreferenced-symbol analysis is unavailable for %s", f.lang)})
 		}

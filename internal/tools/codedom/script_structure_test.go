@@ -182,3 +182,31 @@ export function Alias() {
 		t.Fatalf("aliased call still reaches the renamed hook:\n%s", aliasCallers)
 	}
 }
+
+func TestDeclarationsAndCallOwnersOnSharedLine(t *testing.T) {
+	reg, _ := structWorkspace(t, map[string]string{
+		"worker.js": "function fromField() {} function fromMethod() {} export default class { handler = () => fromField(); other() { return fromMethod(); } }\n",
+		"same.go":   "package same\nfunc left() { goLeft() }; func right() { goRight() }\nfunc goLeft() {}; func goRight() {}\n",
+		"typed.ts":  "export abstract class Typed { actual() { return helper(); } abstract pending(): void; } function helper() {}\n",
+	})
+	for _, tc := range []struct{ path, key, snippet string }{
+		{"worker.js", "default", "export default class"},
+		{"worker.js", "default.handler", "handler = () => fromField()"},
+		{"typed.ts", "Typed", "export abstract class Typed"},
+	} {
+		if body := run(t, reg, "get_element", map[string]any{"ref": tc.path + ":" + tc.key}); !strings.Contains(body, tc.snippet) {
+			t.Errorf("source %s:%s = %s", tc.path, tc.key, body)
+		}
+	}
+	for _, tc := range []struct{ symbol, want, reject string }{
+		{"default.handler", "fromField", "fromMethod"},
+		{"default.other", "fromMethod", "fromField"},
+		{"Typed.actual", "helper", "pending"},
+		{"same.left", "goLeft", "goRight"},
+		{"same.right", "goRight", "goLeft"},
+	} {
+		if callees := run(t, reg, "callees_of", map[string]any{"symbol": tc.symbol}); !strings.Contains(callees, tc.want) || strings.Contains(callees, tc.reject) {
+			t.Errorf("callees of %s = %s", tc.symbol, callees)
+		}
+	}
+}

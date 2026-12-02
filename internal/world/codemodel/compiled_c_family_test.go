@@ -205,3 +205,39 @@ func compiledCKeys(file *File) []string {
 	}
 	return keys
 }
+
+func TestNativeConversionNamesAndVisibility(t *testing.T) {
+	for _, tc := range []struct {
+		path, source, key, name string
+		count                   int
+		exported                bool
+	}{
+		{"convert.cpp", "namespace N { struct C { explicit operator bool() const; }; C::operator bool() const { return true; } }", "N.C.operator bool", "operator bool", 2, false},
+		{"Convert.cs", "namespace N; public class C { public static explicit operator int(C value) => 0; }", "N.C.operator int", "operator int", 1, true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			file, ok := Parse(tc.path, tc.source)
+			if !ok || !file.Parsed {
+				t.Fatalf("expected clean parse: %+v", file)
+			}
+			elements := file.Lookup(tc.key)
+			if len(elements) != tc.count {
+				t.Fatalf("lookup %q = %+v, want %d from %v", tc.key, elements, tc.count, compiledCKeys(file))
+			}
+			for _, e := range elements {
+				if e.Name != tc.name || e.Exported != tc.exported || file.Source[e.NameStart:e.NameEnd] != tc.name {
+					t.Errorf("unexpected declaration: %+v", e)
+				}
+			}
+		})
+	}
+	file, _ := Parse("Convert.cs", "public class C { public const int First = 1, Second = 2; private int hidden; }")
+	for _, key := range []string{"C", "C.First", "C.Second"} {
+		if e := file.Element(key); e == nil || !e.Exported {
+			t.Errorf("explicitly public declaration %s lost visibility: %+v", key, e)
+		}
+	}
+	if e := file.Element("C.hidden"); e == nil || e.Exported {
+		t.Errorf("private declaration was absent or advertised as public: %+v", e)
+	}
+}

@@ -184,7 +184,7 @@ func parsedTarget(ctx context.Context, path, ref string) (*resolvedElement, erro
 // requireStructuralEdits keeps read-only declaration models out of every
 // structural mutator, including idempotent/no-op outcomes.
 func requireStructuralEdits(lang string) error {
-	if codemodel.IsCompiledLang(lang) {
+	if codemodel.IsDeclarationOnlyLang(lang) {
 		return fmt.Errorf("structural edits are unavailable for %s declaration models", lang)
 	}
 	return nil

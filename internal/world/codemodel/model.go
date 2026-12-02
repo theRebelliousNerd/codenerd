@@ -51,6 +51,7 @@ const (
 	KindNamespace Kind = "namespace"
 	KindField     Kind = "field"
 	KindVariant   Kind = "variant"
+	KindMacro     Kind = "macro"
 
 	KindDecl  Kind = "decl"
 	KindRule  Kind = "rule"
@@ -80,6 +81,7 @@ const (
 	LangCSharp     = "csharp"
 	LangJava       = "java"
 	LangRust       = "rust"
+	LangRuby       = "ruby"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -92,11 +94,11 @@ func IsScriptLang(lang string) bool {
 	return false
 }
 
-// IsCompiledLang reports a tree-sitter language with declaration evidence
+// IsDeclarationOnlyLang reports a tree-sitter language with declaration evidence
 // but without CodeDOM binding and structural-edit support.
-func IsCompiledLang(lang string) bool {
+func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby:
 		return true
 	}
 	return false
@@ -311,6 +313,8 @@ func LanguageOf(path string) string {
 		return LangJava
 	case ".rs":
 		return LangRust
+	case ".rb":
+		return LangRuby
 	}
 	return ""
 }
@@ -339,7 +343,7 @@ func Parse(path, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return ParseScript(path, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby:
 		return parseCompiled(path, src), true
 	}
 	return nil, false
@@ -360,7 +364,7 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby:
 		return parseCompiled(path, src), true
 	}
 	return nil, false
@@ -493,7 +497,7 @@ func (f *File) Lookup(query string) []*Element {
 	if f.Language == LangMarkdown {
 		return f.lookupMarkdown(query)
 	}
-	if IsCompiledLang(f.Language) {
+	if IsDeclarationOnlyLang(f.Language) {
 		var matches []*Element
 		for i := range f.Elements {
 			e := &f.Elements[i]

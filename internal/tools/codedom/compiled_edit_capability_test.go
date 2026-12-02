@@ -47,3 +47,17 @@ func TestCompiledLookupPreservesAnOwnerMatchingTheDirectory(t *testing.T) {
 		t.Fatalf("qualified declaration lookup = %q, %v", answer, err)
 	}
 }
+
+func TestRubyDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "class Demo\n  def value = 1\nend\n"
+	ctx, path := writeElementFixture(t, "Demo.rb", source)
+	ref := path + ":Demo.value"
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": ref, "source": "def value = 2"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for ruby") {
+		t.Fatalf("expected read-only Ruby declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed the source: %v, %v", file, err)
+	}
+}

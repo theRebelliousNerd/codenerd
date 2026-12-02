@@ -616,7 +616,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 
 // detectLanguage determines the programming language from file extension and path.
 func detectLanguage(ext, path string) string {
-	if lang := codemodel.LanguageOf("source" + ext); codemodel.IsCompiledLang(lang) {
+	if lang := codemodel.LanguageOf("source" + ext); codemodel.IsDeclarationOnlyLang(lang) {
 		return lang
 	}
 	ext = strings.ToLower(ext)
@@ -633,7 +633,6 @@ func detectLanguage(ext, path string) string {
 		".jsx":    "javascript",
 
 		".kt":  "kotlin",
-		".rb":  "ruby",
 		".php": "php",
 
 		".swift": "swift",

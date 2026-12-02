@@ -211,6 +211,7 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 		{root: projectRoot, language: codemodel.LangCPP, extensions: []string{".C", ".H", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++"}},
 		{root: projectRoot, language: codemodel.LangCSharp, extensions: []string{".cs"}},
 		{root: projectRoot, language: codemodel.LangJava, extensions: []string{".java"}},
+		{root: projectRoot, language: codemodel.LangRuby, extensions: []string{".rb"}},
 	} {
 		factory.Register(&parser)
 	}

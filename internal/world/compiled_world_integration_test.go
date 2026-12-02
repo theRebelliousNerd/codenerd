@@ -25,6 +25,7 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 		{"dotnet/Worker.cs", "/csharp", "OldCS", "namespace App { public class Worker { public int OldCS() => 1; } }\n"},
 		{"java/Worker.java", "/java", "OldJava", "package app; class Worker { int OldJava() { return 1; } }\n"},
 		{"rust/worker.rs", "/rust", "old_rust", "pub fn old_rust() -> i32 { 1 }\n"},
+		{"ruby/worker.rb", "/ruby", "old_ruby", "class Worker\n  def self.old_ruby = 1\nend\n"},
 	}
 	for _, fixture := range files {
 		writeWorkspaceFile(t, root, fixture.path, fixture.source)
@@ -119,6 +120,21 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	_, stamp, ok := strings.Cut(fp, "|")
 	require.True(t, ok, fp)
 	require.NoError(t, db.ReplaceWorldFactsForFile(javaPath, "deep", "codemodel1|"+stamp, oldFacts))
+	// Reload the manifest after the first migration. The source is unchanged,
+	// but old deep rows cannot claim coverage under the current extractor.
+	cache = NewFileCache(root)
+	for _, fixture := range files {
+		cache.markCompiledSymbols(filepath.Join(root, filepath.FromSlash(fixture.path)), compiledSymbolVersion-1)
+	}
+	require.NoError(t, cache.Save())
+	_, err = scanner.Refresh(ctx, root, db, kernel, opts)
+	require.NoError(t, err)
+	findCompiledDefinition(t, kernel, javaPath, refs[javaPath], 0)
+	retained, _, err := db.LoadWorldFactsForFile(javaPath, "deep")
+	require.NoError(t, err)
+	require.Empty(t, retained)
+	findCompiledDefinition(t, kernel, files[2].path, refs[files[2].path], 1)
+
 	reindexed, err := EnsureDeepFactsInRoot(ctx, root, []string{javaPath}, db, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, reindexed.FilesParsed)
@@ -127,10 +143,22 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	java := files[3]
 	edited := strings.Replace(java.source, java.identifier, "NewJava", 1)
 	require.NoError(t, os.WriteFile(filepath.Join(root, java.path), []byte(edited), 0o644))
+	ruby := files[5]
+	rubyAbs := filepath.Join(root, ruby.path)
+	rubyStat, err := os.Stat(rubyAbs)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(rubyAbs, []byte(strings.Replace(ruby.source, ruby.identifier, "new_ruby", 1)), 0o644))
+	require.NoError(t, os.Chtimes(rubyAbs, rubyStat.ModTime(), rubyStat.ModTime()))
 	require.NoError(t, os.Remove(filepath.Join(root, files[2].path)))
 	_, err = NewScanner().Refresh(ctx, root, db, kernel, opts)
 	require.NoError(t, err)
 	findCompiledDefinition(t, kernel, java.path, refs[java.path], 0)
+	findCompiledDefinition(t, kernel, ruby.path, refs[ruby.path], 0)
+	rubyRows, _, err := db.LoadWorldFactsForFile(ruby.path, "fast")
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(rubyRows, func(f store.WorldFactInput) bool {
+		return f.Predicate == "symbol_graph" && types.ExtractString(f.Args[0]) == ruby.path+":Worker.self.new_ruby"
+	}))
 	findCompiledDefinition(t, kernel, files[2].path, refs[files[2].path], 0)
 	rows, _, err := db.LoadWorldFactsForFile(files[2].path, "fast")
 	require.NoError(t, err)
@@ -211,6 +239,7 @@ func TestCompiledCodeElementFactsShareWorldDeclarationIdentity(t *testing.T) {
 		{"native/app_cpp.C", "app.Worker.run", "namespace app { struct Worker { int run() { return 1; } }; }\n"},
 		{"dotnet/App.cs", "App.Worker.Run", "namespace App { class Worker { int Run() => 1; } }\n"},
 		{"java/Entry.java", "Entry.value", "record Entry(int value) {}\n"},
+		{"ruby/app.rb", "App.Worker.self.run", "module App\n  class Worker\n    def self.run = 17\n  end\nend\n"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			t.Parallel()
@@ -251,4 +280,21 @@ func TestOpenCompiledFileScopeContainsOnlyObservedFile(t *testing.T) {
 			require.Equal(t, "/cpp", f.Args[2])
 		}
 	}
+}
+
+func TestOpenRubyFileScopeContainsOnlyObservedFile(t *testing.T) {
+	root := t.TempDir()
+	const path = "runtime.v2/app.rb"
+	writeWorkspaceFile(t, root, path, "module App\n  def self.run = 17\nend\n")
+	writeWorkspaceFile(t, root, "runtime.v2/unrelated.rb", "def other = 18\n")
+	scope := NewFileScope(root)
+	require.NoError(t, scope.Open(filepath.Join(root, path)))
+	require.Equal(t, []string{filepath.Join(root, filepath.FromSlash(path))}, scope.InScope)
+	facts := scope.ScopeFacts()
+	require.True(t, slices.ContainsFunc(facts, func(f core.Fact) bool {
+		return f.Predicate == "code_element" && f.Args[0] == path+":App.self.run"
+	}))
+	require.True(t, slices.ContainsFunc(facts, func(f core.Fact) bool {
+		return f.Predicate == "file_in_scope" && f.Args[0] == path && f.Args[2] == "/ruby"
+	}))
 }

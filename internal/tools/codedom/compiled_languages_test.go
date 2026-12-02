@@ -15,6 +15,7 @@ func TestCompiledLanguageDeclarationsFollowSourceThroughTools(t *testing.T) {
 		{"src/Demo.cs", "OldSharpName", "// class PhantomName {}\nclass OldSharpName { public int Value() { return 17; } }\n"},
 		{"src/Demo.java", "OldJavaName", "// class PhantomName {}\nclass OldJavaName { int value() { return 17; } }\n"},
 		{"src/demo.rs", "OldRustName", "// fn PhantomName() {}\nfn OldRustName() -> usize { 17 }\n"},
+		{"src/demo.rb", "OldRubyName", "# class PhantomName; end\nclass OldRubyName\n  def value = 17\nend\n"},
 	}
 	files := make(map[string]string)
 	for _, tc := range cases {
@@ -94,5 +95,35 @@ func TestCompiledElementReadsExactUTF8Span(t *testing.T) {
 				t.Fatalf("expected only the exact UTF-8 declaration on line 2, got:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestNativeDeclarationFormsThroughRegistry(t *testing.T) {
+	cases := []struct{ path, key, name, snippet, source string }{
+		{"src/constraint.cpp", "Readable", "Readable", "template<typename T> concept Readable", "template<typename T> concept Readable = requires(T t) { t.read(); };"},
+		{"src/convert.cpp", "Device.operator bool#2", "operator bool", "return true;", "struct Device { explicit operator bool() const; }; Device::operator bool() const { return true; }"},
+		{"src/Convert.cs", "Demo.Device.operator int", "operator int", "explicit operator int", "namespace Demo; public class Device { public static explicit operator int(Device value) => 7; }"},
+		{"src/macros.rs", "emit_value", "emit_value", "macro_rules! emit_value", "macro_rules! emit_value { () => { fn GeneratedOnly() {} }; }"},
+	}
+	files := make(map[string]string)
+	for _, tc := range cases {
+		files[tc.path] = tc.source
+	}
+	reg, _ := structWorkspace(t, files)
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			if listing := run(t, reg, "get_elements", map[string]any{"path": tc.path}); !strings.Contains(listing, tc.name) || !strings.Contains(listing, "rev ") {
+				t.Fatalf("declaration absent from listing: %s", listing)
+			}
+			if source := run(t, reg, "get_element", map[string]any{"ref": tc.path + ":" + tc.key}); !strings.Contains(source, tc.snippet) {
+				t.Fatalf("declaration has wrong source: %s", source)
+			}
+			if hits := run(t, reg, "find_symbol", map[string]any{"name": tc.name}); !strings.Contains(hits, tc.path) {
+				t.Fatalf("declaration absent from workspace lookup: %s", hits)
+			}
+		})
+	}
+	if hits := run(t, reg, "find_symbol", map[string]any{"name": "GeneratedOnly"}); strings.Contains(hits, "src/macros.rs") {
+		t.Fatalf("macro token tree became an actual function: %s", hits)
 	}
 }

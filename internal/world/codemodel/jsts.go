@@ -23,7 +23,7 @@ func (s *scrape) walkJS(n *sitter.Node) {
 		s.jsLexical(n, nil)
 	case "function_declaration", "generator_function_declaration":
 		s.jsFunc(n, s.declSpan(n), false)
-	case "class_declaration":
+	case "class_declaration", "abstract_class_declaration":
 		s.jsClass(n, s.declSpan(n))
 	case "interface_declaration":
 		s.jsInterface(n, s.declSpan(n))
@@ -45,7 +45,7 @@ func (s *scrape) walkJS(n *sitter.Node) {
 		s.inClass--
 	case "method_definition":
 		s.jsMethod(n)
-	case "public_field_definition":
+	case "public_field_definition", "field_definition":
 		s.jsField(n)
 	case "statement_block":
 		s.push(scopeBlock)
@@ -319,12 +319,15 @@ func (s *scrape) jsExportClause(n *sitter.Node, from string) {
 
 func (s *scrape) jsDefaultValue(exportNode, v *sitter.Node) {
 	switch v.Type() {
-	case "function_expression", "generator_function", "arrow_function":
+	case "function_expression", "generator_function", "arrow_function", "class":
 		s.exporting = true
 		s.exportDefault = true
-		if v.Type() == "arrow_function" {
+		switch v.Type() {
+		case "arrow_function":
 			s.jsArrow(v, exportNode, "default")
-		} else {
+		case "class":
+			s.jsClass(v, exportNode)
+		default:
 			s.jsFunc(v, exportNode, false)
 		}
 		s.exporting = false
@@ -809,6 +812,9 @@ func (s *scrape) jsField(n *sitter.Node) {
 		return
 	}
 	nameNode := field(n, "name")
+	if n.Type() == "field_definition" {
+		nameNode = field(n, "property")
+	}
 	value := field(n, "value")
 	name := s.text(nameNode)
 	if s.isFuncValue(value) && name != "" && !s.inFunction() {

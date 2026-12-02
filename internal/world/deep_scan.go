@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -107,10 +106,9 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			}
 
 			compiled := compiledWorldLanguage(canonical)
-			compiledStamp := "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
 			stampText := cachedFp
-			if compiled && strings.HasPrefix(cachedFp, compiledStamp) {
-				stampText = strings.TrimPrefix(cachedFp, compiledStamp)
+			if compiled && strings.HasPrefix(cachedFp, compiledSymbolStamp) {
+				stampText = strings.TrimPrefix(cachedFp, compiledSymbolStamp)
 			} else if compiled {
 				stampText = ""
 			}
@@ -128,7 +126,7 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			}
 			fp := formatContentFingerprint(cur, hash)
 			if compiled {
-				fp = compiledStamp + fp
+				fp = compiledSymbolStamp + fp
 			}
 			if len(cachedFacts) > 0 && !changed {
 				// Bytes match. A moved mtime still reuses the parse; write the
@@ -156,7 +154,7 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				var content []byte
 				content, parseErr = os.ReadFile(fsPath)
 				if parseErr == nil {
-					fp = compiledStamp + formatContentFingerprint(cur, hashObservedBytes(content))
+					fp = compiledSymbolStamp + formatContentFingerprint(cur, hashObservedBytes(content))
 					if strings.EqualFold(filepath.Ext(fsPath), ".rs") {
 						deepFacts, parseErr = c.mapNonGoSnapshot(fsPath, canonical, "rust", content)
 					} else {

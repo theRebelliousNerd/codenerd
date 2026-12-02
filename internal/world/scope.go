@@ -141,7 +141,7 @@ func (s *FileScope) Open(path string) error {
 		s.InboundDeps = make(map[string][]string)
 		s.FileHashes = make(map[string]string)
 
-		// C, C++, C#, and Java have no source-backed inference about what
+		// Declaration-only models have no source-backed inference about what
 		// adjacent files belong to the active file's compilation unit.
 		if !compiledWorldLanguage(absPath) || lang == codemodel.LangRust {
 			// Include sibling files of the same language type (0-hop scope)

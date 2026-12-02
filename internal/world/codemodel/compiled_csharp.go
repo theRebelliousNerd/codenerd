@@ -5,13 +5,13 @@ import sitter "github.com/smacker/go-tree-sitter"
 func csharpCompiledDecls(n *sitter.Node, src []byte) []compiledDecl {
 	name := n.ChildByFieldName("name")
 	body := n.ChildByFieldName("body")
-	decl := compiledDecl{name: name, body: body}
+	decl := compiledDecl{name: name, body: body, exported: csharpPublic(n, src)}
 	switch n.Type() {
 	case "namespace_declaration", "file_scoped_namespace_declaration":
 		decl.kind, decl.descend = KindNamespace, body != nil
 	case "class_declaration", "record_declaration":
 		decl.kind, decl.descend = KindClass, body != nil
-		if csharpToken(n, "struct") != nil {
+		if directToken(n, "struct") != nil {
 			decl.kind = KindStruct
 		}
 	case "struct_declaration":
@@ -26,6 +26,9 @@ func csharpCompiledDecls(n *sitter.Node, src []byte) []compiledDecl {
 		decl.kind = KindType
 	case "method_declaration", "constructor_declaration", "destructor_declaration":
 		decl.kind = KindMethod
+	case "conversion_operator_declaration":
+		decl.kind, decl.name = KindMethod, n.ChildByFieldName("type")
+		decl.namePrefix = directToken(n, "operator")
 	case "operator_declaration":
 		decl.kind, decl.name = KindMethod, n.ChildByFieldName("operator")
 	case "property_declaration", "indexer_declaration", "event_declaration":
@@ -34,10 +37,10 @@ func csharpCompiledDecls(n *sitter.Node, src []byte) []compiledDecl {
 			decl.body = value
 		}
 		if n.Type() == "indexer_declaration" {
-			decl.name = csharpToken(n, "this")
+			decl.name = directToken(n, "this")
 		}
 	case "field_declaration", "event_field_declaration":
-		return csharpFields(n, src)
+		return csharpFields(n, src, decl.exported)
 	case "enum_member_declaration_list":
 		return []compiledDecl{{body: n, descend: true}}
 	default:
@@ -46,7 +49,7 @@ func csharpCompiledDecls(n *sitter.Node, src []byte) []compiledDecl {
 	return []compiledDecl{decl}
 }
 
-func csharpFields(n *sitter.Node, src []byte) []compiledDecl {
+func csharpFields(n *sitter.Node, src []byte, exported bool) []compiledDecl {
 	kind := KindVar
 	var variables *sitter.Node
 	for i := 0; i < int(n.NamedChildCount()); i++ {
@@ -68,14 +71,24 @@ func csharpFields(n *sitter.Node, src []byte) []compiledDecl {
 		child := variables.NamedChild(i)
 		if child.Type() == "variable_declarator" {
 			if name := child.ChildByFieldName("name"); name != nil && !name.IsMissing() {
-				out = append(out, compiledDecl{name: name, kind: kind})
+				out = append(out, compiledDecl{name: name, kind: kind, exported: exported})
 			}
 		}
 	}
 	return out
 }
 
-func csharpToken(n *sitter.Node, token string) *sitter.Node {
+func csharpPublic(n *sitter.Node, src []byte) bool {
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		child := n.NamedChild(i)
+		if child.Type() == "modifier" && child.Content(src) == "public" {
+			return true
+		}
+	}
+	return false
+}
+
+func directToken(n *sitter.Node, token string) *sitter.Node {
 	for i := 0; i < int(n.ChildCount()); i++ {
 		if child := n.Child(i); child.Type() == token {
 			return child

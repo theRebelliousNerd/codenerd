@@ -64,7 +64,7 @@ type Resolver interface {
 // resolves it, and an import the edit made unused is dropped. res may be nil,
 // which leaves imports alone.
 func Apply(old *File, ch Change, targeted []string, res Resolver) (*Outcome, error) {
-	if IsCompiledLang(old.Language) {
+	if IsDeclarationOnlyLang(old.Language) {
 		return nil, fmt.Errorf("structural edits are unavailable for %s declaration models", old.Language)
 	}
 	if ch.Start < 0 || ch.End > len(old.Source) || ch.Start > ch.End {
