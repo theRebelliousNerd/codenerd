@@ -117,6 +117,17 @@ func (ls *LearningStore) getDB(shardType string) (*sql.DB, error) {
 	return ls.openShardDB(shardType, true)
 }
 
+var errLearningShardAbsent = errors.New("learning shard has no database")
+
+// readShardDB returns a nil database for a shard with no file.
+func (ls *LearningStore) readShardDB(shardType string) (*sql.DB, error) {
+	db, err := ls.getExistingDB(shardType)
+	if errors.Is(err, errLearningShardAbsent) {
+		return nil, nil
+	}
+	return db, err
+}
+
 // getExistingDB opens a discovered shard without creating a missing file.
 // Existing stores can still receive schema upgrades.
 func (ls *LearningStore) getExistingDB(shardType string) (*sql.DB, error) {
@@ -136,6 +147,24 @@ func (ls *LearningStore) openShardDB(shardType string, create bool) (*sql.DB, er
 	}
 	if db, ok := ls.dbs[key]; ok {
 		return db, nil
+	}
+
+	if !create {
+		// Lstat distinguishes a missing file from a dangling link. Verify
+		// the storage directory separately so its loss is still an error.
+		if _, err := os.Lstat(dbPath); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("inspect learning database for %s: %w", shardType, err)
+			}
+			dir, err := os.Stat(ls.basePath)
+			if err != nil {
+				return nil, fmt.Errorf("inspect learnings directory: %w", err)
+			}
+			if !dir.IsDir() {
+				return nil, fmt.Errorf("learnings path is not a directory: %s", ls.basePath)
+			}
+			return nil, fmt.Errorf("%w for shard %s", errLearningShardAbsent, shardType)
+		}
 	}
 
 	logging.StoreDebug("Opening learning database for shard=%s at %s", shardType, dbPath)
@@ -374,8 +403,8 @@ func (ls *LearningStore) Load(shardType string) ([]types.ShardLearning, error) {
 	timer := logging.StartTimer(logging.CategoryStore, "LearningStore.Load")
 	defer timer.Stop()
 
-	db, err := ls.getDB(shardType)
-	if err != nil {
+	db, err := ls.readShardDB(shardType)
+	if err != nil || db == nil {
 		return nil, err
 	}
 
@@ -424,8 +453,8 @@ func (ls *LearningStore) LoadByPredicate(shardType, predicate string) ([]types.S
 	timer := logging.StartTimer(logging.CategoryStore, "LearningStore.LoadByPredicate")
 	defer timer.Stop()
 
-	db, err := ls.getDB(shardType)
-	if err != nil {
+	db, err := ls.readShardDB(shardType)
+	if err != nil || db == nil {
 		return nil, err
 	}
 
@@ -549,14 +578,22 @@ func (ls *LearningStore) GetStats(shardType string) (map[string]any, error) {
 	timer := logging.StartTimer(logging.CategoryStore, "LearningStore.GetStats")
 	defer timer.Stop()
 
-	db, err := ls.getDB(shardType)
+	db, err := ls.readShardDB(shardType)
 	if err != nil {
 		return nil, err
 	}
 
-	logging.StoreDebug("Computing learning statistics for shard=%s", shardType)
+	predicateCounts := make(map[string]int64)
+	stats := map[string]any{
+		"total_learnings": int64(0),
+		"avg_confidence":  float64(0),
+		"by_predicate":    predicateCounts,
+	}
+	if db == nil {
+		return stats, nil
+	}
 
-	stats := make(map[string]any)
+	logging.StoreDebug("Computing learning statistics for shard=%s", shardType)
 
 	// Every Scan and the Query below used to be unchecked. A shard whose
 	// learnings table was missing, locked or schema-drifted reported
@@ -580,7 +617,6 @@ func (ls *LearningStore) GetStats(shardType string) (map[string]any, error) {
 	stats["avg_confidence"] = avgConfidence.Float64
 
 	// Count by predicate
-	predicateCounts := make(map[string]int64)
 	rows, err := db.Query(`SELECT fact_predicate, COUNT(*) FROM learnings GROUP BY fact_predicate`)
 	if err != nil {
 		return nil, fmt.Errorf("group learnings by predicate for shard %s: %w", shardType, err)
@@ -597,7 +633,6 @@ func (ls *LearningStore) GetStats(shardType string) (map[string]any, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate learning predicate counts for shard %s: %w", shardType, err)
 	}
-	stats["by_predicate"] = predicateCounts
 
 	logging.StoreDebug("Learning stats for shard=%s: total=%d, avg_confidence=%.2f", shardType, total, avgConfidence.Float64)
 	return stats, nil

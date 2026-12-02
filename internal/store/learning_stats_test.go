@@ -1,6 +1,9 @@
 package store
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -11,25 +14,100 @@ import (
 // exactly what a healthy shard that has learned nothing reports. "Nothing
 // learned yet" and "the learning store is broken" are opposite conclusions.
 
-func TestLearningStore_GetStats_EmptyShardIsNotAnError(t *testing.T) {
-	ls, err := NewLearningStore(t.TempDir())
+func TestLearningStore_ReadEmptyShardDoesNotMaterializeDatabase(t *testing.T) {
+	dir := t.TempDir()
+	ls, err := NewLearningStore(dir)
 	if err != nil {
-		t.Fatalf("new learning store: %v", err)
+		t.Fatal(err)
 	}
-	defer ls.Close()
+	t.Cleanup(func() { ls.Close() })
 
-	stats, err := ls.GetStats("coder")
+	checkEmpty := func(ls *LearningStore) {
+		t.Helper()
+		if learnings, err := ls.Load("CoDeR"); err != nil || learnings != nil {
+			t.Fatalf("empty Load = %v, %v", learnings, err)
+		}
+		if learnings, err := ls.LoadByPredicate("coder", "approach_learned"); err != nil || learnings != nil {
+			t.Fatalf("empty LoadByPredicate = %v, %v", learnings, err)
+		}
+		want := map[string]any{
+			"total_learnings": int64(0),
+			"avg_confidence":  float64(0),
+			"by_predicate":    map[string]int64{},
+		}
+		if stats, err := ls.GetStats("coder"); err != nil || !reflect.DeepEqual(stats, want) {
+			t.Fatalf("empty GetStats = %#v, %v; want %#v", stats, err, want)
+		}
+	}
+	checkEmpty(ls)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("reads changed the empty shard directory: %v, %v", entries, err)
+	}
+
+	// Create the same shard through the writer, then reopen a persisted empty DB.
+	if err := ls.Save("coder", "approach_learned", []any{"pattern"}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if learnings, err := ls.LoadByPredicate("coder", "approach_learned"); err != nil || len(learnings) != 1 {
+		t.Fatalf("saved LoadByPredicate = %v, %v", learnings, err)
+	}
+	db, err := ls.getDB("coder")
 	if err != nil {
-		t.Fatalf("a shard with no learnings must not be an error: %v", err)
+		t.Fatal(err)
 	}
-	if stats["total_learnings"].(int64) != 0 {
-		t.Errorf("expected zero learnings, got %v", stats["total_learnings"])
+	if _, err := db.Exec("DELETE FROM learnings"); err != nil {
+		t.Fatal(err)
 	}
-	// AVG over an empty table is NULL. Scanning it into a bare float64 fails,
-	// and that failure used to be dropped.
-	if stats["avg_confidence"].(float64) != 0 {
-		t.Errorf("expected zero average confidence, got %v", stats["avg_confidence"])
+	if err := ls.Close(); err != nil {
+		t.Fatal(err)
 	}
+	reopened, err := NewLearningStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	checkEmpty(reopened)
+}
+
+func TestLearningStore_ReadsReportUnavailableShard(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shards")
+	ls, err := NewLearningStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ls.Close() })
+	if err := os.WriteFile(filepath.Join(dir, "corrupt_learnings.db"), []byte("not a database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "directory_learnings.db"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	checkError := func(shard string) {
+		t.Helper()
+		if result, err := ls.Load(shard); err == nil || result != nil {
+			t.Errorf("Load(%q) = %v, %v", shard, result, err)
+		}
+		if result, err := ls.LoadByPredicate(shard, "approach_learned"); err == nil || result != nil {
+			t.Errorf("LoadByPredicate(%q) = %v, %v", shard, result, err)
+		}
+		if result, err := ls.GetStats(shard); err == nil || result != nil {
+			t.Errorf("GetStats(%q) = %v, %v", shard, result, err)
+		}
+	}
+	checkError("corrupt")
+	checkError("directory")
+	checkError("../invalid")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	checkError("missing-directory")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkError("never-created")
 }
 
 func TestLearningStore_GetStats_ReportsRealCounts(t *testing.T) {
