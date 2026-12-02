@@ -139,16 +139,77 @@ def sanitize_go_source(source: str) -> str:
     return ''.join(chars)
 
 
-def matching_brace(source: str, opening: int) -> int:
+def matching_delimiter(source: str, opening: int, left: str, right: str) -> int:
     depth = 0
     for i in range(opening, len(source)):
-        if source[i] == '{':
+        if source[i] == left:
             depth += 1
-        elif source[i] == '}':
+        elif source[i] == right:
             depth -= 1
             if depth == 0:
                 return i + 1
     return len(source)
+
+
+def matching_brace(source: str, opening: int) -> int:
+    return matching_delimiter(source, opening, '{', '}')
+
+
+def statement_operands(source: str, start: int) -> str:
+    """Read operands through nested expressions and continued lines."""
+    closers = []
+    opening = {'(': ')', '[': ']', '{': '}'}
+    previous = ""
+    end = start
+    for end in range(start, len(source)):
+        char = source[end]
+        if char in opening:
+            closers.append(opening[char])
+        elif char in ")]}":
+            if not closers or char != closers[-1]:
+                break
+            closers.pop()
+        elif not closers and (char == ';' or (char == '\n' and previous != ",")):
+            break
+        if not char.isspace():
+            previous = char
+    else:
+        end = len(source)
+    return source[start:end]
+
+
+def split_operands(operands: str):
+    """Yield comma-separated operands outside nested expressions."""
+    depth = 0
+    start = 0
+    for index, char in enumerate(operands):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == ',' and depth == 0:
+            yield operands[start:index].strip()
+            start = index + 1
+    yield operands[start:].strip()
+
+
+def transfers_object(scope: str, var_name: str) -> bool:
+    for returned in re.finditer(r'\breturn\b[^\S\n]*', scope):
+        operands = statement_operands(scope, returned.end())
+        for operand in split_operands(operands):
+            if operand == var_name:
+                return True
+            # The return may directly construct a holder with a keyed field.
+            literal = re.fullmatch(r'&?(?:\w+\.)?\w+\s*\{(.*)\}', operand, re.S)
+            if literal:
+                for field in split_operands(literal.group(1)):
+                    key, sep, value = field.partition(':')
+                    if sep and key.strip().isidentifier() and value.strip() == var_name:
+                        return True
+    for stored in re.finditer(r'\b\w+(?:\.\w+|\[[^\]\n]+\])\s*=\s*(?!=)', scope):
+        if statement_operands(scope, stored.end()).strip() == var_name:
+            return True
+    return False
 
 
 def go_functions(source: str) -> List[GoFunction]:
@@ -220,7 +281,7 @@ class ExecutionAuditor:
         # pattern: (creation_regex, required_methods, severity)
         "Orchestrator": (
             r'^\s*(?:var\s+)?((?:\w+\s*,\s*)*\w+)\s*:?=\s*\w*\.?NewOrchestrator\s*\(',
-            ["Run", "Start"],
+            ["Run", "Start", "StartKernelListener"],
             Severity.ERROR
         ),
         "Server": (
@@ -373,58 +434,33 @@ class ExecutionAuditor:
                     function = enclosing_function(functions, match.start())
                     if function is None:
                         continue
-                    scope = source[function.start:function.end]
                     if pattern_name == "Context":
-                        raw_vars = [match.group(2)]
+                        var_name = match.group(2)
                     else:
-                        raw_vars = [v.strip() for v in match.group(1).split(",")]
-                    var_names = [v for v in raw_vars if v and v != "_" and v != "var"]
-                    if not var_names:
+                        var_name = match.group(1).split(",", 1)[0].strip()
+                    if var_name in {"_", "var"}:
                         continue
-                    line_num = source[:match.start()].count('\n') + 1
+                    line_num = source[:match.start(1)].count('\n') + 1
+                    creation = source[match.end() - 1:function.end]
+                    creation_end = matching_delimiter(creation, 0, '(', ')')
+                    after_creation = creation[creation_end:]
+                    # Match this local as the receiver, not a field of another object.
+                    local = rf'(?<![\w.]){re.escape(var_name)}\b'
 
-                    method_found = False
-                    for var_name in var_names:
-                        escaped = re.escape(var_name)
-                        for method in required_methods:
-                            if pattern_name == "Context":
-                                call_pattern = rf'\b{escaped}\s*\('
-                            elif method.startswith('.'):
-                                channel = re.escape(method[1:])
-                                call_pattern = (
-                                    rf'<-\s*\b{escaped}\.{channel}\b'
-                                    rf'|\brange\s+\b{escaped}\.{channel}\b'
-                                )
-                            else:
-                                call_pattern = rf'\b{escaped}\.{re.escape(method)}\b\s*\('
-                            if re.search(call_pattern, scope):
-                                method_found = True
-                                break
-                        if method_found:
-                            break
-                    if method_found:
+                    if pattern_name == "Context":
+                        call_pattern = rf'{local}\s*\('
+                    elif required_methods[0].startswith('.'):
+                        channel = re.escape(required_methods[0][1:])
+                        call_pattern = rf'(?:<-\s*|\brange\s+){local}\.{channel}\b'
+                    else:
+                        methods = '|'.join(map(re.escape, required_methods))
+                        call_pattern = rf'{local}\.(?:{methods})\s*\('
+                    if re.search(call_pattern, after_creation):
                         continue
 
-                    after_creation = source[match.end():function.end]
-                    ownership_transferred = False
-                    for var_name in var_names:
-                        escaped = re.escape(var_name)
-                        returned = re.search(
-                            rf'\breturn\b[\s\S]{{0,300}}?\b{escaped}\b',
-                            after_creation,
-                        )
-                        stored = re.search(
-                            rf'\b\w+(?:\.\w+|\[[^\]]+\])\s*=\s*\b{escaped}\b'
-                            rf'|\b\w+\s*:\s*\b{escaped}\b',
-                            after_creation,
-                        )
-                        if returned or stored:
-                            ownership_transferred = True
-                            break
-                    if ownership_transferred:
+                    if transfers_object(after_creation, var_name):
                         continue
 
-                    var_name = var_names[0]
                     first_method = required_methods[0]
                     if pattern_name == "Context":
                         suggestion = f"Call {var_name}() or defer {var_name}()"

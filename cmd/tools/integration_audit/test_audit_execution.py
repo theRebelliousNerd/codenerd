@@ -120,19 +120,59 @@ func build() {
         self.assertEqual(len(auditor.result.findings), 1)
         self.assertEqual(auditor.result.findings[0].severity, audit.Severity.ERROR)
 
-    def test_constructor_multi_return_tracks_object_not_error_and_start_prefix(self):
+    def test_constructor_multi_return_recognizes_orchestrator_kernel_listener(self):
         root = self.make_workspace()
         source = """package p
 func build() {
     orch, err := NewOrchestrator()
     _ = err
-    orch.StartKernelListener()
+    go orch.StartKernelListener(ctx, period)
 }
 """
         path = write_go(root, "internal/p/orchestrator.go", source)
         auditor = audit.ExecutionAuditor(str(root))
         auditor._audit_object_execution([path])
         self.assertEqual(auditor.result.findings, [])
+
+    def test_constructor_requires_lifecycle_evidence_from_the_created_object(self):
+        root = self.make_workspace()
+        for evidence in (
+            "err.Start()",
+            "return err",
+            "ctx.failure = err",
+            "ctx.orch.StartKernelListener()",
+            "orch.StartupStatus()",
+            "// orch.StartKernelListener()",
+            'log("orch.StartKernelListener()")',
+        ):
+            with self.subTest(evidence=evidence):
+                source = f"""package p
+func build() {{
+    orch, err := NewOrchestrator()
+    {evidence}
+}}
+"""
+                path = write_go(root, "internal/p/orchestrator.go", source)
+                auditor = audit.ExecutionAuditor(str(root))
+                auditor._audit_object_execution([path])
+                self.assertEqual(len(auditor.result.findings), 1)
+                finding = auditor.result.findings[0]
+                self.assertEqual(finding.line, 3)
+                self.assertIn("Orchestrator 'orch'", finding.message)
+
+    def test_start_on_previous_value_does_not_satisfy_reassignment(self):
+        root = self.make_workspace()
+        source = """package p
+func replace(orch *Orchestrator) {
+    orch.Start()
+    orch = NewOrchestrator(config{})
+}
+"""
+        path = write_go(root, "internal/p/orchestrator.go", source)
+        auditor = audit.ExecutionAuditor(str(root))
+        auditor._audit_object_execution([path])
+        self.assertEqual(len(auditor.result.findings), 1)
+        self.assertEqual(auditor.result.findings[0].line, 4)
 
     def test_constructor_assigned_directly_to_field_is_not_local_creation(self):
         root = self.make_workspace()
@@ -159,6 +199,36 @@ func build() message {
         auditor = audit.ExecutionAuditor(str(root))
         auditor._audit_object_execution([path])
         self.assertEqual(auditor.result.findings, [])
+
+    def test_constructor_ownership_requires_the_object_as_an_operand(self):
+        root = self.make_workspace()
+        cases = (
+            ("if err != nil { return err }; log.Print(orch)", False),
+            ("if err != nil {\n return err\n }\n log.Print(orch)", False),
+            ("return orch.Err()", False),
+            ("state.err = orch.Err()", False),
+            ("state.err = orch.errors[0]", False),
+            ("return message{orchestrator: orch.Err()}", False),
+            ("return wrap(message{orchestrator: orch})", False),
+            ("return report(err, orch), err", False),
+            ("return report(err, orch), orch", True),
+            ("return orch,\n err", True),
+            ("state.orch =\n orch", True),
+            ("state.objects[index] = orch", True),
+            ("return &pkg.message{\n orchestrator: orch,\n }, err", True),
+        )
+        for evidence, transferred in cases:
+            with self.subTest(evidence=evidence):
+                source = f"""package p
+func build() {{
+    orch, err := NewOrchestrator()
+    {evidence}
+}}
+"""
+                path = write_go(root, "internal/p/orchestrator.go", source)
+                auditor = audit.ExecutionAuditor(str(root))
+                auditor._audit_object_execution([path])
+                self.assertEqual(len(auditor.result.findings), 0 if transferred else 1)
 
     def test_goroutine_check_uses_actual_enclosing_function_and_tea_cmd(self):
         root = self.make_workspace()
