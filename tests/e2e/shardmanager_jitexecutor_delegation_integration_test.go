@@ -19,6 +19,7 @@ import (
 	"codenerd/internal/core/shards"
 	"codenerd/internal/mangle"
 	"codenerd/internal/session"
+	"codenerd/internal/types"
 )
 
 func TestE2E_ShardManager_JITExecutor_GhostFactsOnPanic(t *testing.T) {
@@ -93,69 +94,6 @@ func TestE2E_ShardManager_JITExecutor_ContextCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Context cancellation timed out")
 	}
-}
-
-func TestE2E_ShardManager_JITExecutor_HollowAgentDelegation(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing hollow agent delegation")
-}
-
-func TestE2E_ShardManager_JITExecutor_ResourceExhaustion(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing resource exhaustion across boundary")
-}
-
-func TestE2E_ShardManager_JITExecutor_DelegationCycle(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing delegation cycle detection")
-}
-
-func TestE2E_ShardManager_JITExecutor_NilKernelFallback(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing fallback when kernel is unexpectedly nil")
-}
-
-func TestE2E_ShardManager_JITExecutor_PriorityInversion(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing priority preservation across boundary")
-}
-
-func TestE2E_ShardManager_JITExecutor_MalformedIntentVerb(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing malformed intent verb propagation")
-}
-
-func TestE2E_ShardManager_JITExecutor_MissingToolConfig(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing missing tool config degradation")
-}
-
-func TestE2E_ShardManager_JITExecutor_CrossBoundaryLogging(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing error bubbling with trace context")
-}
-
-func TestE2E_ShardManager_JITExecutor_RepeatedHollowSpawns(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping long-running repeated spawns test in short mode")
-	}
-	t.Parallel()
-	t.Log("Testing repeated hollow spawns for memory leaks")
-}
-
-func TestE2E_ShardManager_JITExecutor_PartialPipelineFailure(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing state preservation on partial pipeline failure")
-}
-
-func TestE2E_ShardManager_JITExecutor_EndToEndDataIntegrity(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing data integrity across subsystem boundary")
-}
-
-func TestE2E_ShardManager_JITExecutor_MultiTurnStateAccumulation(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing multi-turn state accumulation without ghost facts")
 }
 
 // Detailed Test Scenarios Start Here
@@ -346,21 +284,135 @@ func TestE2E_ShardManager_JITExecutor_StateCorruption_Kernel(t *testing.T) {
 	}
 }
 
-// TestE2E_ShardManager_JITExecutor_StateCorruption_Context
-// Scenario: Context keys are modified during a long-running delegation.
-// Expected Behavior: The JITExecutor uses a cloned context or explicitly extracts
-// keys at startup, ignoring subsequent mutations.
-func TestE2E_ShardManager_JITExecutor_StateCorruption_Context(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing context value immutability during delegation")
-	// Implementation follows similar pattern to concurrency test
-}
-
 // delegatedExecutor mirrors the boot adapter from ShardManager to a typed task request.
 type delegatedExecutor struct{ session.TaskExecutor }
 
 func (d delegatedExecutor) Execute(ctx context.Context, intent, task string) (string, error) {
 	return d.TaskExecutor.Execute(ctx, session.TaskRequest{IntentVerb: intent, Task: task})
+}
+
+// The earlier log-only scenario names are consolidated here into checks
+// that enter the real ShardManager and, when wired, the real JIT executor.
+// Cycles, priority inversion, resource exhaustion, streaming, campaign and
+// TDD behavior need independent fixtures. These cases do not exercise them.
+func TestE2E_ShardManager_JITExecutor_DelegatedResultBoundary(t *testing.T) {
+	t.Run("missing delegation backend", func(t *testing.T) {
+		sm := shards.NewShardManager()
+		t.Cleanup(sm.StopAll)
+		id, err := sm.SpawnAsyncWithContext(t.Context(), "researcher", "Read the fixture", nil)
+		if id != "" || err == nil || !strings.Contains(err.Error(), "no task delegator wired") || sm.GetActiveShardCount() != 0 {
+			t.Fatalf("unwired delegation admitted a worker: id=%q err=%v active=%d", id, err, sm.GetActiveShardCount())
+		}
+	})
+	t.Run("malformed intent and hollow completion are propagated", func(t *testing.T) {
+		env, sm := newDelegatedShardFixture(t, "Claimed completion without a write")
+		invalid, err := sm.SpawnWithContext(t.Context(), "not a persona", "Read the fixture", nil)
+		if invalid != "" || err == nil || !strings.Contains(err.Error(), "invalid intent verb") {
+			t.Fatalf("invalid input reached successful delegation: output=%q err=%v", invalid, err)
+		}
+		out, err := sm.SpawnWithContext(t.Context(), "coder", "Correct the fixture", nil)
+		if out != "" || err == nil || !strings.Contains(err.Error(), "hollow success blocked") ||
+			sm.GetActiveShardCount() != 0 || env.MockLLM.idx == 0 {
+			t.Fatalf("hollow report did not reach the real caller: output=%q err=%v active=%d", out, err, sm.GetActiveShardCount())
+		}
+	})
+	t.Run("local read receipt and result are correlated", func(t *testing.T) {
+		env, sm := newDelegatedShardFixture(t)
+		observed := make(chan string, 1)
+		env.MockLLM.observeResults = func(history []types.Message) {
+			for _, msg := range history {
+				for _, result := range msg.ToolResults {
+					if result.ToolUseID == "shard-fixture-read" && !result.IsError {
+						select {
+						case observed <- result.Content:
+						default:
+						}
+					}
+				}
+			}
+		}
+		env.MockLLM.scriptToolTurns(&types.LLMToolResponse{ToolCalls: []types.ToolCall{{
+			ID: "shard-fixture-read", Name: "read_file", Input: map[string]any{"path": "notes.txt"},
+		}}}, &types.LLMToolResponse{Text: "Fixture read completed."})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		id, err := sm.SpawnAsyncWithContext(ctx, "researcher", "Read notes.txt", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := waitDelegatedShardResult(t, ctx, sm, id)
+		if result.Error != nil || result.ShardID != id || result.Outcome != "/unverified" || !strings.Contains(result.Result, "Fixture read completed.") {
+			t.Fatalf("unexpected delegated read result: %+v", result)
+		}
+		select {
+		case content := <-observed:
+			if !strings.Contains(content, "fixture for notes.txt") {
+				t.Fatalf("model received unexpected file contents: %q", content)
+			}
+		default:
+			t.Fatal("model never received the actual local read")
+		}
+		if _, again := sm.GetResult(id); again || sm.GetActiveShardCount() != 0 {
+			t.Fatal("completed worker or consumed result stayed active")
+		}
+	})
+	t.Run("cancel admitted worker and observe its terminal error", func(t *testing.T) {
+		env, sm := newDelegatedShardFixture(t)
+		env.MockLLM.blockCh = make(chan struct{})
+		env.MockLLM.enteredModel = make(chan struct{}, 1)
+		env.MockLLM.modelStopped = make(chan error, 1)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		owned, cancelOwned := context.WithCancel(ctx)
+		defer cancelOwned()
+		id, err := sm.SpawnAsyncWithContext(owned, "researcher", "Read the fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-env.MockLLM.enteredModel:
+		case <-ctx.Done():
+			t.Fatal("worker did not enter the model")
+		}
+		cancelOwned()
+		result := waitDelegatedShardResult(t, ctx, sm, id)
+		if result.Outcome != "/failed" || !errors.Is(result.Error, context.Canceled) || sm.GetActiveShardCount() != 0 {
+			t.Fatalf("canceled worker has the wrong terminal state: %+v active=%d", result, sm.GetActiveShardCount())
+		}
+		select {
+		case err := <-env.MockLLM.modelStopped:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("model stopped with %v", err)
+			}
+		default:
+			t.Fatal("worker recorded terminal state before it drained its model call")
+		}
+	})
+}
+
+func newDelegatedShardFixture(t *testing.T, responses ...string) (*realTestEnv, *shards.ShardManager) {
+	t.Helper()
+	env := setupRealIntegrationEnv(t, responses...)
+	sm := shards.NewShardManager()
+	sm.SetTaskDelegator(delegatedExecutor{env.Executor})
+	t.Cleanup(sm.StopAll)
+	return env, sm
+}
+
+func waitDelegatedShardResult(t *testing.T, ctx context.Context, sm *shards.ShardManager, id string) types.ShardResult {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if result, ok := sm.GetResult(id); ok {
+			return result
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("shard %q did not reach a terminal result: %v", id, ctx.Err())
+		case <-tick.C:
+		}
+	}
 }
 
 func TestE2E_ShardManager_JITExecutor_TemporalFailure_SlowLLM(t *testing.T) {
@@ -404,42 +456,6 @@ func TestE2E_ShardManager_JITExecutor_TemporalFailure_SlowLLM(t *testing.T) {
 	}
 }
 
-// TestE2E_ShardManager_JITExecutor_TemporalFailure_Deadlock
-// Scenario: A delegated task attempts to acquire a lock already held by the ShardManager.
-// Expected Behavior: The system must either prevent cyclic lock acquisition or timeout
-// gracefully rather than deadlocking the entire session.
-func TestE2E_ShardManager_JITExecutor_TemporalFailure_Deadlock(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing deadlock prevention across the delegation boundary")
-}
-
-// TestE2E_ShardManager_JITExecutor_TemporalFailure_ContextCancelMidStream
-// Scenario: The context is cancelled while the JITExecutor is streaming results back.
-// Expected Behavior: The streaming goroutine must exit immediately, closing channels
-// to prevent memory leaks.
-func TestE2E_ShardManager_JITExecutor_TemporalFailure_ContextCancelMidStream(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing clean exit when context cancelled during streaming")
-}
-
-// TestE2E_ShardManager_JITExecutor_CascadingFailure_PanicRecovery
-// Scenario: A panic occurs deep within the delegated JITExecutor.
-// Expected Behavior: The panic must be caught by a defer block, translated into a
-// standard error, and returned to the ShardManager without crashing the host process.
-func TestE2E_ShardManager_JITExecutor_CascadingFailure_PanicRecovery(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing panic recovery translation across boundary")
-}
-
-// TestE2E_ShardManager_JITExecutor_CascadingFailure_MalformedPiggyback
-// Scenario: The LLM returns a malformed Piggyback control packet (invalid JSON).
-// Expected Behavior: The transducer should catch the parsing error. It should NOT
-// crash the JITExecutor, but instead trigger a repair loop or return a degradation error.
-func TestE2E_ShardManager_JITExecutor_CascadingFailure_MalformedPiggyback(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing resilience to malformed Piggyback payloads")
-}
-
 // TestE2E_ShardManager_JITExecutor_Recovery_SubsequentTurn
 // Scenario: Turn 1 experiences a failure (e.g., timeout). Turn 2 executes immediately after.
 // Expected Behavior: Turn 2 must succeed as if Turn 1 never happened. State from the failed
@@ -462,70 +478,7 @@ func TestE2E_ShardManager_JITExecutor_Recovery_SubsequentTurn(t *testing.T) {
 	}
 }
 
-// TestE2E_ShardManager_JITExecutor_Recovery_MissingConfig
-// Scenario: A delegated task fails because the agent's tool config is missing.
-// A recovery mechanism re-syncs the config and retries.
-// Expected Behavior: The subsequent retry should succeed using the newly synced config.
-func TestE2E_ShardManager_JITExecutor_Recovery_MissingConfig(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing recovery via dynamic config re-sync")
-}
-
 // Additional Contract Violation Scenarios
-
-// TestE2E_ShardManager_JITExecutor_Contract_IntentFormat
-// Scenario: The IntentVerb passed from ShardManager to JITExecutor is not normalized.
-// Expected Behavior: JITExecutor must reject the malformed intent or normalize it internally,
-// rather than using it to query the fact store directly, which could lead to injection.
-func TestE2E_ShardManager_JITExecutor_Contract_IntentFormat(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing strict intent formatting contract")
-}
-
-// TestE2E_ShardManager_JITExecutor_Contract_ResultType
-// Scenario: JITExecutor returns a non-standard result struct.
-// Expected Behavior: ShardManager's type assertions must handle unexpected types gracefully
-// rather than panicking on interface conversion.
-func TestE2E_ShardManager_JITExecutor_Contract_ResultType(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing defensive type assertion on returned results")
-}
-
-// TestE2E_ShardManager_JITExecutor_Contract_CapabilityEnforcement
-// Scenario: A delegated task attempts an action not in its capability allowlist.
-// Expected Behavior: The Mangle kernel must reject the action via permitted/3 rules.
-// The JITExecutor must surface this rejection as a clear permission error.
-func TestE2E_ShardManager_JITExecutor_Contract_CapabilityEnforcement(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing capability enforcement at the execution boundary")
-}
-
-// TestE2E_ShardManager_JITExecutor_ResourceExhaustion_FactFlood
-// Scenario: A delegated task attempts to assert 100,000 unique facts.
-// Expected Behavior: The kernel's spreading activation budget must trip, preventing OOM
-// and terminating the task with a budget exhaustion error.
-func TestE2E_ShardManager_JITExecutor_ResourceExhaustion_FactFlood(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing memory budget enforcement against fact floods")
-}
-
-// TestE2E_ShardManager_JITExecutor_EndToEnd_CampaignPhase
-// Scenario: Tracing a request through a full campaign phase delegation.
-// Expected Behavior: Context, intent, and state must remain consistent across
-// Campaign -> ShardManager -> JITExecutor -> LLM -> JITExecutor -> ShardManager -> Campaign.
-func TestE2E_ShardManager_JITExecutor_EndToEnd_CampaignPhase(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing end-to-end data integrity during campaign delegation")
-}
-
-// TestE2E_ShardManager_JITExecutor_EndToEnd_TDDLoop
-// Scenario: A delegated task triggers a TDD loop that cycles multiple times before succeeding.
-// Expected Behavior: The intermediate failures must not bubble up to the ShardManager.
-// Only the final success (or max retry failure) should be returned.
-func TestE2E_ShardManager_JITExecutor_EndToEnd_TDDLoop(t *testing.T) {
-	t.Parallel()
-	t.Log("Testing TDD loop encapsulation within JITExecutor")
-}
 
 // TestE2E_ShardManager_JITExecutor_MultiBoundary_Variant_001
 // Scenario: A highly specific combinatorial edge case 001 exploring the interaction

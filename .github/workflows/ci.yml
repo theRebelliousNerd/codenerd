@@ -183,8 +183,42 @@ jobs:
       # gate it — the check compares name/arity/type instead.
       - name: Predicate corpus is current
         run: go run ./cmd/tools/predicate_corpus_builder -check
+      - name: Exercise the PowerShell corpus wrapper
+        run: ./build/test_prompt_corpus_wrapper.ps1
       - name: Test through Windows path aliases
         run: ./scripts/test_windows_path_identity.ps1 -Full
+
+  integration:
+    name: tagged session and kernel integration
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Exercise the registered integration cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CGO_CFLAGS="-I${GITHUB_WORKSPACE}/sqlite_headers"
+          cases=(
+            TestE2E_KernelFactBoundary
+            TestE2E_ShardManager_JITExecutor_TemporalFailure_SlowLLM
+            TestE2E_Session_ExtremePayload_MemoryBounds_Enforcement
+            TestE2E_Spawner_OuroborosPatchDrift
+            TestE2E_PiggybackExecutor_ControlPacket_EndToEnd_HardBoundary
+            TestE2E_OrchestratorExecutor_Recovery_FailedAsync
+          )
+          pattern=$(IFS='|'; echo "${cases[*]}")
+          log="${RUNNER_TEMP}/codenerd-integration.log"
+          go test -p 2 -parallel 2 -count=1 -timeout 12m -v -tags 'sqlite_vec integration' -run "^($pattern)$" ./tests/e2e | tee "$log"
+          for name in "${cases[@]}"; do
+            grep -Fq -- "--- PASS: $name (" "$log"
+          done
 
   formatting:
     needs: changes
