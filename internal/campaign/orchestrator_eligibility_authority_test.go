@@ -118,3 +118,25 @@ func TestGetEligibleTasks_AKernelMissingTheCampaignIsReloadedAndAsked(t *testing
 		t.Fatalf("eligible = %v, want [/task_resumed] after the campaign's facts are reloaded", got)
 	}
 }
+
+type eligibilityQueryRecorder struct {
+	MockKernel
+	queries []string
+}
+
+func (k *eligibilityQueryRecorder) Query(predicate string) ([]core.Fact, error) {
+	k.queries = append(k.queries, predicate)
+	return k.MockKernel.Query(predicate)
+}
+
+func TestGetEligibleTasks_NoPendingTasksSkipsStateReloadQuery(t *testing.T) {
+	k := &eligibilityQueryRecorder{}
+	phase := &Phase{ID: "/phase_without_pending", Tasks: []Task{{ID: "/task", Status: TaskInProgress}}}
+	o := &Orchestrator{kernel: k}
+	if got := o.getEligibleTasks(phase); got != nil {
+		t.Fatalf("empty eligible result = %v, want nil", got)
+	}
+	if !slices.Equal(k.queries, []string{"eligible_task"}) {
+		t.Fatalf("query trace = %v, want only the eligibility decision", k.queries)
+	}
+}

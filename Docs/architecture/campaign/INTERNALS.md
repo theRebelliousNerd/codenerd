@@ -34,6 +34,14 @@ plan into Mangle atoms, and plan updates reload them through `syncCampaignFacts`
 task may mutate — with the `Task.DeterministicWriteSet` helper
 (`internal/campaign/types.go:730`).
 
+Scheduling queries the kernel's `eligible_task` rows and joins them to the
+active phase in one scan. The host preserves phase order and maps duplicate
+fact rows to one membership decision, retaining each matching task instance.
+Dense results use bounded initial capacity. An empty result allocates no
+task slice. The missing-state check queries `campaign_task` only when the
+phase has pending rows that could have been omitted during reload
+(`internal/campaign/orchestrator_phases.go:145`).
+
 ## 3. Risk preflight: Go measures, kernel decides, Go enforces
 
 `Orchestrator.runRiskPreflight` (`internal/campaign/risk_scoring.go:233`)

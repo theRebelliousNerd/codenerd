@@ -147,17 +147,21 @@ func (o *Orchestrator) kernelEligibleTasks(phase *Phase) ([]*Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	eligible := make(map[string]bool, len(facts))
+	eligible := make(map[string]struct{}, len(facts))
 	for _, fact := range facts {
 		if len(fact.Args) > 0 {
-			eligible[types.ExtractString(fact.Args[0])] = true
+			eligible[types.ExtractString(fact.Args[0])] = struct{}{}
 		}
 	}
 	var tasks []*Task
 	for i := range phase.Tasks {
-		if eligible[phase.Tasks[i].ID] {
-			tasks = append(tasks, &phase.Tasks[i])
+		if _, ok := eligible[phase.Tasks[i].ID]; !ok {
+			continue
 		}
+		if tasks == nil {
+			tasks = make([]*Task, 0, min(len(phase.Tasks), len(eligible)))
+		}
+		tasks = append(tasks, &phase.Tasks[i])
 	}
 	return tasks, nil
 }
@@ -167,25 +171,28 @@ func (o *Orchestrator) kernelEligibleTasks(phase *Phase) ([]*Task, error) {
 // loaded, as opposed to a kernel that holds them and schedules none. It is 0
 // when the kernel holds any of them or the phase has nothing pending.
 func (o *Orchestrator) pendingTasksTheKernelDoesNotHold(phase *Phase) int {
+	pendingIDs := make(map[string]struct{})
+	pending := 0
+	for i := range phase.Tasks {
+		if phase.Tasks[i].Status == TaskPending {
+			pendingIDs[phase.Tasks[i].ID] = struct{}{}
+			pending++
+		}
+	}
+	if pending == 0 {
+		return 0
+	}
 	facts, err := o.kernel.Query("campaign_task")
 	if err != nil {
 		return 0
 	}
-	held := make(map[string]bool, len(facts))
 	for _, fact := range facts {
-		if len(fact.Args) > 0 {
-			held[types.ExtractString(fact.Args[0])] = true
-		}
-	}
-	pending := 0
-	for i := range phase.Tasks {
-		if phase.Tasks[i].Status != TaskPending {
+		if len(fact.Args) == 0 {
 			continue
 		}
-		if held[phase.Tasks[i].ID] {
+		if _, ok := pendingIDs[types.ExtractString(fact.Args[0])]; ok {
 			return 0
 		}
-		pending++
 	}
 	return pending
 }

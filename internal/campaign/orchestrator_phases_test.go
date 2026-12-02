@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -101,9 +102,8 @@ func TestOrchestrator_GetCurrentPhase(t *testing.T) {
 // TODO: [Null/Undefined/Empty] Test getEligibleTasks when 'eligible_task' fact returns missing or empty string arguments.
 // TODO: [Type Coercion] Test getEligibleTasks when 'eligible_task' fact argument is coerced from non-string Atom/types.
 // TODO: [State Conflicts] Test getEligibleTasks with concurrent modifications to Phase.Tasks.
-func TestOrchestrator_GetEligibleTasks_ExtremeScaling(t *testing.T) {
+func eligibleTasksScalingFixture(numTasks int) (*Orchestrator, *Phase) {
 	mockKernel := &MockKernel{}
-	numTasks := 10000
 
 	tasks := make([]Task, numTasks)
 	for i := 0; i < numTasks; i++ {
@@ -120,7 +120,9 @@ func TestOrchestrator_GetEligibleTasks_ExtremeScaling(t *testing.T) {
 		},
 	}
 
-	facts := make([]core.Fact, numTasks)
+	// Leave room for the mock's first clock assertion without copying every
+	// seeded fact. The real kernel stores the clock separately from these rows.
+	facts := make([]core.Fact, numTasks, numTasks+1)
 	for i := 0; i < numTasks; i++ {
 		facts[i] = core.Fact{Predicate: "eligible_task", Args: []any{fmt.Sprintf("/task_%d", i)}}
 	}
@@ -134,8 +136,12 @@ func TestOrchestrator_GetEligibleTasks_ExtremeScaling(t *testing.T) {
 		campaign: c,
 	}
 
-	phase := &c.Phases[0]
+	return orch, &c.Phases[0]
+}
 
+func TestOrchestrator_GetEligibleTasks_ExtremeScaling(t *testing.T) {
+	const numTasks = 10000
+	orch, phase := eligibleTasksScalingFixture(numTasks)
 	start := time.Now()
 	eligibleTasks := orch.getEligibleTasks(phase)
 	duration := time.Since(start)
@@ -145,7 +151,39 @@ func TestOrchestrator_GetEligibleTasks_ExtremeScaling(t *testing.T) {
 	}
 
 	if duration > 100*time.Millisecond {
-		t.Errorf("Performance test failed: O(N*M) nested loop took %v, expected < 100ms", duration)
+		t.Errorf("matching %d eligible tasks took %v, expected < 100ms", numTasks, duration)
+	}
+}
+
+func BenchmarkOrchestrator_GetEligibleTasks(b *testing.B) {
+	const numTasks = 10000
+	orch, phase := eligibleTasksScalingFixture(numTasks)
+	// The scaling test also covers a cold call. Measure the steady-state
+	// lookup here, after the first clock fact and logger initialization.
+	orch.getEligibleTasks(phase)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if got := len(orch.getEligibleTasks(phase)); got != numTasks {
+			b.Fatalf("matched %d eligible tasks, want %d", got, numTasks)
+		}
+	}
+}
+
+func TestOrchestrator_GetEligibleTasks_PreservesPhaseOrderAndDuplicateTasks(t *testing.T) {
+	phase := &Phase{ID: "/phase_1", Tasks: []Task{
+		{ID: "/task_b"}, {ID: "/missing"}, {ID: "/task_a"}, {ID: "/task_b"},
+	}}
+	kernel := &MockKernel{Facts: []core.Fact{
+		{Predicate: "eligible_task", Args: []any{"/task_a"}},
+		{Predicate: "eligible_task", Args: []any{"/task_b"}},
+		{Predicate: "eligible_task", Args: []any{"/task_b"}},
+		{Predicate: "eligible_task", Args: []any{"/other_phase"}},
+	}}
+	orch := &Orchestrator{kernel: kernel}
+	want := []*Task{&phase.Tasks[0], &phase.Tasks[2], &phase.Tasks[3]}
+	if got := orch.getEligibleTasks(phase); !slices.Equal(got, want) {
+		t.Fatalf("matched phase task pointers %v, want %v", got, want)
 	}
 }
 
