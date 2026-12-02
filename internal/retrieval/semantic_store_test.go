@@ -78,6 +78,7 @@ func TestSemanticVectors_ReembedMalformedPersistedRows(t *testing.T) {
 		{"dimension mismatch", 3, []float32{0, 1}},
 		{"overflowing dimensions", 1<<(bits.UintSize-2) + 1, []float32{1}},
 		{"non-finite component", 2, []float32{float32(math.Inf(1)), 1}},
+		{"zero magnitude", 2, []float32{0, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

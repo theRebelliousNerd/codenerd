@@ -196,12 +196,17 @@ func decodeVector(blob []byte, dims int) ([]float32, error) {
 		return nil, fmt.Errorf("vector blob of %d bytes does not hold %d dimensions", len(blob), dims)
 	}
 	vec := make([]float32, dims)
+	nonzero := false
 	for i := range vec {
 		value := math.Float32frombits(binary.LittleEndian.Uint32(blob[4*i:]))
 		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
 			return nil, fmt.Errorf("stored vector contains a non-finite component at dimension %d", i)
 		}
 		vec[i] = value
+		nonzero = nonzero || value != 0
+	}
+	if !nonzero {
+		return nil, errors.New("stored vector has zero magnitude")
 	}
 	return vec, nil
 }

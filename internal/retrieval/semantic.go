@@ -1,13 +1,16 @@
 package retrieval
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,7 +38,7 @@ import (
 // SemanticMatch is one vector-similarity hit.
 type SemanticMatch struct {
 	FilePath string
-	// Score is a 0..1 similarity.
+	// Score is a signed cosine similarity in [-1, 1].
 	Score float64
 }
 
@@ -164,6 +167,9 @@ func (s *EmbeddingSemanticSearcher) Warm(ctx context.Context) (WarmReport, error
 	if err != nil {
 		return report, err
 	}
+	if cv.unusable > 0 {
+		return report, unusableFileVectors(cv.unusable)
+	}
 	space := strings.TrimSpace(s.engine.Name())
 	if s.store != nil && space != "" {
 		removed, rerr := s.store.Retain(ctx, space, cv.digests)
@@ -206,6 +212,9 @@ func (s *EmbeddingSemanticSearcher) SimilarFiles(ctx context.Context, query stri
 	if len(queryVec) == 0 {
 		return result, fmt.Errorf("embedding query: backend returned an empty vector")
 	}
+	if !usableSemanticVector(queryVec) {
+		return result, fmt.Errorf("embedding query: backend returned an unusable vector (non-finite or zero magnitude)")
+	}
 
 	paths, err := s.corpus(ctx)
 	result.Eligible = len(paths)
@@ -231,39 +240,82 @@ func (s *EmbeddingSemanticSearcher) SimilarFiles(ctx context.Context, query stri
 	result.Eligible = cv.heads
 	result.Pending = cv.pending
 
-	matches := make([]SemanticMatch, 0, len(cv.vecs))
-	for path, vec := range cv.vecs {
-		// A vector of another dimension is another model's: it cannot be
-		// compared with this query, and the file counts as not covered.
-		if len(vec) != len(queryVec) {
-			continue
-		}
-		sim, cerr := embedding.CosineSimilarity(queryVec, vec)
-		if cerr != nil {
-			continue
-		}
-		matches = append(matches, SemanticMatch{FilePath: path, Score: sim})
-	}
-	result.Covered = len(matches)
-	if mismatched := len(cv.vecs) - result.Covered; mismatched > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d vectors did not match the query's dimension", mismatched))
-	}
-	result.Incomplete = strings.Join(reasons, "; ")
+	result.Matches, result.Covered, result.Incomplete = rankSemanticFiles(queryVec, cv.vecs, limit, cv.unusable, reasons)
 	if result.Covered < result.Eligible {
 		logging.Context("TieredContextBuilder: semantic tier ranked %d/%d files (%d still embedding in the background) %s", result.Covered, result.Eligible, result.Pending, result.Incomplete)
 	}
-
-	sort.Slice(matches, func(i, j int) bool {
-		if matches[i].Score != matches[j].Score {
-			return matches[i].Score > matches[j].Score
-		}
-		return matches[i].FilePath < matches[j].FilePath
-	})
-	if len(matches) > limit {
-		matches = matches[:limit]
-	}
-	result.Matches = matches
 	return result, nil
+}
+
+func rankSemanticFiles(query []float32, vectors map[string][]float32, limit, unusable int, reasons []string) ([]SemanticMatch, int, string) {
+	// For the usual small turn budget, keep only the best prefix; for larger
+	// budgets, sorting avoids repeatedly shifting a long slice.
+	const maxSortedPrefix = 32
+	bounded := limit <= maxSortedPrefix && limit < len(vectors)
+	capacity := len(vectors)
+	if bounded {
+		capacity = limit
+	}
+	matches := make([]SemanticMatch, 0, capacity)
+	var covered, mismatched int
+	for path, vec := range vectors {
+		if len(vec) != len(query) {
+			mismatched++
+			continue
+		}
+		sim, err := embedding.CosineSimilarity(query, vec)
+		if err != nil {
+			unusable++
+			continue
+		}
+		covered++
+		match := SemanticMatch{FilePath: path, Score: sim}
+		if !bounded {
+			matches = append(matches, match)
+			continue
+		}
+		if len(matches) == limit && compareSemanticMatches(match, matches[limit-1]) >= 0 {
+			continue
+		}
+		index, _ := slices.BinarySearchFunc(matches, match, compareSemanticMatches)
+		if len(matches) == limit {
+			matches = matches[:limit-1]
+		}
+		matches = slices.Insert(matches, index, match)
+	}
+	if mismatched > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d vectors did not match the query's dimension", mismatched))
+	}
+	if unusable > 0 {
+		reasons = append(reasons, unusableFileVectors(unusable).Error())
+	}
+	if !bounded {
+		slices.SortFunc(matches, compareSemanticMatches)
+		matches = matches[:min(limit, len(matches))]
+	}
+	return matches, covered, strings.Join(reasons, "; ")
+}
+
+func compareSemanticMatches(a, b SemanticMatch) int {
+	if a.Score != b.Score {
+		return cmp.Compare(b.Score, a.Score)
+	}
+	return cmp.Compare(a.FilePath, b.FilePath)
+}
+
+func usableSemanticVector(vec []float32) bool {
+	nonzero := false
+	for _, value := range vec {
+		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+			return false
+		}
+		nonzero = nonzero || value != 0
+	}
+	return nonzero
+}
+
+func unusableFileVectors(count int) error {
+	return fmt.Errorf("%d file vectors were unusable (empty, non-finite, or zero magnitude)", count)
 }
 
 // forget drops the in-memory vectors of files no longer in the corpus, so the
@@ -331,6 +383,8 @@ type corpusVectors struct {
 	// pending counts heads another caller was embedding that this one did
 	// not wait for.
 	pending int
+	// unusable counts invalid vectors returned by this pass's embedding batches.
+	unusable int
 	// embedded heads reached the engine; stored ones came from the store.
 	embedded, stored int
 }
@@ -445,8 +499,9 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 		fresh := make(map[string][]float32, len(chunk))
 		s.mu.Lock()
 		for i, h := range chunk {
-			if len(vecs[i]) == 0 {
-				continue // an empty vector represents nothing; do not keep it
+			if !usableSemanticVector(vecs[i]) {
+				cv.unusable++
+				continue
 			}
 			keep(h, vecs[i])
 			fresh[h.digest] = vecs[i]
