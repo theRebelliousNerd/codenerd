@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,11 +95,30 @@ func correctionModel(t *testing.T, input string) Model {
 // decision. The turn's own reply is never replaced by the learning loop.
 func correctionSource(t *testing.T, m Model, input string) (string, bool) {
 	t.Helper()
+	m.statusChan = make(chan string, 64)
 	msg := awaitProcessStream(t, m.processInput(input, 0)())
 	if _, ok := msg.(errorMsg); ok {
 		t.Fatalf("the turn failed: %v", msg)
 	}
-	return m.learningCorrection()
+	source, corrected := m.learningCorrection()
+	if corrected {
+		// Learning deliberately outlives the reply. Join it before t.Cleanup
+		// closes the fake provider, including when a rebuke bypasses Jev's
+		// correction classifier but still uses Jev for the learned mapping.
+		timeout := time.NewTimer(10 * time.Second)
+		defer timeout.Stop()
+		for {
+			select {
+			case status := <-m.statusChan:
+				if strings.HasPrefix(status, "Learning: ") {
+					return source, true
+				}
+			case <-timeout.C:
+				t.Fatal("background correction learning did not finish")
+			}
+		}
+	}
+	return source, false
 }
 
 func TestCorrection_TruthTable(t *testing.T) {
