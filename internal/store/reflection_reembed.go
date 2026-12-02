@@ -101,14 +101,19 @@ func (ls *LearningStore) ReembedAllLearningsForce(ctx context.Context) (int, err
 
 	totalEmbedded := 0
 	totalCandidates := 0
-	shardTypes := ls.listShardTypes()
+	shardTypes, err := ls.listShardTypes()
+	if err != nil {
+		return 0, err
+	}
 	for _, shardType := range shardTypes {
 		// Rebuild the ANN index once per shard up front; batches insert
 		// incrementally after this. See ReembedAllTracesForce.
-		if db, err := ls.getDB(shardType); err == nil {
-			if err := rebuildLearningVecTable(db, expectedDim); err != nil {
-				logging.Get(logging.CategoryStore).Warn("Learning vec index rebuild failed for %s, batch syncs will retry: %v", shardType, err)
-			}
+		db, err := ls.getExistingDB(shardType)
+		if err != nil {
+			return totalEmbedded, err
+		}
+		if err := rebuildLearningVecTable(db, expectedDim); err != nil {
+			logging.Get(logging.CategoryStore).Warn("Learning vec index rebuild failed for %s, batch syncs will retry: %v", shardType, err)
 		}
 		offset := 0
 		for {
@@ -128,11 +133,8 @@ func (ls *LearningStore) ReembedAllLearningsForce(ctx context.Context) (int, err
 				if err := ls.ApplyLearningEmbeddingUpdates(shardType, updates); err != nil {
 					return totalEmbedded, err
 				}
-				db, err := ls.getDB(shardType)
-				if err == nil {
-					if err := syncLearningVectorIndex(db, updates, expectedDim); err != nil {
-						logging.Get(logging.CategoryStore).Warn("Learning vector index update failed during re-embed for %s: %v", shardType, err)
-					}
+				if err := syncLearningVectorIndex(db, updates, expectedDim); err != nil {
+					logging.Get(logging.CategoryStore).Warn("Learning vector index update failed during re-embed for %s: %v", shardType, err)
 				}
 			}
 

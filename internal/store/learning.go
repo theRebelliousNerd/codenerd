@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,6 +114,16 @@ func (ls *LearningStore) shardDB(shardType string) (key, path string, err error)
 
 // getDB returns the database connection for a shard type, creating it if needed.
 func (ls *LearningStore) getDB(shardType string) (*sql.DB, error) {
+	return ls.openShardDB(shardType, true)
+}
+
+// getExistingDB opens a discovered shard without creating a missing file.
+// Existing stores can still receive schema upgrades.
+func (ls *LearningStore) getExistingDB(shardType string) (*sql.DB, error) {
+	return ls.openShardDB(shardType, false)
+}
+
+func (ls *LearningStore) openShardDB(shardType string, create bool) (*sql.DB, error) {
 	key, dbPath, err := ls.shardDB(shardType)
 	if err != nil {
 		return nil, err
@@ -130,7 +141,16 @@ func (ls *LearningStore) getDB(shardType string) (*sql.DB, error) {
 	// Create new DB for this shard type
 	logging.StoreDebug("Opening learning database for shard=%s at %s", shardType, dbPath)
 
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn := dbPath
+	if !create {
+		path := filepath.ToSlash(dbPath)
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path // Windows drive path
+		}
+		uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw"}
+		dsn = uri.String()
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to open learnings db for %s: %v", shardType, err)
 		return nil, fmt.Errorf("failed to open learnings db: %w", err)

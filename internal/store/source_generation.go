@@ -207,9 +207,13 @@ func (ls *LearningStore) SourceGeneration(ctx context.Context) (string, error) {
 	if ls == nil {
 		return "", fmt.Errorf("source generation: nil learning store")
 	}
+	shards, err := ls.listShardTypes()
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
-	for _, shardType := range ls.listShardTypes() {
-		db, err := ls.getDB(shardType)
+	for _, shardType := range shards {
+		db, err := ls.getExistingDB(shardType)
 		if err != nil {
 			return "", fmt.Errorf("source generation: learnings %s: %w", shardType, err)
 		}

@@ -49,7 +49,7 @@ func (ls *LearningStore) RecallLearningContentContext(ctx context.Context, hit L
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	db, err := ls.getDB(hit.ShardType)
+	db, err := ls.getExistingDB(hit.ShardType)
 	if err != nil {
 		return "", err
 	}
@@ -221,7 +221,10 @@ func (ls *LearningStore) RecallLearningsByEmbeddingContext(ctx context.Context, 
 		limit = 5
 	}
 
-	shards := ls.listShardTypes()
+	shards, err := ls.listShardTypes()
+	if err != nil {
+		return nil, err
+	}
 	var all []LearningRecallHit
 	for _, shardType := range shards {
 		if err := ctx.Err(); err != nil {
@@ -282,7 +285,10 @@ func (ls *LearningStore) RecallLearningsLexicalContext(ctx context.Context, quer
 		return nil, nil
 	}
 
-	shards := ls.listShardTypes()
+	shards, err := ls.listShardTypes()
+	if err != nil {
+		return nil, err
+	}
 	var all []LearningRecallHit
 	for _, shardType := range shards {
 		if err := ctx.Err(); err != nil {
@@ -354,7 +360,7 @@ func (s *LocalStore) recallTraceVec(query []float32, limit int) ([]TraceRecallHi
 }
 
 func (ls *LearningStore) recallLearningsInShard(ctx context.Context, query QueryEmbedding, shardType string, limit int) ([]LearningRecallHit, error) {
-	db, err := ls.getDB(shardType)
+	db, err := ls.getExistingDB(shardType)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +440,7 @@ func (ls *LearningStore) recallLearningsInShard(ctx context.Context, query Query
 }
 
 func (ls *LearningStore) recallLearningsLexicalInShard(ctx context.Context, shardType string, keywords []string, limit int) ([]LearningRecallHit, error) {
-	db, err := ls.getDB(shardType)
+	db, err := ls.getExistingDB(shardType)
 	if err != nil {
 		return nil, err
 	}
@@ -509,55 +515,34 @@ func (ls *LearningStore) recallLearningsLexicalInShard(ctx context.Context, shar
 	return hits, rows.Err()
 }
 
-func (ls *LearningStore) listShardTypes() []string {
+// listShardTypes returns opened shards and files already present on disk.
+// Missing directories have no additional files. Other discovery errors hide
+// unknown content and must stay visible to recall and generation callers.
+func (ls *LearningStore) listShardTypes() ([]string, error) {
 	ls.mu.RLock()
-	seen := make(map[string]struct{})
+	seen := make(map[string]struct{}, len(ls.dbs))
 	for shardType := range ls.dbs {
 		seen[shardType] = struct{}{}
 	}
 	ls.mu.RUnlock()
-	for _, shardType := range ls.listShardTypesFromDisk() {
-		if shardType == "" {
+	entries, err := os.ReadDir(ls.basePath)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("list learning shard databases: %w", err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
 			continue
 		}
-		seen[shardType] = struct{}{}
-	}
-	if len(seen) == 0 {
-		return nil
+		if shardType, ok := strings.CutSuffix(entry.Name(), "_learnings.db"); ok && learningShardName.MatchString(shardType) {
+			seen[strings.ToLower(shardType)] = struct{}{}
+		}
 	}
 	shards := make([]string, 0, len(seen))
 	for shardType := range seen {
 		shards = append(shards, shardType)
 	}
 	sort.Strings(shards)
-	return shards
-}
-
-func (ls *LearningStore) listShardTypesFromDisk() []string {
-	if ls.basePath == "" {
-		return nil
-	}
-	entries, err := os.ReadDir(ls.basePath)
-	if err != nil {
-		return []string{"coder", "tester", "reviewer", "researcher"}
-	}
-	var shards []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if before, ok := strings.CutSuffix(name, "_learnings.db"); ok {
-			shardType := before
-			if shardType != "" {
-				shards = append(shards, shardType)
-			}
-		}
-	}
-	if len(shards) == 0 {
-		shards = []string{"coder", "tester", "reviewer", "researcher"}
-	}
-	return shards
+	return shards, nil
 }
 
 func extractKeywords(text string, max int) []string {

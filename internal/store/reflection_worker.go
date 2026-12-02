@@ -478,7 +478,11 @@ func (ls *LearningStore) processLearningReflectionCycle() {
 	expectedModel := engine.Name()
 	expectedDim := engine.Dimensions()
 
-	shardTypes := ls.listShardTypes()
+	shardTypes, err := ls.listShardTypes()
+	if err != nil {
+		logging.Get(logging.CategoryStore).Warn("Discover learning shards for reflection: %v", err)
+		return
+	}
 	if len(shardTypes) == 0 {
 		return
 	}
@@ -487,7 +491,12 @@ func (ls *LearningStore) processLearningReflectionCycle() {
 	defer cancel()
 
 	for _, shardType := range shardTypes {
-		if db, err := ls.getDB(shardType); err == nil && tableExists(db, "learnings_vec") {
+		db, err := ls.getExistingDB(shardType)
+		if err != nil {
+			logging.Get(logging.CategoryStore).Warn("Open learning shard %s for reflection: %v", shardType, err)
+			continue
+		}
+		if tableExists(db, "learnings_vec") {
 			if err := ensureLearningVecTable(db, expectedDim); err != nil {
 				logging.Get(logging.CategoryStore).Warn("Learning vector index upgrade failed for %s: %v", shardType, err)
 			}
@@ -517,10 +526,6 @@ func (ls *LearningStore) processLearningReflectionCycle() {
 			continue
 		}
 
-		db, err := ls.getDB(shardType)
-		if err != nil {
-			continue
-		}
 		if err := syncLearningVectorIndex(db, updates, expectedDim); err != nil {
 			logging.Get(logging.CategoryStore).Warn("Learning vector index update failed for %s: %v", shardType, err)
 		}
