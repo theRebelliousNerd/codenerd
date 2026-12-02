@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -387,19 +388,42 @@ func TestSelfCheckBinary_ABinaryThatDoesNotStartIsRefused(t *testing.T) {
 	t.Parallel()
 	m := NewTestModel()
 	m.workspace = t.TempDir()
-	bin := filepath.Join(t.TempDir(), "nerd")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho broken >&2\nexit 3\n"), 0o755); err != nil {
+	buildDir := t.TempDir()
+	bin := filepath.Join(buildDir, "nerd-fixture.exe")
+	source := filepath.Join(buildDir, "main.go")
+	if err := os.WriteFile(source, []byte(`package main
+import "os"
+func main() {
+	if len(os.Args) != 2 || os.Args[1] != "--help" {
+		os.Exit(2)
+	}
+	if _, err := os.Stat("broken"); err == nil {
+		_, _ = os.Stderr.WriteString("broken startup\n")
+		os.Exit(3)
+	}
+}
+`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := m.selfCheckBinary(context.Background(), m.workspace, bin, nil)
-	if err == nil || !strings.Contains(err.Error(), "--help") || !strings.Contains(err.Error(), "broken") {
-		t.Fatalf("err = %v, want the failed --help with its output", err)
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", bin, source)
+	cmd.Dir = buildDir
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build native startup fixture: %v\n%s", err, output)
 	}
-	ok := filepath.Join(t.TempDir(), "nerd")
-	if err := os.WriteFile(ok, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+
+	marker := filepath.Join(m.workspace, "broken")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.selfCheckBinary(context.Background(), m.workspace, ok, nil); err != nil {
+	err := m.selfCheckBinary(t.Context(), m.workspace, bin, nil)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(err.Error(), "--help") || !strings.Contains(err.Error(), "broken startup") {
+		t.Fatalf("err = %v, want the failed --help with exit 3 and its output", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.selfCheckBinary(t.Context(), m.workspace, bin, nil); err != nil {
 		t.Fatalf("a binary that starts, with nothing else changed, failed: %v", err)
 	}
 }

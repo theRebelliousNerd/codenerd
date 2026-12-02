@@ -69,8 +69,9 @@ func applyPatchResult(workspace, patch string) string {
 // directory: the patch's paths are workspace-relative, not relative to
 // wherever the process was started.
 func runApplyPatch(workspace, patch string) error {
-	// Try git apply first, fallback to 'patch' if available
-	cmd := exec.Command("git", "apply", "--whitespace=nowarn")
+	// Apply to the authored bytes without Git's machine-wide line-ending
+	// conversion. A patch that describes CRLF lines can still match them.
+	cmd := exec.Command("git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn")
 	cmd.Dir = workspace
 	cmd.Stdin = strings.NewReader(patch)
 	gitOut, gitErr := cmd.CombinedOutput()

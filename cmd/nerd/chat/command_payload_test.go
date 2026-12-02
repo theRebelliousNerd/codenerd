@@ -104,38 +104,72 @@ func TestSlashAppend_KeepsPayloadAndAddsOneDeclaredNewline(t *testing.T) {
 }
 
 func TestPatchMode_LineByLineKeepsContextMarkersAndApplies(t *testing.T) {
+	for _, autocrlf := range []string{"true", "false"} {
+		t.Run("autocrlf="+autocrlf, func(t *testing.T) {
+			dir := patchWorkspace(t, autocrlf)
+			if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("a\n\nb  \nc\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			m := NewTestModel(WithWorkspace(dir), WithInputMode(InputModePatch))
+			// The working directory is not the workspace.
+			for _, line := range []string{
+				"--- a/f.txt",
+				"+++ b/f.txt",
+				"@@ -1,4 +1,4 @@",
+				" a",
+				" ",
+				"-b  ",
+				"+B  ",
+				" c",
+			} {
+				m = submitText(t, m, line)
+			}
+			if m.pendingPatchLines[3] != " a" || m.pendingPatchLines[4] != " " || m.pendingPatchLines[5] != "-b  " {
+				t.Fatalf("ingestion changed the patch: %q", m.pendingPatchLines)
+			}
+			m = submitText(t, m, "--END--")
+			if reply := lastAssistant(m); reply != "Patch applied." {
+				t.Fatalf("reply = %q", reply)
+			}
+			if got := readWorkspaceFile(t, dir, "f.txt"); got != "a\n\nB  \nc\n" {
+				t.Fatalf("file = %q", got)
+			}
+		})
+	}
+}
+
+func TestRunApplyPatch_PreservesAuthoredCRLF(t *testing.T) {
+	for _, autocrlf := range []string{"true", "false"} {
+		t.Run("autocrlf="+autocrlf, func(t *testing.T) {
+			dir := patchWorkspace(t, autocrlf)
+			if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("a\r\n\r\nb  \r\nc\r\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			patch := "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,4 @@\n a\n \n-b  \n+B  \n c\n"
+			if err := runApplyPatch(dir, strings.ReplaceAll(patch, "\n", "\r\n")); err != nil {
+				t.Fatal(err)
+			}
+			if got := readWorkspaceFile(t, dir, "f.txt"); got != "a\r\n\r\nB  \r\nc\r\n" {
+				t.Fatalf("file = %q", got)
+			}
+		})
+	}
+}
+
+func patchWorkspace(t *testing.T, autocrlf string) string {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("a\n\nb  \nc\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, args := range [][]string{{"init", "--quiet"}, {"config", "--local", "core.autocrlf", autocrlf}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
 	}
-	m := NewTestModel(WithWorkspace(dir), WithInputMode(InputModePatch))
-	// The working directory is not the workspace: the patch must apply
-	// to the workspace's file all the same.
-	for _, line := range []string{
-		"--- a/f.txt",
-		"+++ b/f.txt",
-		"@@ -1,4 +1,4 @@",
-		" a",
-		" ",
-		"-b  ",
-		"+B  ",
-		" c",
-	} {
-		m = submitText(t, m, line)
-	}
-	if m.pendingPatchLines[3] != " a" || m.pendingPatchLines[4] != " " || m.pendingPatchLines[5] != "-b  " {
-		t.Fatalf("ingestion changed the patch: %q", m.pendingPatchLines)
-	}
-	m = submitText(t, m, "--END--")
-	if reply := lastAssistant(m); reply != "Patch applied." {
-		t.Fatalf("reply = %q", reply)
-	}
-	if got := readWorkspaceFile(t, dir, "f.txt"); got != "a\n\nB  \nc\n" {
-		t.Fatalf("file = %q", got)
-	}
+	return dir
 }
 
 func TestPatchMode_ChunkSizeDoesNotChangeTheAdmittedPatch(t *testing.T) {
