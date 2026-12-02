@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +58,11 @@ type PersistentContainer struct {
 	ExecCount    int               `json:"exec_count"`
 	Labels       map[string]string `json:"labels"`
 	LastError    string            `json:"last_error,omitempty"`
+
+	// Protected by the owning executor's mutex.
+	activeExecs int
+	reaping     bool
+	createOpts  ContainerCreateOptions
 }
 
 // ContainerMount defines a volume mount for the container.
@@ -74,6 +81,10 @@ type ContainerSnapshot struct {
 	Description string    `json:"description"`
 	ImageTag    string    `json:"image_tag"`
 	Size        int64     `json:"size_bytes"`
+
+	// Docker commit persists the filesystem, not the original container's
+	// runtime restrictions. These options remain owned by this executor.
+	createOpts ContainerCreateOptions
 }
 
 // ContainerPoolConfig configures the container pool behavior.
@@ -290,20 +301,30 @@ func (e *PersistentDockerExecutor) performHealthChecks(ctx context.Context) {
 // environment does not hold a container forever. It reports whether it
 // removed the container. A zero IdleTimeout disables reaping.
 func (e *PersistentDockerExecutor) reapIfIdle(ctx context.Context, id string, now time.Time) bool {
-	e.mu.RLock()
-	container, ok := e.containers[id]
+	e.mu.Lock()
+	container := e.containers[id]
 	idleTimeout := e.config.IdleTimeout
-	var last time.Time
-	if ok {
-		last = container.LastExecAt
-		if last.IsZero() {
-			last = container.CreatedAt
-		}
-	}
-	e.mu.RUnlock()
-	if !ok || idleTimeout <= 0 || last.IsZero() || now.Sub(last) < idleTimeout {
+	if container == nil || container.activeExecs > 0 || container.reaping || idleTimeout <= 0 {
+		e.mu.Unlock()
 		return false
 	}
+	last := container.LastExecAt
+	if last.IsZero() {
+		last = container.CreatedAt
+	}
+	if last.IsZero() || now.Sub(last) < idleTimeout {
+		e.mu.Unlock()
+		return false
+	}
+	// Reserve the container before releasing the lock: an exec cannot be
+	// admitted between deciding it is idle and asking Docker to remove it.
+	container.reaping = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		container.reaping = false
+		e.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := e.RemoveContainer(ctx, id, true); err != nil {
@@ -383,15 +404,7 @@ func (e *PersistentDockerExecutor) CreateContainer(ctx context.Context, opts Con
 	for k, v := range opts.Labels {
 		args = append(args, "--label", fmt.Sprintf("%s=%s", k, v))
 	}
-	// Use -- to separate options from positional arguments
-	args = append(args, "--")
-
-	// Prevent option injection
-	args = append(args, "--")
-
-	// Image
-	args = append(args, "--")
-	args = append(args, image)
+	args = append(args, "--", image)
 
 	// Command to keep container running
 	if len(opts.Command) > 0 {
@@ -415,6 +428,9 @@ func (e *PersistentDockerExecutor) CreateContainer(ctx context.Context, opts Con
 	}
 
 	containerID := strings.TrimSpace(stdout.String())
+	if !containerIDRegexp.MatchString(containerID) {
+		return nil, fmt.Errorf("docker create returned no valid container ID")
+	}
 	logging.TactileDebug("Container created with ID: %s", containerID)
 
 	// Create container record
@@ -425,9 +441,10 @@ func (e *PersistentDockerExecutor) CreateContainer(ctx context.Context, opts Con
 		State:       ContainerStateStopped,
 		CreatedAt:   time.Now(),
 		WorkingDir:  opts.WorkingDir,
-		Environment: opts.Environment,
-		Mounts:      opts.Mounts,
-		Labels:      opts.Labels,
+		Environment: slices.Clone(opts.Environment),
+		Mounts:      slices.Clone(opts.Mounts),
+		Labels:      maps.Clone(opts.Labels),
+		createOpts:  snapshotCreateOptions(opts),
 	}
 
 	// Store container
@@ -563,6 +580,24 @@ func (e *PersistentDockerExecutor) ExecInContainer(ctx context.Context, opts Con
 		return nil, fmt.Errorf("Docker is not available")
 	}
 
+	e.mu.Lock()
+	container := e.containers[opts.ContainerID]
+	if container != nil && container.reaping {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("container %s is being reaped", getLogID(opts.ContainerID))
+	}
+	if container != nil {
+		container.activeExecs++
+	}
+	e.mu.Unlock()
+	if container != nil {
+		defer func() {
+			e.mu.Lock()
+			container.activeExecs--
+			e.mu.Unlock()
+		}()
+	}
+
 	logging.Tactile("Executing in container %s: %s %v", getLogID(opts.ContainerID), opts.Binary, opts.Arguments)
 
 	// Build docker exec arguments: exec [OPTIONS] -- CONTAINER COMMAND [ARG...]
@@ -671,7 +706,7 @@ func (e *PersistentDockerExecutor) ExecInContainer(ctx context.Context, opts Con
 
 	// Update container stats
 	e.mu.Lock()
-	if container, ok := e.containers[opts.ContainerID]; ok {
+	if container != nil {
 		container.LastExecAt = time.Now()
 		container.ExecCount++
 	}
@@ -746,6 +781,15 @@ func (e *PersistentDockerExecutor) HealthCheck(ctx context.Context, containerID 
 // SNAPSHOT/RESTORE
 // =============================================================================
 
+func snapshotCreateOptions(opts ContainerCreateOptions) ContainerCreateOptions {
+	opts.Environment = slices.Clone(opts.Environment)
+	opts.Mounts = slices.Clone(opts.Mounts)
+	opts.Labels = maps.Clone(opts.Labels)
+	opts.Entrypoint = slices.Clone(opts.Entrypoint)
+	opts.Command = slices.Clone(opts.Command)
+	return opts
+}
+
 // CreateSnapshot creates a snapshot of a container using docker commit.
 func (e *PersistentDockerExecutor) CreateSnapshot(ctx context.Context, containerID, description string) (*ContainerSnapshot, error) {
 	if !containerIDRegexp.MatchString(containerID) {
@@ -762,6 +806,13 @@ func (e *PersistentDockerExecutor) CreateSnapshot(ctx context.Context, container
 
 	logging.Tactile("Creating snapshot of container: %s", getLogID(containerID))
 
+	e.mu.RLock()
+	container := e.containers[containerID]
+	e.mu.RUnlock()
+	if container == nil {
+		return nil, fmt.Errorf("container %s is not managed by this executor", getLogID(containerID))
+	}
+
 	// Generate snapshot tag
 	snapshotTag := fmt.Sprintf("codenerd-snapshot-%s-%d", getLogID(containerID), time.Now().Unix())
 
@@ -777,6 +828,9 @@ func (e *PersistentDockerExecutor) CreateSnapshot(ctx context.Context, container
 	}
 
 	imageID := strings.TrimSpace(stdout.String())
+	if imageID == "" {
+		return nil, fmt.Errorf("docker commit returned no snapshot ID")
+	}
 
 	// Create snapshot record
 	snapshot := &ContainerSnapshot{
@@ -785,6 +839,7 @@ func (e *PersistentDockerExecutor) CreateSnapshot(ctx context.Context, container
 		CreatedAt:   time.Now(),
 		Description: description,
 		ImageTag:    snapshotTag,
+		createOpts:  container.createOpts,
 	}
 
 	// Store snapshot
@@ -812,25 +867,10 @@ func (e *PersistentDockerExecutor) RestoreSnapshot(ctx context.Context, snapshot
 
 	logging.Tactile("Restoring from snapshot: %s", snapshot.ImageTag)
 
-	// Get original container config
-	e.mu.RLock()
-	originalContainer, ok := e.containers[snapshot.ContainerID]
-	e.mu.RUnlock()
-
-	var opts ContainerCreateOptions
-	if ok {
-		opts = ContainerCreateOptions{
-			Name:        fmt.Sprintf("%s-restored-%d", originalContainer.Name, time.Now().Unix()),
-			Image:       snapshot.ImageTag,
-			WorkingDir:  originalContainer.WorkingDir,
-			Environment: originalContainer.Environment,
-			Mounts:      originalContainer.Mounts,
-			Labels:      originalContainer.Labels,
-		}
-	} else {
-		opts = ContainerCreateOptions{
-			Image: snapshot.ImageTag,
-		}
+	opts := snapshot.createOpts
+	opts.Image = snapshot.ImageTag
+	if opts.Name != "" {
+		opts.Name = fmt.Sprintf("%s-restored-%d", opts.Name, time.Now().UnixNano())
 	}
 
 	return e.CreateContainer(ctx, opts)

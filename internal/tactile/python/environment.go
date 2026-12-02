@@ -5,6 +5,7 @@ package python
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -201,11 +202,12 @@ func (e *Environment) setState(state EnvironmentState) {
 	e.mu.Unlock()
 }
 
-func (e *Environment) setError(err error) {
+func (e *Environment) setError(err error) error {
 	e.mu.Lock()
 	e.lastError = err
 	e.state = StateError
 	e.mu.Unlock()
+	return err
 }
 
 // =============================================================================
@@ -244,23 +246,19 @@ func (e *Environment) Initialize(ctx context.Context) error {
 
 	container, err := e.executor.CreateContainer(ctx, opts)
 	if err != nil {
-		e.setError(fmt.Errorf("failed to create container: %w", err))
-		return e.lastError
+		return e.setError(fmt.Errorf("failed to create container: %w", err))
+	}
+	if container == nil || container.ID == "" {
+		return e.setError(fmt.Errorf("container runtime returned no created container"))
+	}
+
+	if err := e.executor.StartContainer(ctx, container.ID); err != nil {
+		return e.rollbackContainerStart(ctx, container, fmt.Errorf("failed to start container: %w", err))
 	}
 
 	e.mu.Lock()
 	e.container = container
 	e.mu.Unlock()
-
-	// Start container
-	if err := e.executor.StartContainer(ctx, container.ID); err != nil {
-		_ = e.executor.RemoveContainer(ctx, container.ID, true)
-		e.mu.Lock()
-		e.container = nil
-		e.mu.Unlock()
-		e.setError(fmt.Errorf("failed to start container: %w", err))
-		return e.lastError
-	}
 
 	logging.Tactile("Container created and started: %s", shortID(container.ID))
 	return nil
@@ -399,16 +397,22 @@ func (e *Environment) restore(ctx context.Context, snapshotID string) error {
 		if err := e.executor.RemoveContainer(ctx, current.ID, true); err != nil {
 			return fmt.Errorf("failed to remove container during restore: %w", err)
 		}
+		e.mu.Lock()
+		if e.container == current {
+			e.container = nil
+		}
+		e.mu.Unlock()
 	}
 
 	newContainer, err := e.executor.RestoreSnapshot(ctx, snapshotID)
 	if err != nil {
-		e.setError(fmt.Errorf("failed to restore from snapshot: %w", err))
-		return e.lastError
+		return e.setError(fmt.Errorf("failed to restore from snapshot: %w", err))
+	}
+	if newContainer == nil || newContainer.ID == "" {
+		return e.setError(fmt.Errorf("container runtime returned no restored container"))
 	}
 	if err := e.executor.StartContainer(ctx, newContainer.ID); err != nil {
-		e.setError(fmt.Errorf("failed to start restored container: %w", err))
-		return e.lastError
+		return e.rollbackContainerStart(ctx, newContainer, fmt.Errorf("failed to start restored container: %w", err))
 	}
 
 	e.mu.Lock()
@@ -418,6 +422,21 @@ func (e *Environment) restore(ctx context.Context, snapshotID string) error {
 
 	logging.Tactile("Environment restored from snapshot %s", shortID(snapshotID))
 	return nil
+}
+
+// rollbackContainerStart retires a container already created by the runtime.
+// A canceled startup does not cancel cleanup. Failed cleanup keeps the handle
+// discoverable by Teardown and returns both errors.
+func (e *Environment) rollbackContainerStart(ctx context.Context, container *tactile.PersistentContainer, startErr error) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := e.executor.RemoveContainer(cleanup, container.ID, true); err != nil {
+		e.mu.Lock()
+		e.container = container
+		e.mu.Unlock()
+		return e.setError(errors.Join(startErr, fmt.Errorf("remove unstarted container %s: %w", container.ID, err)))
+	}
+	return e.setError(startErr)
 }
 
 func shortID(id string) string {
@@ -587,24 +606,14 @@ func (e *Environment) ApplyPatch(ctx context.Context, patch string) error {
 	// Write patch to temp file
 	patchPath := "/tmp/model.patch"
 	writeResult, err := e.Exec(ctx, "sh", []string{"-c", "printf \"%s\" \"$1\" > \"$0\"", patchPath, patch})
-	if err != nil {
-		e.setError(fmt.Errorf("failed to write patch file: %w", err))
-		return e.lastError
-	}
-	if writeResult.ExitCode != 0 {
-		e.setError(fmt.Errorf("failed to write patch: %s", writeResult.Stderr))
-		return e.lastError
+	if err := requireSuccessfulExit(ctx, writeResult, err); err != nil {
+		return e.setError(fmt.Errorf("failed to write patch file: %w", err))
 	}
 
 	// Apply patch
 	result, err := e.execInRepo(ctx, 1*time.Minute, "git", "apply", "--verbose", patchPath)
-	if err != nil {
-		e.setError(fmt.Errorf("failed to apply patch: %w", err))
-		return e.lastError
-	}
-	if result.ExitCode != 0 {
-		e.setError(fmt.Errorf("patch apply failed: %s", result.Combined))
-		return e.lastError
+	if err := requireSuccessfulExit(ctx, result, err); err != nil {
+		return e.setError(fmt.Errorf("failed to apply patch: %w", err))
 	}
 
 	e.setState(StatePatchApplied)
@@ -617,11 +626,8 @@ func (e *Environment) RevertChanges(ctx context.Context) error {
 	logging.Tactile("Reverting changes")
 
 	result, err := e.execInRepo(ctx, 1*time.Minute, "git", "checkout", "--", ".")
-	if err != nil {
+	if err := requireSuccessfulExit(ctx, result, err); err != nil {
 		return fmt.Errorf("failed to revert: %w", err)
-	}
-	if result.ExitCode != 0 {
-		return fmt.Errorf("git checkout failed: %s", result.Stderr)
 	}
 
 	e.setState(StateReady)
@@ -631,10 +637,31 @@ func (e *Environment) RevertChanges(ctx context.Context) error {
 // GetDiff returns the current diff in the repository.
 func (e *Environment) GetDiff(ctx context.Context) (string, error) {
 	result, err := e.execInRepo(ctx, 30*time.Second, "git", "diff")
-	if err != nil {
+	if err := requireSuccessfulExit(ctx, result, err); err != nil {
 		return "", err
 	}
 	return result.Stdout, nil
+}
+
+// requireSuccessfulExit validates the runtime envelope before treating a
+// state-changing container command as completed.
+func requireSuccessfulExit(ctx context.Context, result *tactile.ExecutionResult, err error) error {
+	switch {
+	case err != nil:
+		return err
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case result == nil:
+		return fmt.Errorf("container runtime returned no result")
+	case result.Killed:
+		return fmt.Errorf("container command stopped: %s", result.KillReason)
+	case !result.Success || result.ExitCode < 0:
+		return fmt.Errorf("container command produced no exit verdict: %s", result.Error)
+	case result.ExitCode != 0:
+		return fmt.Errorf("container command exited %d: %s", result.ExitCode, result.Output())
+	default:
+		return nil
+	}
 }
 
 // =============================================================================

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"codenerd/internal/core"
 	"codenerd/internal/northstar"
@@ -188,7 +189,7 @@ func TestCompleteTask_ObservedEffectsAndArtifactsReachGuardianSeparately(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.completeTask(task, result)
+	o.completeTask(t.Context(), task, result)
 	if len(client.users) != 1 {
 		t.Fatalf("completions = %d", len(client.users))
 	}
@@ -242,4 +243,79 @@ func TestStartNextPhase_TransportsPhaseScopeThroughObserver(t *testing.T) {
 	if len(client.users) != 1 || !strings.Contains(client.users[0], "Phase purpose") || !strings.Contains(client.users[0], "[planned_write] pkg/b/phase.go") {
 		t.Fatalf("phase scope lost: %v", client.users)
 	}
+}
+
+type completionAlignmentClient struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *completionAlignmentClient) CompleteWithSystem(ctx context.Context, _, _ string) (string, error) {
+	close(c.entered)
+	select {
+	case <-c.release:
+		return "", errors.New("test cleanup")
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestCompleteTask_CancelStopsAlignmentAndKeepsTaskResult(t *testing.T) {
+	o := newSnapshotTestOrchestrator()
+	o.workspace = t.TempDir()
+	store, err := northstar.NewStore(filepath.Join(o.workspace, ".nerd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cfg := northstar.DefaultGuardianConfig()
+	cfg.PeriodicCheckInterval = 1
+	g := northstar.NewGuardian(store, cfg)
+	if err := g.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.UpdateVision(&northstar.Vision{Mission: "Project mission"}); err != nil {
+		t.Fatal(err)
+	}
+	client := &completionAlignmentClient{entered: make(chan struct{}), release: make(chan struct{})}
+	g.SetLLMClient(client)
+	o.northstarObserver = northstar.NewCampaignObserver(g)
+	task := &o.campaign.Phases[0].Tasks[0]
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		close(client.release)
+		<-done
+	})
+	go func() {
+		defer close(done)
+		o.completeTask(ctx, task, map[string]any{"summary": "completed research"})
+	}()
+	select {
+	case <-client.entered:
+	case <-done:
+		t.Fatal("completion observer returned without reaching the provider")
+	case <-time.After(20 * time.Second):
+		t.Fatal("completion observer did not finish its cold JIT compilation and reach the provider")
+	}
+	stop()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("completed task remained blocked in advisory alignment after cancellation")
+	}
+	if task.Status != TaskCompleted || o.campaign.CompletedTasks != 1 {
+		t.Fatalf("canceling alignment lost the completed task: status=%s completed=%d", task.Status, o.campaign.CompletedTasks)
+	}
+	observations, err := store.GetRecentObservations(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, observation := range observations {
+		if observation.Type == northstar.ObsTaskCompleted {
+			return
+		}
+	}
+	t.Fatal("canceling alignment lost the recorded task observation")
 }

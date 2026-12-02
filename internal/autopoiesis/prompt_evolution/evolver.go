@@ -17,6 +17,8 @@ import (
 	"codenerd/internal/logging"
 	"codenerd/internal/prompt"
 	"codenerd/internal/types"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // EvolverConfig configures the prompt evolution system.
@@ -219,11 +221,11 @@ var ErrEvolverClosed = errors.New("prompt evolver is closed")
 //
 // Locking: mu guards the in-memory candidate set, callbacks and cycle
 // counters, and is never held across a model call or the recording queue.
-// cycleMu serializes cycles within the process; generation claims fence
+// cycleAdmission serializes cycles within the process; generation claims fence
 // cycles across processes.
 type PromptEvolver struct {
-	mu      sync.RWMutex
-	cycleMu sync.Mutex
+	mu             sync.RWMutex
+	cycleAdmission *semaphore.Weighted
 
 	// Configuration
 	config  *EvolverConfig
@@ -352,6 +354,7 @@ func NewPromptEvolver(
 	classifier := NewProblemClassifier()
 
 	pe := &PromptEvolver{
+		cycleAdmission:    semaphore.NewWeighted(1),
 		config:            config,
 		nerdDir:           nerdDir,
 		judge:             judge,

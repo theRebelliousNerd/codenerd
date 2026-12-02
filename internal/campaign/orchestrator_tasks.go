@@ -471,7 +471,7 @@ func (o *Orchestrator) runSingleTask(ctx context.Context, phase *Phase, task *Ta
 	logging.Campaign("Task completed: %s", task.ID)
 	o.observeTaskDuration(phase.ID, task, "completed", elapsed)
 
-	o.completeTask(task, result)
+	o.completeTask(ctx, task, result)
 	o.emitEvent(EventTaskCompleted, phase.ID, task.ID, "Task completed", result)
 	o.applyLearnings(ctx, task, result)
 	o.emitProgress()
@@ -661,7 +661,7 @@ func (o *Orchestrator) updateTaskStatus(task *Task, status TaskStatus) {
 }
 
 // completeTask marks a task as complete.
-func (o *Orchestrator) completeTask(task *Task, result any) {
+func (o *Orchestrator) completeTask(ctx context.Context, task *Task, result any) {
 	o.updateTaskStatus(task, TaskCompleted)
 
 	o.mu.Lock()
@@ -702,7 +702,7 @@ func (o *Orchestrator) completeTask(task *Task, result any) {
 
 	// Northstar alignment check on task completion
 	if o.northstarObserver != nil {
-		_, _ = o.northstarObserver.OnTaskComplete(context.Background(), task.ID, task.Description, resultSummary, taskAlignmentScope(o.workspace, task))
+		_, _ = o.northstarObserver.OnTaskComplete(ctx, task.ID, task.Description, resultSummary, taskAlignmentScope(o.workspace, task))
 	}
 }
 

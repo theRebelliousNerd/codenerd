@@ -440,14 +440,7 @@ func (e *DockerExecutor) buildDockerArgs(cmd Command) []string {
 	if cmd.Stdin != "" {
 		args = append(args, "-i")
 	}
-	// Use -- to separate options from positional arguments
-	args = append(args, "--")
-
-	// Prevent option injection
-	args = append(args, "--")
-
-	// Add the image
-	args = append(args, image)
+	args = append(args, "--", image)
 
 	// Add the command and arguments
 	args = append(args, cmd.Binary)

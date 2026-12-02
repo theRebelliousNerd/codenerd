@@ -4,6 +4,7 @@ package tactile
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,5 +133,159 @@ func TestPersistentDockerStopJoinsProbeAndRestarts(t *testing.T) {
 		if err := os.Remove(marker); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestPersistentDockerIdleReapAndExecExcludeEachOther(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("NERD_TEST_DOCKER_DIR", root)
+	fakeDocker := filepath.Join(root, "docker")
+	script := `#!/bin/sh
+case "$1" in
+exec)
+	touch "$NERD_TEST_DOCKER_DIR/exec"
+	exec sleep 10
+	;;
+rm)
+	touch "$NERD_TEST_DOCKER_DIR/reap"
+	while [ ! -e "$NERD_TEST_DOCKER_DIR/release" ]; do sleep 0.01; done
+	;;
+esac
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	awaitMarker := func(name string) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if _, err := os.Stat(filepath.Join(root, name)); err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("Docker request never reached %s", name)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	cfg := DefaultContainerPoolConfig()
+	cfg.IdleTimeout = time.Minute
+	now := time.Now()
+	const id = "container1"
+	e := &PersistentDockerExecutor{
+		dockerPath: fakeDocker, available: true, config: cfg,
+		containers: map[string]*PersistentContainer{id: {ID: id, CreatedAt: now.Add(-time.Hour)}},
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	run := make(chan error, 1)
+	go func() {
+		result, err := e.ExecInContainer(ctx, ContainerExecOptions{ContainerID: id, Binary: "pytest"})
+		if err == nil && (result == nil || !result.Killed) {
+			err = fmt.Errorf("canceled exec did not report interruption: %+v", result)
+		}
+		run <- err
+	}()
+	awaitMarker("exec")
+	if e.reapIfIdle(t.Context(), id, now) {
+		t.Fatal("idle check removed a container with an admitted exec")
+	}
+	if _, err := os.Stat(filepath.Join(root, "reap")); !os.IsNotExist(err) {
+		t.Fatalf("idle check attempted removal during an exec: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-run:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("exec did not stop")
+	}
+
+	reap := make(chan bool, 1)
+	go func() { reap <- e.reapIfIdle(t.Context(), id, now.Add(time.Hour)) }()
+	awaitMarker("reap")
+	if _, err := e.ExecInContainer(t.Context(), ContainerExecOptions{ContainerID: id, Binary: "pytest"}); err == nil || !strings.Contains(err.Error(), "being reaped") {
+		t.Fatalf("exec admitted while idle removal was in progress: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case removed := <-reap:
+		if !removed {
+			t.Fatal("idle container was not removed after the active exec released it")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("removal did not complete")
+	}
+}
+
+func TestPersistentDockerRestoreRetainsRuntimeRestrictions(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("NERD_TEST_DOCKER_DIR", root)
+	fakeDocker := filepath.Join(root, "docker")
+	script := `#!/bin/sh
+case "$1" in
+create)
+	printf '%s\n' "$@" > "$NERD_TEST_DOCKER_DIR/argv"
+	if [ -e "$NERD_TEST_DOCKER_DIR/removed" ]; then
+		echo restored
+	else
+		echo original
+	fi
+	;;
+commit) echo sha256:fixture ;;
+rm) touch "$NERD_TEST_DOCKER_DIR/removed" ;;
+esac
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e := &PersistentDockerExecutor{
+		dockerPath: fakeDocker, available: true, config: DefaultContainerPoolConfig(),
+		containers: make(map[string]*PersistentContainer), snapshots: make(map[string]*ContainerSnapshot),
+	}
+	opts := ContainerCreateOptions{
+		Name: "fixture", Image: "python:fixture", WorkingDir: "/testbed",
+		NetworkMode: "none", MemoryLimit: 262144, CPULimit: 1.5,
+		Mounts:  []ContainerMount{{Source: "/fixture", Target: "/data", ReadOnly: true}},
+		Command: []string{"sleep", "30"},
+	}
+	o, err := e.CreateContainer(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := e.CreateSnapshot(t.Context(), o.ID, "test snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RemoveContainer(t.Context(), o.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	// Caller and public container views do not own the snapshot's options.
+	opts.Mounts[0].ReadOnly = false
+	o.Mounts[0].ReadOnly = false
+	o.WorkingDir = "/changed"
+	_, err = e.RestoreSnapshot(t.Context(), snapshot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, err := os.ReadFile(filepath.Join(root, "argv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"--network\nnone\n", "--memory\n262144\n", "--cpus\n1.50\n",
+		"-w\n/testbed\n", "-v\n/fixture:/data:ro\n", "\n--\n" + snapshot.ImageTag + "\nsleep\n30\n",
+	} {
+		if !strings.Contains(string(argv), want) {
+			t.Errorf("restore omitted %q from %q", want, argv)
+		}
+	}
+	if strings.Count(string(argv), "\n--\n") != 1 {
+		t.Fatalf("docker create did not delimit image once: %q", argv)
 	}
 }

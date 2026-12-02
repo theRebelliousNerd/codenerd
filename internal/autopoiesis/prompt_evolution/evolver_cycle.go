@@ -49,11 +49,10 @@ func (pe *PromptEvolver) RunEvolutionCycle(ctx context.Context) (*EvolutionResul
 		return nil, err
 	}
 	defer release()
-	pe.cycleMu.Lock()
-	defer pe.cycleMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := pe.cycleAdmission.Acquire(ctx, 1); err != nil {
 		return nil, err
 	}
+	defer pe.cycleAdmission.Release(1)
 
 	timer := logging.StartTimer(logging.CategoryAutopoiesis, "PromptEvolver.RunEvolutionCycle")
 	defer timer.Stop()

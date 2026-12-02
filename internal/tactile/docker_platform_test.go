@@ -549,3 +549,16 @@ func TestDockerExecutor_EmitAudit_WhenNoCallback_ShouldNotPanic(t *testing.T) {
 // =============================================================================
 // Platform-specific executor tests (Windows)
 // =============================================================================
+
+func TestDockerBuildArgsPlacesImageImmediatelyAfterOptions(t *testing.T) {
+	e := &DockerExecutor{config: DefaultExecutorConfig()}
+	cmd := Command{Binary: "go", Arguments: []string{"test", "./..."}, Sandbox: &SandboxConfig{Image: "fixture:local"}}
+	args := e.buildDockerArgs(cmd)
+	want := []string{"--", "fixture:local", "go", "test", "./..."}
+	if len(args) < len(want) || !slices.Equal(args[len(args)-len(want):], want) {
+		t.Fatalf("Docker positional arguments = %v, want suffix %v", args, want)
+	}
+	if slices.Contains(args[:len(args)-len(want)], "--") {
+		t.Fatalf("Docker args contained an extra options delimiter: %v", args)
+	}
+}

@@ -194,7 +194,7 @@ func (f *stabilizeFakeRuntime) ExecInContainer(_ context.Context, opts tactile.C
 	if f.execResult != nil {
 		return f.execResult, nil
 	}
-	return &tactile.ExecutionResult{ExitCode: 0}, nil
+	return &tactile.ExecutionResult{Success: true, ExitCode: 0}, nil
 }
 
 func (f *stabilizeFakeRuntime) CreateSnapshot(_ context.Context, _ string, _ string) (*tactile.ContainerSnapshot, error) {
@@ -433,5 +433,81 @@ func TestExtractPytestErrorFallbacksStabilize(t *testing.T) {
 	}
 	if got := extractPytestError("some output\ntail line"); got != "tail line" {
 		t.Fatalf("fallback = %q, want tail line", got)
+	}
+}
+
+func TestRestoreFailureRetiresRemovedContainer(t *testing.T) {
+	failure := errors.New("snapshot unavailable")
+	runtime := &stabilizeFakeRuntime{restoreErr: failure}
+	env := newStabilizeEnv(runtime)
+	env.container = &tactile.PersistentContainer{ID: "original"}
+	if err := env.RestoreSnapshot(t.Context(), "missing"); !errors.Is(err, failure) {
+		t.Fatalf("restore failure = %v", err)
+	}
+	if got := env.ContainerID(); got != "" {
+		t.Fatalf("restore kept removed container %q", got)
+	}
+	if err := env.Teardown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runtime.removeCalls) != 1 || runtime.removeCalls[0] != "original" {
+		t.Fatalf("Teardown should not remove a retired container again: %v", runtime.removeCalls)
+	}
+}
+
+type interruptedContainerStart struct {
+	stabilizeFakeRuntime
+	stop          context.CancelFunc
+	cleanupErr    error
+	cleanupCalled bool
+}
+
+func (r *interruptedContainerStart) StartContainer(ctx context.Context, _ string) error {
+	r.stop()
+	return ctx.Err()
+}
+
+func (r *interruptedContainerStart) RemoveContainer(ctx context.Context, id string, force bool) error {
+	r.cleanupCalled = ctx.Err() == nil
+	if !r.cleanupCalled {
+		return ctx.Err()
+	}
+	if r.cleanupErr != nil {
+		return r.cleanupErr
+	}
+	return r.stabilizeFakeRuntime.RemoveContainer(ctx, id, force)
+}
+
+func TestRestoreStartFailureKeepsContainerForCleanup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cleanupErr := errors.New("cleanup interrupted")
+	runtime := &interruptedContainerStart{stop: cancel, cleanupErr: cleanupErr}
+	env := NewEnvironment(&ProjectInfo{Name: "fixture"}, DefaultConfig(), runtime)
+	err := env.RestoreSnapshot(ctx, "snapshot")
+	if !runtime.cleanupCalled || !errors.Is(err, cleanupErr) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("start rollback lost an outcome: cleanup called=%t, err=%v", runtime.cleanupCalled, err)
+	}
+	if env.State() != StateError || env.ContainerID() != "restored" {
+		t.Fatalf("partial restore lost its cleanup handle: state=%s container=%s", env.State(), env.ContainerID())
+	}
+	runtime.cleanupErr = nil
+	if err := env.Teardown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runtime.removeCalls) != 1 || runtime.removeCalls[0] != "restored" {
+		t.Fatalf("replacement was not reclaimed: %v", runtime.removeCalls)
+	}
+}
+
+func TestApplyPatchNeedsACompletedContainerCommand(t *testing.T) {
+	runtime := &stabilizeFakeRuntime{execResult: &tactile.ExecutionResult{Error: "runtime unavailable"}}
+	env := newStabilizeEnv(runtime)
+	env.container = &tactile.PersistentContainer{ID: "fixture"}
+	if err := env.ApplyPatch(t.Context(), "patch"); err == nil || !strings.Contains(err.Error(), "no exit verdict") {
+		t.Fatalf("ApplyPatch returned %v without an observed write", err)
+	}
+	if env.State() != StateError || len(runtime.execCalls) != 1 {
+		t.Fatalf("git apply ran after unconfirmed patch staging: state=%s calls=%v", env.State(), runtime.execCalls)
 	}
 }

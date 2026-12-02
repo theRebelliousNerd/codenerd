@@ -511,3 +511,44 @@ func TestRunEvolutionCycle_CanceledModelCallReturnsPartialCycle(t *testing.T) {
 		t.Fatal("evolution stayed blocked after model cancellation")
 	}
 }
+
+func TestRunEvolutionCycle_CanceledWaiterDoesNotWaitForActiveCycle(t *testing.T) {
+	llm := &countingLLM{gate: make(chan struct{}), entered: make(chan struct{}, 1)}
+	pe := newLifecycleEvolver(t, t.TempDir(), llm, nil)
+	if err := pe.RecordExecution(failRecord("active", "debugging", time.Unix(1700000000, 0))); err != nil {
+		t.Fatal(err)
+	}
+	active := make(chan error, 1)
+	go func() {
+		_, err := pe.RunEvolutionCycle(t.Context())
+		active <- err
+	}()
+	t.Cleanup(func() {
+		close(llm.gate)
+		<-active
+		_ = pe.Close()
+	})
+	select {
+	case <-llm.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("active cycle did not reach the model")
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	started, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		close(started)
+		_, err := pe.RunEvolutionCycle(ctx)
+		done <- err
+	}()
+	<-started
+	stop()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled waiter returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled waiter remained blocked behind the active cycle")
+	}
+}
