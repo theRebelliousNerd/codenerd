@@ -82,10 +82,32 @@ func TestBootDevMode_HotReloadsThePolicyFromTheSourceTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BootCortex: %v", err)
 	}
-	defer requireWorkspaceReleased(t, cortex, ws)
+	reloader := cortex.policyReloader
+	defer func() {
+		requireWorkspaceReleased(t, cortex, ws)
+		if reloader != nil {
+			select {
+			case <-reloader.done:
+			default:
+				t.Error("Cortex.Close returned before joining the policy watcher")
+			}
+			if dirs := reloader.watcher.WatchList(); len(dirs) != 0 {
+				t.Errorf("policy watcher still watches directories after close: %v", dirs)
+			}
+		}
+	}()
 	want := filepath.Join(ws, "internal", "core")
-	if cortex.DevPolicyDir() != want || core.DevConstitutionDir() != want {
-		t.Fatalf("dev policy dir = %q (core %q), want %q", cortex.DevPolicyDir(), core.DevConstitutionDir(), want)
+	wantInfo, err := os.Stat(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Boot canonicalizes the workspace, so a Windows temp path and the
+	// loaded policy directory can use different names for the same file.
+	for _, dir := range []string{cortex.DevPolicyDir(), core.DevConstitutionDir()} {
+		info, err := os.Stat(dir)
+		if err != nil || !os.SameFile(info, wantInfo) {
+			t.Fatalf("dev policy directory %q does not identify %q: %v", dir, want, err)
+		}
 	}
 	if err := cortex.Kernel.Assert(types.Fact{Predicate: "user_intent", Args: []any{
 		types.MangleAtom("/current_intent"), types.MangleAtom("/mutation"), types.MangleAtom("/fix"), "internal/retry/policy.go", ""}}); err != nil {
