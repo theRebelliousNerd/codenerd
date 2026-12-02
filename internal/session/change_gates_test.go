@@ -198,6 +198,8 @@ func Double(x int) int {
 
 func main() {}
 `
+	// The tool rejects this vacuous write. Go still emits a coverage
+	// profile for the package with no runnable test file.
 	const emptyTest = `package main
 
 import "testing"
@@ -310,12 +312,8 @@ func TestDouble(t *testing.T) {
 		}
 	})
 
-	// Ladder run R1-4b (2026-09-19): the change passed build and tests, the
-	// coverage round's three attempts wrote a test that failed, the round gave
-	// up and left it in place, and the final re-verification failed the turn --
-	// the round took down the change it was only meant to cover. A round that
-	// gives up having turned a green suite red is undone; the debt it leaves is
-	// the uncovered code, as when the model declines.
+	// A round that gives up after introducing a failing test restores the
+	// original files and verification result. The uncovered code remains.
 	t.Run("theModelsTestFailsAndTheRoundIsUndone", func(t *testing.T) {
 		result, prompt, _, err := drive(t, "wrongTest")
 		if err != nil {
@@ -324,8 +322,8 @@ func TestDouble(t *testing.T) {
 		if prompt == "" {
 			t.Fatal("the model was never handed the unexecuted lines")
 		}
-		if result.TestCheck.Verdict() != VerifyPassed {
-			t.Fatalf("the suite must be as green as the round found it: TestCheck = %+v", result.TestCheck)
+		if result.TestCheck.Verdict() != VerifySkipped {
+			t.Fatalf("the round must restore the original measurement with no passing tests: TestCheck = %+v", result.TestCheck)
 		}
 		if len(result.UncoveredBlocks) == 0 {
 			t.Fatal("the debt must stay on the result for the verdict to name")
@@ -373,6 +371,9 @@ func TestDouble(t *testing.T) {
 		}
 		if prompt == "" {
 			t.Fatal("the model was never handed the unexecuted lines")
+		}
+		if strings.Contains(prompt, "The tests pass") || result.TestCheck.Verdict() != VerifySkipped {
+			t.Fatalf("a zero-test coverage profile must not imply a pass: prompt = %q, TestCheck = %+v", prompt, result.TestCheck)
 		}
 		if len(result.UncoveredBlocks) == 0 {
 			t.Fatal("the debt must stay on the result for the verdict to name")

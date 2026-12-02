@@ -1,8 +1,10 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -395,6 +397,7 @@ func verifyTestRunsOnce(ctx context.Context, workspace, note string, runs ...tes
 		out     []byte
 		outcome VerifyOutcome
 		reason  string
+		done    func(VerifyOutcome)
 	}
 	env := build.GetBuildEnv(nil, workspace)
 	outcomes := make([]runOutcome, len(commands))
@@ -411,22 +414,44 @@ func verifyTestRunsOnce(ctx context.Context, workspace, note string, runs ...tes
 			defer func() { <-slots }()
 			done := liveVerification(ctx, c, note)
 			out, outcome, reason := runVerificationCommand(ctx, workspace, env, testVerifyTimeout, c[0], c[1:], verifyTestRunner)
-			done(outcome)
-			outcomes[i] = runOutcome{out, outcome, reason}
+			if len(commands) > 1 {
+				// The combined report has not been checked yet. For an
+				// individual clean exit, report process completion only.
+				progress := outcome
+				if progress == VerifyPassed {
+					progress = VerifyOutcome("done")
+				}
+				done(progress)
+				done = nil
+			}
+			outcomes[i] = runOutcome{out, outcome, reason, done}
 		}()
 	}
 	wg.Wait()
-	var out []byte
+	readers := make([]io.Reader, 0, len(outcomes))
+	hadOutput := false
 	outcome, reason := VerifyPassed, ""
 	for _, o := range outcomes {
-		out = append(out, o.out...)
+		readers = append(readers, bytes.NewReader(o.out))
+		hadOutput = hadOutput || len(o.out) > 0
 		outcome = combineVerifyOutcomes(outcome, o.outcome)
 		if o.reason != "" && (reason == "" || o.outcome == VerifyFailed) {
 			reason = o.reason
 		}
 	}
 	elapsed := time.Since(start)
-	res := parseTestJSON(workspace, out)
+	res, _ := testfacts.ParseStreams(workspace, readers...)
+	if outcome == VerifyPassed && !res.HasPassingTest() {
+		switch res.Status {
+		case testfacts.StatusSkip, testfacts.StatusNoTestFiles:
+			outcome, reason = VerifySkipped, "Go reported no passing test: the selected tests were skipped or did not run"
+		default:
+			outcome, reason = VerifyIndeterminate, "Go exited successfully without a complete passing test report"
+		}
+	}
+	if done := outcomes[0].done; done != nil {
+		done(outcome)
+	}
 
 	var v TestVerification
 	switch outcome {
@@ -447,14 +472,15 @@ func verifyTestRunsOnce(ctx context.Context, workspace, note string, runs ...tes
 		return v
 	case VerifyCanceled:
 		logging.Get(logging.CategorySession).Warn("test verification canceled: %s", reason)
-		v = TestVerification{Ran: len(out) > 0, Output: verificationOutput(res), Outcome: VerifyCanceled, Command: command, Reason: reason, Duration: elapsed, Result: res}
+		v = TestVerification{Ran: hadOutput, Output: verificationOutput(res), Outcome: VerifyCanceled, Command: command, Reason: reason, Duration: elapsed, Result: res}
+	case VerifySkipped:
+		v = TestVerification{Ran: true, Output: verificationOutput(res), Outcome: VerifySkipped, Command: command, Reason: reason, Duration: elapsed, Result: res}
 	default: // VerifyIndeterminate
 		// A timeout is not evidence the tests are broken — but it is not
 		// evidence of recovery either. Report it as indeterminate with
 		// whatever the runner had produced, so gates retain what they knew
 		// instead of minting a pass from silence.
-		logging.Get(logging.CategorySession).Warn(
-			"test verification timed out after %s; recovery not verified", testVerifyTimeout)
+		logging.Get(logging.CategorySession).Warn("test verification indeterminate; recovery not verified: %s", reason)
 		v = TestVerification{Ran: true, Output: verificationOutput(res), Outcome: VerifyIndeterminate, Command: command, Reason: reason, Duration: elapsed, Result: res}
 	}
 	annotateFailingTestRecall(ctx, &v)

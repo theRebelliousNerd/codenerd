@@ -6,7 +6,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
+
+	"codenerd/internal/sessionlog"
 )
 
 // F-VERIFY-2: the repo compiled but had no test gate, so a turn could write
@@ -217,6 +220,82 @@ func TestVerifyTests_DetectsPassingAndFailingPackages(t *testing.T) {
 	}
 	if !strings.Contains(v.Output, "intentional failure") && !strings.Contains(v.Output, "FAIL") {
 		t.Errorf("test output does not carry the failure, so a repair round has nothing to work from: %q", v.Output)
+	}
+}
+
+func TestVerifyTests_ExitZeroWithoutExecutedTestsDoesNotPass(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles a local throwaway package")
+	}
+	ws := jsonTestModule(t, map[string]string{"fixture_test.go": `package verifyprobe
+import "testing"
+func TestSkip(t *testing.T) { t.Skip("fixture skip") }
+func TestParent(t *testing.T) { t.Run("child", func(t *testing.T) {}) }
+`})
+	for _, selector := range []string{"^TestSkip$", "^TestNoMatch$"} {
+		v := verifyTests(t.Context(), ws, []string{"."}, "-run", selector)
+		if !v.Ran || v.OK || v.Verdict() != VerifySkipped {
+			t.Fatalf("%s verdict=%+v, want command ran without a passing test", selector, v)
+		}
+	}
+	if v := verifyTests(t.Context(), ws, []string{"."}, "-run", "^TestParent$/^child$"); !v.OK || v.Verdict() != VerifyPassed {
+		t.Fatalf("completed subtest verdict=%+v, want pass", v)
+	}
+}
+
+func TestPinBaselineRequiresAPassingSelectedTest(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles a local throwaway package")
+	}
+	ws := jsonTestModule(t, map[string]string{"fixture_test.go": `package verifyprobe
+import "testing"
+func TestSkip(t *testing.T) { t.Skip("fixture skip") }
+func TestParent(t *testing.T) { t.Run("child", func(t *testing.T) {}) }
+`})
+	if _, reason := pinBaseline(t.Context(), ws, "^TestSkip$", []string{"TestSkip"}, []string{"."}); reason == "" {
+		t.Fatal("pin baseline accepted skipped test")
+	}
+	if _, reason := pinBaseline(t.Context(), ws, "^TestParent$/^child$", []string{"TestParent"}, []string{"."}); reason != "" {
+		t.Fatalf("pin baseline rejected executed child of selected parent: %s", reason)
+	}
+}
+
+func TestVerifyTests_ExitZeroWithMalformedEvidenceIsIndeterminate(t *testing.T) {
+	oldRunner := verifyTestRunner
+	verifyTestRunner = func(context.Context, string, []string, string, []string) ([]byte, error) {
+		return []byte("{\"Action\":\"pass\",\"Package\":\"p\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Package\":\"p\"}\n{\"Action\":\"fail\",\"Package\":\"q"), nil
+	}
+	t.Cleanup(func() { verifyTestRunner = oldRunner })
+	v := verifyTests(t.Context(), t.TempDir(), []string{"."})
+	if v.OK || v.Verdict() != VerifyIndeterminate || v.Result == nil || len(v.Result.Raw) != 1 {
+		t.Fatalf("test verdict=%+v, want indeterminate with the partial report retained", v)
+	}
+}
+
+func TestVerifyTests_DoesNotHideAnEmptyIndependentCommand(t *testing.T) {
+	oldRunner := verifyTestRunner
+	verifyTestRunner = func(_ context.Context, _ string, _ []string, _ string, args []string) ([]byte, error) {
+		if args[len(args)-1] == "./silent" {
+			return nil, nil
+		}
+		return []byte("{\"Action\":\"pass\",\"Package\":\"p\",\"Test\":\"TestA\"}\n{\"Action\":\"pass\",\"Package\":\"p\"}"), nil
+	}
+	t.Cleanup(func() { verifyTestRunner = oldRunner })
+	var mu sync.Mutex
+	var completed []sessionlog.LiveEvent
+	ctx := sessionlog.WithAgent(sessionlog.WithLiveProgress(t.Context(), func(_ context.Context, ev sessionlog.LiveEvent) {
+		if ev.Kind == sessionlog.EventToolResult {
+			mu.Lock()
+			completed = append(completed, ev)
+			mu.Unlock()
+		}
+	}), "coder", "gate")
+	v := verifyTestRuns(ctx, t.TempDir(), "", testRun{Packages: []string{"./complete"}}, testRun{Packages: []string{"./silent"}})
+	if v.OK || v.Verdict() != VerifyIndeterminate {
+		t.Fatalf("test verdict=%+v, want indeterminate for the command that supplied no evidence", v)
+	}
+	if len(completed) != 2 || completed[0].Status != "DONE" || completed[1].Status != "DONE" {
+		t.Fatalf("individual process exits should show DONE until the combined report is checked: %+v", completed)
 	}
 }
 

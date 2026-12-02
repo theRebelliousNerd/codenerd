@@ -5,6 +5,67 @@ import (
 	"testing"
 )
 
+func TestIndependentCommandCannotCloseOrMaskSamePackage(t *testing.T) {
+	for _, tc := range []struct {
+		name, earlier string
+		want          Status
+	}{
+		{"unfinished", `{"Action":"run","Package":"p","Test":"TestOne"}`, StatusUnknown},
+		{"failed", `{"Action":"output","Package":"p","Test":"TestOne","Output":"example_test.go:8: retained failure\n"}
+{"Action":"fail","Package":"p","Test":"TestOne"}
+{"Action":"fail","Package":"p"}`, StatusFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := strings.NewReader(tc.earlier + "\n" + `{"Action":"pass","Package":"q","Test":"TestOther"}
+{"Action":"pass","Package":"q"}`)
+			second := strings.NewReader(`{"Action":"output","Package":"p","Test":"TestOne","Output":"example_test.go:8: log from passing invocation\n"}
+{"Action":"pass","Package":"p","Test":"TestOne"}
+{"Action":"pass","Package":"p"}`)
+			got, err := ParseStreams("", first, second)
+			if err != nil || got.Status != tc.want || got.HasPassingTest() || got.Packages[0].Tests[0].Status != tc.want {
+				t.Fatalf("combined result = %+v, err = %v, want %s for the first invocation", got, err, tc.want)
+			}
+			if tc.want == StatusFail && (len(got.Failures) != 1 || got.Failures[0].Message != "retained failure") {
+				t.Fatalf("combined failures attributed across invocations: %+v", got.Failures)
+			}
+		})
+	}
+}
+
+func TestGoCoverageProfileWithoutTestsReportsNoTestFiles(t *testing.T) {
+	dir := writeModule(t, map[string]string{"fixture.go": "package fixture\nfunc F() int { return 1 }\n"})
+	out := runGoTestJSON(t, dir, "-coverprofile=cover.out", ".")
+	res := parseString(t, dir, out)
+	if res.Status != StatusNoTestFiles || res.HasPassingTest() {
+		t.Fatalf("result = %+v, want no test evidence from coverage-only output %s", res, out)
+	}
+}
+
+func TestUnfinishedRerunDoesNotInheritAPass(t *testing.T) {
+	res := parseString(t, "", strings.Join([]string{
+		`{"Action":"run","Package":"p","Test":"TestOne"}`,
+		`{"Action":"pass","Package":"p","Test":"TestOne"}`,
+		`{"Action":"run","Package":"p","Test":"TestOne"}`,
+		`{"Action":"pass","Package":"p"}`,
+	}, "\n"))
+	if res.Status != StatusUnknown || res.Packages[0].Tests[0].Status != StatusUnknown {
+		t.Fatalf("result=%s test=%+v, want unfinished test and inconclusive package", res.Status, res.Packages[0].Tests[0])
+	}
+}
+
+func TestGoPackageWithNoExecutedTestsIsNotPassing(t *testing.T) {
+	dir := writeModule(t, map[string]string{"fixture_test.go": `package fixture
+import "testing"
+func TestSkip(t *testing.T) { t.Skip("fixture skip") }
+`})
+	for _, selector := range []string{"^TestSkip$", "^TestNoMatch$"} {
+		res := parseString(t, dir, runGoTestJSON(t, dir, "-run", selector, "."))
+		if res.Status != StatusSkip {
+			t.Fatalf("selector %q status=%s, want skipped rather than passed: %s", selector, res.Status, res.Summary())
+		}
+	}
+}
+
 // Synthetic stream cases for edges real runs cannot produce on demand:
 // mid-line chunk splits, testify-style continuations, benchmarks,
 // unknown actions, repeated verdicts, homeless output, and missing
@@ -364,23 +425,26 @@ func TestStabilizeStripVariantBuildLinesFinalPkg(t *testing.T) {
 	if stripVariant("a [a.test]") != "a" || stripVariant("a") != "a" {
 		t.Fatalf("stripVariant")
 	}
-	bl := map[string][]string{"b": {"l1"}, "a [a.test]": {"l2"}, "a": {"l0"}}
-	if got := buildLinesFor("a", bl); len(got) != 2 || got[0] != "l0" || got[1] != "l2" {
-		t.Fatalf("buildLinesFor = %q", got)
+	stream := strings.Join([]string{
+		`{"Action":"build-output","ImportPath":"b","Output":"l1\n"}`,
+		`{"Action":"build-output","ImportPath":"a [a.test]","Output":"l2\n"}`,
+		`{"Action":"build-output","ImportPath":"a","Output":"l0\n"}`,
+		`{"Action":"pass","Package":"a"}`,
+	}, "\n")
+	result := parseString(t, "", stream)
+	if got := result.Packages[0].Output; len(got) != 2 || got[0] != "l0" || got[1] != "l2" {
+		t.Fatalf("build output = %q", got)
 	}
-	a := &accumulator{}
-	if got := a.finalPkgStatus(&pkgAcc{name: "p", status: StatusFail, failedBld: true}, nil); got != StatusBuildFailed {
+	if got := finalPkgStatus(&pkgAcc{name: "p", status: StatusFail, failedBld: true}, &Package{}, false); got != StatusBuildFailed {
 		t.Fatalf("failedBld = %q", got)
 	}
-	a2 := &accumulator{buildFailed: map[string]bool{"p": true}}
-	if got := a2.finalPkgStatus(&pkgAcc{name: "p", status: StatusFail}, nil); got != StatusBuildFailed {
+	if got := finalPkgStatus(&pkgAcc{name: "p", status: StatusFail}, &Package{}, true); got != StatusBuildFailed {
 		t.Fatalf("buildFailed shadow = %q", got)
 	}
-	a3 := &accumulator{buildFailed: map[string]bool{}}
-	if got := a3.finalPkgStatus(&pkgAcc{name: "p", status: StatusSkip}, []string{"x [no test files] y"}); got != StatusNoTestFiles {
+	if got := finalPkgStatus(&pkgAcc{name: "p", status: StatusSkip}, &Package{Output: []string{"x [no test files] y"}}, false); got != StatusNoTestFiles {
 		t.Fatalf("skip marker = %q", got)
 	}
-	if got := a3.finalPkgStatus(&pkgAcc{name: "p", status: StatusSkip}, []string{"hello"}); got != StatusSkip {
+	if got := finalPkgStatus(&pkgAcc{name: "p", status: StatusSkip}, &Package{Output: []string{"hello"}}, false); got != StatusSkip {
 		t.Fatalf("skip stays = %q", got)
 	}
 }

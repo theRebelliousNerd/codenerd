@@ -2,6 +2,7 @@ package testfacts
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"strings"
 )
@@ -19,7 +20,36 @@ import (
 // failure, with whatever was parsed so far alongside it; unparseable
 // content degrades to Raw, never to an error that loses it.
 func Parse(dir string, r io.Reader) (*Result, error) {
-	a := newAccumulator(dir)
+	return ParseStreams(dir, r)
+}
+
+// ParseStreams joins independent command reports without joining their byte
+// framing. A combined report is incomplete if any command produced no
+// terminal package or build event.
+func ParseStreams(dir string, readers ...io.Reader) (*Result, error) {
+	if len(readers) <= 1 {
+		a := newAccumulator(dir)
+		if len(readers) == 0 {
+			return a.result(true), nil
+		}
+		err := a.read(readers[0])
+		a.incomplete = err != nil || a.incomplete
+		return a.result(true), err
+	}
+	results := make([]*Result, 0, len(readers))
+	for _, r := range readers {
+		a := newAccumulator(dir)
+		err := a.read(r)
+		a.incomplete = a.incomplete || err != nil || a.terminals == 0
+		results = append(results, a.result(false))
+		if err != nil {
+			return combineReports(results), err
+		}
+	}
+	return combineReports(results), nil
+}
+
+func (a *accumulator) read(r io.Reader) error {
 	br := bufio.NewReader(r)
 	for {
 		line, err := br.ReadString('\n')
@@ -27,10 +57,10 @@ func Parse(dir string, r io.Reader) (*Result, error) {
 			a.addLine(strings.TrimSuffix(line, "\n"))
 		}
 		if err != nil {
-			if err == io.EOF {
-				return a.result(), nil
+			if errors.Is(err, io.EOF) {
+				return nil
 			}
-			return a.result(), err
+			return err
 		}
 	}
 }
@@ -39,7 +69,6 @@ func Parse(dir string, r io.Reader) (*Result, error) {
 type testAcc struct {
 	status  Status
 	elapsed float64
-	verdict bool
 	out     strings.Builder
 }
 
@@ -47,7 +76,6 @@ type pkgAcc struct {
 	name      string
 	status    Status
 	elapsed   float64
-	verdict   bool
 	failedBld bool
 	tests     map[string]*testAcc
 	out       strings.Builder
@@ -59,6 +87,8 @@ type accumulator struct {
 	buildOut    map[string]*strings.Builder
 	buildFailed map[string]bool
 	raw         []string
+	incomplete  bool
+	terminals   int
 }
 
 func newAccumulator(dir string) *accumulator {
@@ -93,6 +123,12 @@ func (a *accumulator) test(pkgName, testName string) *testAcc {
 func (a *accumulator) addLine(line string) {
 	ev, ok := decodeLine(line)
 	if !ok {
+		a.incomplete = a.incomplete || looksLikeTestEvent(line)
+		a.raw = append(a.raw, strings.TrimSuffix(line, "\r"))
+		return
+	}
+	if ev.Package == "" && ev.Test != "" || (ev.Action == actionBuildOut || ev.Action == actionBuildFail) && ev.ImportPath == "" {
+		a.incomplete = true
 		a.raw = append(a.raw, strings.TrimSuffix(line, "\r"))
 		return
 	}
@@ -104,21 +140,35 @@ func (a *accumulator) addLine(line string) {
 		a.buildOut[ev.ImportPath].WriteString(ev.Output)
 	case actionBuildFail:
 		a.buildFailed[ev.ImportPath] = true
+		a.terminals++
 	case actionOutput:
 		a.addOutput(ev)
 	case actionRun, actionPause, actionCont:
 		if ev.Test != "" {
-			a.test(ev.Package, ev.Test)
+			t := a.test(ev.Package, ev.Test)
+			if ev.Action == actionRun {
+				t.status, t.elapsed = StatusUnknown, 0
+			}
 		} else if ev.Package != "" {
 			a.pkg(ev.Package)
 		} else {
+			a.incomplete = true
 			a.raw = append(a.raw, line)
 		}
 	case actionPass, actionBench, actionFail, actionSkip:
-		a.addVerdict(ev)
+		if ev.Package != "" {
+			a.addVerdict(ev)
+		} else {
+			a.incomplete = true
+			a.raw = append(a.raw, strings.TrimSuffix(line, "\r"))
+		}
 	case actionStart:
 		if ev.Package != "" {
-			a.pkg(ev.Package)
+			p := a.pkg(ev.Package)
+			p.status, p.elapsed = StatusUnknown, 0
+		} else {
+			a.incomplete = true
+			a.raw = append(a.raw, strings.TrimSuffix(line, "\r"))
 		}
 	default:
 		// Unknown or empty action: keep any output it carries, using
@@ -147,22 +197,18 @@ func (a *accumulator) addOutput(ev testEvent) {
 // The last verdict wins: `go test -count=2` runs each test twice and both
 // runs' output is kept, so the verdict follows the final run.
 func (a *accumulator) addVerdict(ev testEvent) {
-	if ev.Package == "" && ev.Test == "" {
-		// A verdict naming nothing carries no bytes worth keeping;
-		// real test2json never emits one.
-		return
-	}
 	st := Status(ev.Action)
 	if ev.Action == actionBench {
 		st = StatusPass
 	}
 	if ev.Test != "" {
 		t := a.test(ev.Package, ev.Test)
-		t.status, t.elapsed, t.verdict = st, ev.Elapsed, true
+		t.status, t.elapsed = st, ev.Elapsed
 		return
 	}
 	p := a.pkg(ev.Package)
-	p.status, p.elapsed, p.verdict = st, ev.Elapsed, true
+	a.terminals++
+	p.status, p.elapsed = st, ev.Elapsed
 	if ev.Action == actionFail && ev.FailedBuild != "" {
 		p.failedBld = true
 	}

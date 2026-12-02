@@ -47,7 +47,9 @@ func TestEnvironmentBuildFailure_OnlyLoaderErrorsOutsideTheWorkspace(t *testing.
 func TestVerifyTestRuns_RetriesAnEnvironmentFailureOnce(t *testing.T) {
 	ws := t.TempDir()
 	env := envBuildStream("/usr/local/go/src/crypto/tls/auth.go", "package crypto/ecdsa is not in std")
-	pass := `{"Action":"pass","Package":"example.com/p"}` + "\n"
+	pass := `{"Action":"pass","Package":"example.com/p","Test":"TestRecovered"}
+{"Action":"pass","Package":"example.com/p"}
+`
 	real := verifyTestRunner
 	t.Cleanup(func() { verifyTestRunner = real })
 

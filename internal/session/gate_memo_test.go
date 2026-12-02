@@ -116,6 +116,9 @@ func TestFinalFixTests_TimeoutIsNotRepeatedOrPassing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "a.go"), []byte("package timeoutprobe\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(ws, "a_test.go"), []byte("package timeoutprobe\nimport \"testing\"\nfunc TestProbe(t *testing.T) {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	result := &ExecutionResult{Intent: perception.Intent{Verb: "/fix"}, WrittenPaths: []string{"a.go"}}
 	own, _ := gateTests(context.Background(), ws, result, true)
 	if own.Verdict() != VerifyPassed {

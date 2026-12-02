@@ -42,10 +42,15 @@ const (
 func decodeLine(line string) (testEvent, bool) {
 	line = strings.TrimSuffix(line, "\r")
 	var ev testEvent
-	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+	if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.Action == "" {
 		return testEvent{}, false
 	}
 	return ev, true
+}
+
+func looksLikeTestEvent(line string) bool {
+	line = strings.TrimSpace(line)
+	return strings.HasPrefix(line, "{") && (strings.Contains(line, `"Action"`) || strings.HasPrefix(line, `{"Time":`))
 }
 
 // splitLines cuts accumulated output into lines. A lone trailing newline

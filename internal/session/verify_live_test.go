@@ -41,6 +41,14 @@ func TestVerifyTests_ReportsTheGateRunLive(t *testing.T) {
 	if want := "go test -json ./..."; live[0].Text != want {
 		t.Fatalf("gate subject = %q, want %q", live[0].Text, want)
 	}
+
+	live = nil
+	if v := verifyTests(ctx, dir, []string{"./..."}, "-run", "^TestAbsent$"); v.Verdict() != VerifySkipped {
+		t.Fatalf("unmatched selector: %+v", v)
+	}
+	if len(live) != 2 || live[1].Status != "SKIPPED" || live[1].Failed {
+		t.Fatalf("a clean exit without a matching test should show SKIPPED: %+v", live)
+	}
 }
 
 // The pinning gate re-runs the turn's tests once per change and once per

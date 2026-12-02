@@ -253,11 +253,11 @@ func dedupeFailures(in []Failure) []Failure {
 	var out []Failure
 	for _, f := range in {
 		k := key{f.Package, f.Test, f.File, f.Message, f.Line}
+		f.Count = max(f.Count, 1)
 		if i, seen := idx[k]; seen {
-			out[i].Count++
+			out[i].Count += f.Count
 			continue
 		}
-		f.Count = 1
 		idx[k] = len(out)
 		out = append(out, f)
 	}
@@ -270,17 +270,17 @@ func dedupeFailures(in []Failure) []Failure {
 // repeat trivially (panic traces are full of them) and carry no signal,
 // and skipping them from the index drops nothing from any Output.
 func countRepeats(pkgs []*Package, raw []string) []Repeat {
-	counts := make(map[string]int)
-	firstPkg := make(map[string]string)
-	firstTest := make(map[string]string)
+	counts := make(map[string]Repeat)
 	note := func(pkg, test, line string) {
 		if strings.TrimSpace(line) == "" {
 			return
 		}
-		if _, seen := counts[line]; !seen {
-			firstPkg[line], firstTest[line] = pkg, test
+		repeat, seen := counts[line]
+		if !seen {
+			repeat = Repeat{Line: line, FirstPackage: pkg, FirstTest: test}
 		}
-		counts[line]++
+		repeat.Count++
+		counts[line] = repeat
 	}
 	for _, p := range pkgs {
 		for _, line := range p.Output {
@@ -296,11 +296,11 @@ func countRepeats(pkgs []*Package, raw []string) []Repeat {
 		note("", "", line)
 	}
 	var out []Repeat
-	for line, n := range counts {
-		if n < 2 {
+	for _, repeat := range counts {
+		if repeat.Count < 2 {
 			continue
 		}
-		out = append(out, Repeat{Line: line, Count: n, FirstPackage: firstPkg[line], FirstTest: firstTest[line]})
+		out = append(out, repeat)
 	}
 	slices.SortFunc(out, func(a, b Repeat) int {
 		if a.Count != b.Count {

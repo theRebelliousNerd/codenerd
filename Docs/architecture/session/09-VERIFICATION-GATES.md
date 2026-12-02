@@ -4,6 +4,25 @@
 
 ## 1. Overview — where the gates run
 
+**GAP-SESSION-TEST-STREAM-EVIDENCE.** A green Go test gate requires a
+completed report with an observed passing test. Package-only clean exits,
+unmatched selectors and skipped tests do not attest that code passed.
+Malformed, truncated and contradictory streams retain diagnostics without
+promoting incomplete evidence. Pinning similarly requires a passing selected
+test, including an executed subtest of a selected parent. Build-output
+materialization groups import path variants once, preserving recall and
+deterministic ordering. The gate is checked by
+`internal/session/test_verify_test.go` with real skip, unmatched selector and
+passing-subtest reports. A default run with no tests can still be followed by
+the required tagged tests, whose verdicts supply evidence for those tests.
+Live progress for a single invocation uses its parsed verdict. When several
+commands contribute to one report, a clean individual exit appears as
+`DONE` while the combined report determines the gate verdict.
+A Go coverage profile can identify uncovered statements even when no tests
+ran. That profile can trigger coverage repair while the test gate stays
+skipped until a passing test is observed. Independent command streams must
+close their own package and test events, including repeated package names.
+
 Post-edit rounds are selected by `turn_next_round` in
 `internal/core/defaults/policy/turn_rounds.mg`, not a fixed Go schedule.
 

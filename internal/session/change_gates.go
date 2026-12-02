@@ -16,6 +16,7 @@ import (
 	internalbuild "codenerd/internal/build"
 	jitconfig "codenerd/internal/jit/config"
 	"codenerd/internal/logging"
+	"codenerd/internal/testfacts"
 	"codenerd/internal/types"
 )
 
@@ -359,14 +360,20 @@ func uncoveredList(blocks []UncoveredBlock, written []string) string {
 }
 
 func coverageRepairPrompt(blocks string) string {
-	return "The tests pass, but no test executes these lines of code you changed:\n\n```\n" + blocks + "\n```\n\n" +
+	return "The coverage profile shows that no test executes these lines of code you changed:\n\n```\n" + blocks + "\n```\n\n" +
 		"Write or extend tests that run each of them and assert what it does -- the behaviour the " +
 		"change was made for, and the error and edge branches it added. Put them in the package's " +
 		"_test.go files. Do not change the production code to make these lines unreachable or to " +
 		"remove them; they are the change. The tests will be run again with coverage."
 }
 
-// verifyAndRepairCoverage runs after the tests pass. When code the turn
+func completedCoverageRun(v TestVerification) bool {
+	return v.Verdict() == VerifyPassed || v.Verdict() == VerifySkipped && v.Ran &&
+		v.Result != nil && !v.Result.Incomplete &&
+		(v.Result.Status == testfacts.StatusSkip || v.Result.Status == testfacts.StatusNoTestFiles)
+}
+
+// verifyAndRepairCoverage uses a completed coverage measurement. When code the turn
 // changed is executed by no test, the model gets repair rounds to write the
 // tests that run it; what is still unexecuted afterwards is left to the
 // verdict (turn_missing_evidence /changed_code_unexecuted), not failed.
@@ -379,10 +386,10 @@ func (e *Executor) verifyAndRepairCoverage(
 	cfg *jitconfig.EffectiveAgentRuntimeConfig,
 	result *ExecutionResult,
 ) (*types.LLMToolResponse, []string, error) {
-	// suiteExit, not TestCheck: an own pass over a red importer run is not
-	// "tests pass, write coverage". The coverage round used to see the
-	// merged struct, which was the importer's failure.
-	if result == nil || len(result.UncoveredBlocks) == 0 || suiteExit(result) != VerifyPassed {
+	if result == nil || len(result.UncoveredBlocks) == 0 || !completedCoverageRun(result.TestCheck) {
+		return nil, nil, nil
+	}
+	if exit := suiteExit(result); exit != VerifyPassed && exit != VerifySkipped {
 		return nil, nil, nil
 	}
 	workspace := e.workspaceForVerification()
@@ -390,7 +397,7 @@ func (e *Executor) verifyAndRepairCoverage(
 		// A test repair ran after the blocks were measured and may have
 		// changed them: measure again before asking for anything.
 		v, uncovered := gateOwnTests(ctx, workspace, result, true)
-		if v.Verdict() != VerifyPassed {
+		if !completedCoverageRun(v) {
 			return nil, nil, nil
 		}
 		result.UncoveredBlocks = narrowToChangedLines(workspace, result, uncovered)

@@ -59,3 +59,18 @@ func TestEmptyStream(t *testing.T) {
 		t.Errorf("blank stream Raw = %q, want one empty line", blank.Raw)
 	}
 }
+
+func TestPartialGoEventWithholdsOverallSuccessAndRetainsRaw(t *testing.T) {
+	const partial = `{"Time":"2026-12-02T19:00:00Z","Action":"fail","Package":"other`
+	res := parseString(t, "", "{\"Action\":\"pass\",\"Package\":\"clean\"}\n"+partial)
+	if res.Status != StatusUnknown || len(res.Raw) != 1 || res.Raw[0] != partial {
+		t.Fatalf("result=%+v, want incomplete stream and retained partial event", res)
+	}
+}
+
+func TestRawLinesParticipateInRepeatCounts(t *testing.T) {
+	res := parseString(t, "", "plain runner diagnostic\nplain runner diagnostic\n")
+	if len(res.Repeats) != 1 || res.Repeats[0].Line != "plain runner diagnostic" || res.Repeats[0].Count != 2 {
+		t.Fatalf("repeats=%v, want the repeated raw diagnostic", res.Repeats)
+	}
+}

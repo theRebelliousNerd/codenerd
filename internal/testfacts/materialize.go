@@ -7,26 +7,27 @@ import (
 )
 
 // result materializes the accumulated events into a deterministic Result.
-func (a *accumulator) result() *Result {
-	res := &Result{Status: StatusUnknown}
+func (a *accumulator) result(withRepeats bool) *Result {
+	res := &Result{Raw: append([]string(nil), a.raw...), Incomplete: a.incomplete}
 	buildLines := make(map[string][]string, len(a.buildOut))
-	for ip, b := range a.buildOut {
-		buildLines[ip] = splitLines(b.String())
-	}
-	// Build failures stand alone: a failed dependency may never get
-	// package events of its own, so diagnostics are grouped by mapped
-	// package over sorted ImportPaths, not by package entry.
+	// Sort the import paths once: an ordinary path and its test variant
+	// must merge in a deterministic order.
 	for _, ip := range slices.Sorted(maps.Keys(a.buildOut)) {
 		pkgName := stripVariant(ip)
-		for _, bf := range parseBuildLines(a.loc, pkgName, buildLines[ip]) {
-			res.BuildFailures = append(res.BuildFailures, bf)
+		lines := splitLines(a.buildOut[ip].String())
+		buildLines[pkgName] = append(buildLines[pkgName], lines...)
+		res.BuildFailures = append(res.BuildFailures, parseBuildLines(a.loc, pkgName, lines)...)
+	}
+	failedPkgs := make(map[string]bool, len(a.buildFailed))
+	for ip, failed := range a.buildFailed {
+		if failed {
+			failedPkgs[stripVariant(ip)] = true
 		}
 	}
 	for name, pa := range a.pkgs {
 		p := &Package{Name: name, Status: pa.status, Elapsed: pa.elapsed}
-		p.Output = append(p.Output, buildLinesFor(name, buildLines)...)
+		p.Output = append(p.Output, buildLines[name]...)
 		p.Output = append(p.Output, splitLines(pa.out.String())...)
-		p.Status = a.finalPkgStatus(pa, p.Output)
 		for tname, ta := range pa.tests {
 			p.Tests = append(p.Tests, &Test{
 				Name:    tname,
@@ -35,76 +36,146 @@ func (a *accumulator) result() *Result {
 				Output:  splitLines(ta.out.String()),
 			})
 		}
+		p.Status = finalPkgStatus(pa, p, failedPkgs[name])
 		slices.SortFunc(p.Tests, func(x, y *Test) int { return strings.Compare(x.Name, y.Name) })
 		res.Packages = append(res.Packages, p)
 	}
-	// A build-fail for an ImportPath with no package events (a failed
-	// dependency of a tested package) still gets a package entry: its
-	// lines need a home, and the run did involve that package.
-	for _, ip := range slices.Sorted(maps.Keys(a.buildFailed)) {
-		if !a.buildFailed[ip] {
-			continue
+	// A failed dependency can have build events without a test-package
+	// event. It still belongs in the result and contributes a red verdict.
+	for name := range failedPkgs {
+		if _, ok := a.pkgs[name]; !ok {
+			res.Packages = append(res.Packages, &Package{
+				Name: name, Status: StatusBuildFailed, Output: buildLines[name],
+			})
 		}
-		name := stripVariant(ip)
-		if _, ok := a.pkgs[name]; ok {
-			continue
-		}
-		dup := false
-		for _, p := range res.Packages {
-			if p.Name == name {
-				dup = true
-				break
-			}
-		}
-		if dup {
-			continue
-		}
-		res.Packages = append(res.Packages, &Package{
-			Name:   name,
-			Status: StatusBuildFailed,
-			Output: buildLinesFor(name, buildLines),
-		})
 	}
 	slices.SortFunc(res.Packages, func(x, y *Package) int { return strings.Compare(x.Name, y.Name) })
 	res.Failures = extractFailures(a.loc, res.Packages)
-	res.Repeats = countRepeats(res.Packages, res.Raw)
-	res.Raw = append([]string(nil), a.raw...)
+	if withRepeats {
+		res.Repeats = countRepeats(res.Packages, res.Raw)
+	}
 	res.Status = overallStatus(res.Packages)
+	if res.Incomplete && severity(res.Status) < severity(StatusUnknown) {
+		res.Status = StatusUnknown
+	}
 	return res
 }
 
-// buildLinesFor gathers build-output lines mapped to one package over
-// sorted ImportPaths, so "pkg" and "pkg [pkg.test]" merge deterministically.
-func buildLinesFor(name string, buildLines map[string][]string) []string {
-	var out []string
-	for _, ip := range slices.Sorted(maps.Keys(buildLines)) {
-		if stripVariant(ip) == name {
-			out = append(out, buildLines[ip]...)
+// combineReports joins observations only after each invocation has resolved
+// its own verdicts. A later run of a package cannot finish an earlier run.
+func combineReports(reports []*Result) *Result {
+	res := &Result{Status: StatusNoTestFiles}
+	packages := make(map[string]*Package)
+	testsByPackage := make(map[string]map[string]*Test)
+	for _, report := range reports {
+		res.Incomplete = res.Incomplete || report.Incomplete || report.Status == StatusUnknown
+		if severity(report.Status) > severity(res.Status) {
+			res.Status = report.Status
+		}
+		res.Raw = append(res.Raw, report.Raw...)
+		res.Failures = append(res.Failures, report.Failures...)
+		res.BuildFailures = append(res.BuildFailures, report.BuildFailures...)
+		for _, p := range report.Packages {
+			if prev := packages[p.Name]; prev != nil {
+				tests := testsByPackage[p.Name]
+				if tests == nil {
+					tests = make(map[string]*Test, len(prev.Tests)+len(p.Tests))
+					for _, t := range prev.Tests {
+						tests[t.Name] = t
+					}
+					testsByPackage[p.Name] = tests
+				}
+				mergePackage(prev, p, tests)
+				continue
+			}
+			packages[p.Name] = p
+			res.Packages = append(res.Packages, p)
 		}
 	}
-	return out
+	slices.SortFunc(res.Packages, func(x, y *Package) int { return strings.Compare(x.Name, y.Name) })
+	for name := range testsByPackage {
+		p := packages[name]
+		slices.SortFunc(p.Tests, func(x, y *Test) int { return strings.Compare(x.Name, y.Name) })
+	}
+	slices.SortStableFunc(res.Failures, func(x, y Failure) int {
+		if c := strings.Compare(x.Package, y.Package); c != 0 {
+			return c
+		}
+		return strings.Compare(x.Test, y.Test)
+	})
+	res.Failures = dedupeFailures(res.Failures)
+	slices.SortStableFunc(res.BuildFailures, func(x, y BuildFailure) int { return strings.Compare(x.Package, y.Package) })
+	res.Repeats = countRepeats(res.Packages, res.Raw)
+	return res
 }
 
-// finalPkgStatus resolves skips and build failures after all events are
-// in: a skip with the marker is no-test-files, a fail naming FailedBuild
-// (or shadowed by a build-fail for its ImportPath) is build-failed.
-func (a *accumulator) finalPkgStatus(pa *pkgAcc, output []string) Status {
-	if pa.failedBld {
+func mergePackage(dst, other *Package, tests map[string]*Test) {
+	if severity(other.Status) > severity(dst.Status) {
+		dst.Status, dst.Elapsed = other.Status, other.Elapsed
+	}
+	dst.Output = append(dst.Output, other.Output...)
+	for _, t := range other.Tests {
+		prev := tests[t.Name]
+		if prev == nil {
+			tests[t.Name] = t
+			dst.Tests = append(dst.Tests, t)
+			continue
+		}
+		if severity(t.Status) > severity(prev.Status) {
+			prev.Status, prev.Elapsed = t.Status, t.Elapsed
+		}
+		prev.Output = append(prev.Output, t.Output...)
+	}
+}
+
+func finalPkgStatus(pa *pkgAcc, p *Package, failedBuild bool) Status {
+	if pa.failedBld || failedBuild {
 		return StatusBuildFailed
 	}
-	for ip, failed := range a.buildFailed {
-		if failed && stripVariant(ip) == pa.name {
-			return StatusBuildFailed
-		}
-	}
 	if pa.status == StatusSkip {
-		for _, line := range output {
+		for _, line := range p.Output {
 			if strings.Contains(line, noTestFilesMarker) {
 				return StatusNoTestFiles
 			}
 		}
 	}
-	return pa.status
+	if pa.status != StatusPass {
+		return pa.status
+	}
+	var passed, skipped, unfinished bool
+	for _, t := range p.Tests {
+		switch t.Status {
+		case StatusFail:
+			return StatusFail
+		case StatusPass:
+			passed = true
+		case StatusSkip:
+			skipped = true
+		case StatusUnknown:
+			unfinished = true
+		}
+	}
+	if unfinished {
+		return StatusUnknown
+	}
+	if !passed {
+		if skipped {
+			return StatusSkip
+		}
+		for _, line := range splitLines(pa.out.String()) {
+			field, tail, _ := strings.Cut(line, "\t")
+			name, report, _ := strings.Cut(tail, "\t")
+			// cmd/go can generate a profile from compiler coverage
+			// metadata even when it never started a test binary.
+			if field == "" && name == pa.name && strings.TrimSpace(report) == "coverage: 0.0% of statements" {
+				return StatusNoTestFiles
+			}
+			if strings.TrimSpace(field) == "ok" && name == pa.name && strings.HasSuffix(strings.TrimSpace(report), "[no tests to run]") {
+				return StatusSkip
+			}
+		}
+	}
+	return StatusPass
 }
 
 // severity orders verdicts for the overall status; higher wins.

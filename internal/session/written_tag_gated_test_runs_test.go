@@ -72,6 +72,12 @@ func TestGate_RunsTheTagGatedTestTheTurnWrote(t *testing.T) {
 		t.Errorf("the tagged failure is not the written test: %v", names)
 	}
 
+	taggedRun = nil
+	skipped := TestVerification{Ran: true, Outcome: VerifySkipped}
+	if out := withWrittenTagGatedTests(context.Background(), workspace, []string{rel}, skipped); out.Verdict() != VerifyFailed || taggedRun == nil {
+		t.Errorf("a completed default run with no tests masked a tagged failure: %v / %v", out.Verdict(), taggedRun)
+	}
+
 	// An untagged written test needs no second run, and a non-green verdict is left alone.
 	taggedRun = nil
 	plain := filepath.Join("pkg", "plain_test.go")

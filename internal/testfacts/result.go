@@ -12,15 +12,14 @@ const (
 	StatusPass Status = "pass"
 	// StatusFail covers failed tests and failed packages.
 	StatusFail Status = "fail"
-	// StatusSkip is a package-level skip without the no-test-files marker
-	// (test2json emits skip for the package only when it holds no tests,
-	// but the marker check keeps an unexpected skip distinguishable).
+	// StatusSkip is an explicit skip or a package whose selected tests were
+	// all skipped or absent. StatusNoTestFiles keeps missing files distinct.
 	StatusSkip Status = "skip"
 	// StatusBuildFailed marks a package whose fail event carries
 	// FailedBuild, or that a build-fail event names.
 	StatusBuildFailed Status = "build-failed"
-	// StatusNoTestFiles is a package skip whose output holds the
-	// "[no test files]" marker.
+	// StatusNoTestFiles identifies Go's "[no test files]" marker or its
+	// coverage-only summary for a package without a test binary.
 	StatusNoTestFiles Status = "no-test-files"
 	// StatusUnknown means no verdict event arrived: a test that started
 	// but never reported (binary died mid-run), or a Result parsed from a
@@ -28,7 +27,7 @@ const (
 	StatusUnknown Status = "unknown"
 )
 
-// Result is one parsed `go test -json` stream. Slices are sorted for
+// Result represents one or more parsed `go test -json` streams. Slices are sorted for
 // determinism (parallel `go test` interlaces package events
 // nondeterministically); only Raw keeps stream order, since it is the
 // fallback record of a stream that had no structure to sort by.
@@ -37,6 +36,10 @@ type Result struct {
 	// (build-failed > fail > unknown > pass > skip > no-test-files),
 	// or unknown when the stream held no package events.
 	Status Status
+	// Incomplete identifies damaged event framing, an interrupted read, or
+	// an independent command without a terminal event in a combined result.
+	// Observed individual results and raw output remain available.
+	Incomplete bool
 	// Packages holds one entry per tested package, sorted by Name.
 	Packages []*Package
 	// Failures holds one entry per `file.go:NN: message` line printed by
@@ -50,8 +53,24 @@ type Result struct {
 	// run, sorted by count descending then line ascending so the flood
 	// line -- the failure mode this package exists for -- sorts first.
 	Repeats []Repeat
-	// Raw holds stream lines that are not JSON objects, in stream order.
+	// Raw holds lines without a recognized event shape, in stream order.
 	Raw []string
+}
+
+// HasPassingTest requires a completed green stream and at least one observed
+// passing test. A clean package verdict alone attests only to the command.
+func (r *Result) HasPassingTest() bool {
+	if r == nil || r.Status != StatusPass || r.Incomplete {
+		return false
+	}
+	for _, p := range r.Packages {
+		for _, t := range p.Tests {
+			if t.Status == StatusPass {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Package is one tested package's verdict and output.

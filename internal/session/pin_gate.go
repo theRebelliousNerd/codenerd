@@ -799,7 +799,7 @@ func runPinUnit(ctx context.Context, workspace string, u pinUnit, runArg string,
 		return "pinned", "failing: " + strings.Join(failedTestNames(res), ", ")
 	case VerifyPassed:
 		if !anyTestRan(res, names) {
-			return "unmeasured", "none of the turn's tests ran"
+			return "unmeasured", "the run supplied no passing result for the turn's tests"
 		}
 		return "unpinned", ""
 	default:
@@ -822,16 +822,15 @@ func pinBaseline(ctx context.Context, workspace, runArg string, names, pkgs []st
 	case outcome != VerifyPassed:
 		return 0, fmt.Sprintf("they did not pass on their own (%s%s)", outcome, suffixed(reason))
 	case !anyTestRan(res, names):
-		return 0, "none of them ran"
+		return 0, "the baseline supplied no passing result for the turn's tests"
 	}
 	return 2*time.Since(start) + time.Minute, ""
 }
 
-// anyTestRan reports whether any of names finished passing or skipped. It is
-// only called on runs whose exit status already passed, so a passing subtest
-// implies its parent ran too; the top-level spelling is what turnTests wrote.
+// anyTestRan reports whether any selected test or its subtest passed in a
+// complete report. turnTests records the top-level spelling.
 func anyTestRan(res *testfacts.Result, names []string) bool {
-	if res == nil {
+	if !res.HasPassingTest() {
 		return false
 	}
 	want := make(map[string]bool, len(names))
@@ -840,7 +839,7 @@ func anyTestRan(res *testfacts.Result, names []string) bool {
 	}
 	for _, p := range res.Packages {
 		for _, t := range p.Tests {
-			if t.Status != testfacts.StatusPass && t.Status != testfacts.StatusSkip {
+			if t.Status != testfacts.StatusPass {
 				continue
 			}
 			if want[topLevelTestName(t.Name)] {
