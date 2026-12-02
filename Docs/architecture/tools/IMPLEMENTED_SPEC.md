@@ -619,6 +619,14 @@ A change can leave a checked-in generated file stale: the prompt corpus and the 
 
 ### run_lint (as built 2026-10-29)
 
+**GAP-LINTREPORT-REPORT-SHAPE.** A machine-readable lint report must supply
+the producer's required result and diagnostic fields. Empty valid reports
+remain clean, including an explicitly empty or null golangci-lint Issues
+list. Missing fields, null reports and a second report in the summary cannot
+be read as evidence that the gate was clean. Covered by
+`TestLintParsersRefuseMissingEvidenceFields` in
+`internal/lintreport/lintreport_test.go`.
+
 `run_lint` (`internal/tools/shell/run_lint.go`) is the model's static gate. Argument `gate` is one of vet,
 staticcheck or golangci-lint; `packages` are workspace-relative patterns (default: the turn's written Go
 packages via `tools.TestScopeFrom`; none written gives status `nothing_written`; outside a session, `./...`).

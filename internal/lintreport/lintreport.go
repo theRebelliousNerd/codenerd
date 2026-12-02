@@ -7,7 +7,6 @@
 package lintreport
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -111,6 +110,10 @@ func VetFindings(output, dir string) (findings []Finding, rest string, err error
 		}
 		if s[0] != '{' {
 			line, after, _ := strings.Cut(s, "\n")
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "null" || strings.HasPrefix(trimmed, "[") && json.Valid([]byte(trimmed)) {
+				return nil, output, fmt.Errorf("go vet -json report is not an object")
+			}
 			if line = strings.TrimRight(line, "\r"); !strings.HasPrefix(line, "# ") {
 				textPart.WriteString(line)
 				textPart.WriteByte('\n')
@@ -130,8 +133,14 @@ func VetFindings(output, dir string) (findings []Finding, rest string, err error
 		}
 		s = s[dec.InputOffset():]
 		for _, analyzers := range pkgs {
+			if analyzers == nil {
+				return nil, output, fmt.Errorf("go vet -json report is missing an analyzer object")
+			}
 			for analyzer, diags := range analyzers {
 				for _, d := range diags {
+					if strings.TrimSpace(analyzer) == "" || strings.TrimSpace(d.Message) == "" {
+						return nil, output, fmt.Errorf("go vet -json report contains an incomplete diagnostic")
+					}
 					file, line, col := splitPosition(d.Posn)
 					findings = append(findings, Finding{File: Path(file, dir), Line: line, Column: col, Check: analyzer, Message: d.Message})
 				}
@@ -165,14 +174,8 @@ func VetFindings(output, dir string) (findings []Finding, rest string, err error
 func StaticcheckFindings(stdout, dir string) ([]Finding, error) {
 	stdout = strings.TrimPrefix(stdout, "\ufeff")
 	var findings []Finding
-	sc := bufio.NewScanner(strings.NewReader(stdout))
-	max := len(stdout) + 1
-	if max < 64*1024 {
-		max = 64 * 1024
-	}
-	sc.Buffer(make([]byte, 0, 64*1024), max)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for raw := range strings.SplitSeq(stdout, "\n") {
+		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
@@ -188,6 +191,9 @@ func StaticcheckFindings(stdout, dir string) ([]Finding, error) {
 		if err := json.Unmarshal([]byte(line), &d); err != nil {
 			return nil, fmt.Errorf("staticcheck -f json output is not JSON: %w", err)
 		}
+		if strings.TrimSpace(d.Code) == "" || strings.TrimSpace(d.Message) == "" {
+			return nil, fmt.Errorf("staticcheck -f json report contains an incomplete diagnostic")
+		}
 		if d.Code == CompileCheck {
 			if compile := CompileFindings(d.Message, dir); len(compile) > 0 {
 				findings = append(findings, compile...)
@@ -199,9 +205,6 @@ func StaticcheckFindings(stdout, dir string) ([]Finding, error) {
 			Check: d.Code, Message: d.Message,
 		})
 	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("staticcheck output scan: %w", err)
-	}
 	Sort(findings)
 	return findings, nil
 }
@@ -212,24 +215,59 @@ func StaticcheckFindings(stdout, dir string) ([]Finding, error) {
 // positioned lines become compile findings. rest is anything printed after
 // the report (a text summary), returned whole.
 func GolangciFindings(stdout, dir string) (findings []Finding, rest string, err error) {
-	var report struct {
-		Issues []struct {
-			FromLinter string `json:"FromLinter"`
-			Text       string `json:"Text"`
-			Pos        struct {
-				Filename string `json:"Filename"`
-				Line     int    `json:"Line"`
-				Column   int    `json:"Column"`
-			} `json:"Pos"`
-		} `json:"Issues"`
+	var issues []struct {
+		FromLinter string `json:"FromLinter"`
+		Text       string `json:"Text"`
+		Pos        struct {
+			Filename string `json:"Filename"`
+			Line     int    `json:"Line"`
+			Column   int    `json:"Column"`
+		} `json:"Pos"`
 	}
 	trimmed := strings.TrimSpace(strings.TrimPrefix(stdout, "\ufeff"))
 	dec := json.NewDecoder(strings.NewReader(trimmed))
-	if derr := dec.Decode(&report); derr != nil {
-		return nil, "", fmt.Errorf("golangci-lint JSON report is not JSON: %w", derr)
+	first, err := dec.Token()
+	if err != nil {
+		return nil, "", fmt.Errorf("golangci-lint JSON report is not JSON: %w", err)
+	}
+	if first != json.Delim('{') {
+		return nil, "", fmt.Errorf("golangci-lint JSON report is not an object")
+	}
+	var hasIssues bool
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, "", fmt.Errorf("golangci-lint JSON report key: %w", err)
+		}
+		if !strings.EqualFold(key.(string), "Issues") {
+			var metadata json.RawMessage
+			if err := dec.Decode(&metadata); err != nil {
+				return nil, "", fmt.Errorf("golangci-lint JSON report metadata: %w", err)
+			}
+			continue
+		}
+		if hasIssues {
+			return nil, "", fmt.Errorf("golangci-lint JSON report repeats Issues")
+		}
+		if err := dec.Decode(&issues); err != nil {
+			return nil, "", fmt.Errorf("golangci-lint Issues is not a list: %w", err)
+		}
+		hasIssues = true
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, "", fmt.Errorf("golangci-lint JSON report end: %w", err)
+	}
+	if !hasIssues {
+		return nil, "", fmt.Errorf("golangci-lint JSON report lacks Issues")
 	}
 	rest = strings.TrimSpace(trimmed[dec.InputOffset():])
-	for _, issue := range report.Issues {
+	if strings.HasPrefix(rest, "{") || strings.HasPrefix(rest, "[") {
+		return nil, "", fmt.Errorf("golangci-lint JSON report has unexpected content after Issues")
+	}
+	for _, issue := range issues {
+		if strings.TrimSpace(issue.FromLinter) == "" || strings.TrimSpace(issue.Text) == "" {
+			return nil, "", fmt.Errorf("golangci-lint JSON report contains an incomplete issue")
+		}
 		if issue.FromLinter == "typecheck" {
 			if compile := CompileFindings(issue.Text, dir); len(compile) > 0 {
 				findings = append(findings, compile...)

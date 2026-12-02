@@ -40,6 +40,27 @@ func TestLintParsers_ReadEachReport(t *testing.T) {
 	}
 }
 
+func TestLintParsersRefuseMissingEvidenceFields(t *testing.T) {
+	for _, raw := range []string{`null`, `{}`, `{"Report":{}}`, `{"Issues":[{}]}`, `{"Issues":[{"FromLinter":"errcheck","Text":"a finding"}],"issues":[]}`, `{"Issues":[]} {"Issues":[{"FromLinter":"errcheck","Text":"a finding"}]}`} {
+		if f, _, err := GolangciFindings(raw, ""); err == nil || len(f) != 0 {
+			t.Errorf("golangci report %s produced %v, %v, want refusal", raw, f, err)
+		}
+	}
+	if f, _, err := GolangciFindings(`{"Issues":null,"Report":{}}`, ""); err != nil || len(f) != 0 {
+		t.Errorf("explicit null issue list produced %v, %v, want clean report", f, err)
+	}
+	for _, raw := range []string{`null`, `{}`, `{"code":"SA1000"}`, `{"message":"something happened"}`} {
+		if f, err := StaticcheckFindings(raw, ""); err == nil || len(f) != 0 {
+			t.Errorf("staticcheck report %s produced %v, %v, want refusal", raw, f, err)
+		}
+	}
+	for _, raw := range []string{`null`, `[]`, `{"p":null}`, `{"p":{"printf":[{}]}}`} {
+		if f, _, err := VetFindings(raw, ""); err == nil || len(f) != 0 {
+			t.Errorf("vet report %s produced %v, %v, want refusal", raw, f, err)
+		}
+	}
+}
+
 func TestLintParsers_RejectMalformedReportsWithoutPartialFindings(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
