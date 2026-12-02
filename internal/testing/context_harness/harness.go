@@ -30,35 +30,6 @@ type Harness struct {
 	feedbackTracer   *FeedbackTracer
 }
 
-// NewHarness creates a new test harness.
-func NewHarness(kernel *core.RealKernel, config SimulatorConfig, output io.Writer, outputFormat string) *Harness {
-	return newHarness(kernel, config, output, outputFormat, nil)
-}
-
-func newHarness(kernel *core.RealKernel, config SimulatorConfig, output io.Writer, outputFormat string, engine ContextEngine) *Harness {
-	// Load all scenarios - use ScenarioID (kebab-case) as key, not Name
-	scenarios := make(map[string]*Scenario)
-	var order []string
-	for _, scenario := range AllScenarios() {
-		scenarios[scenario.ScenarioID] = scenario
-		order = append(order, scenario.ScenarioID)
-	}
-
-	if engine == nil && config.Mode != RealMode {
-		engine = NewMockContextEngine(kernel)
-	}
-
-	return &Harness{
-		kernel:        kernel,
-		config:        config,
-		reporter:      NewReporter(output, outputFormat),
-		output:        output,
-		scenarios:     scenarios,
-		order:         order,
-		contextEngine: engine,
-	}
-}
-
 // SelectCategory narrows the harness to one scenario category ("mock" or
 // "integration"). The CLI's --category flag was parsed and then ignored.
 func (h *Harness) SelectCategory(category ScenarioCategory) error {
@@ -87,19 +58,34 @@ func NewHarnessWithObservability(
 	compressionViz *CompressionVisualizer,
 	piggybackTracer *PiggybackTracer,
 	feedbackTracer *FeedbackTracer,
-	contextEngine ContextEngine, // Changed from *RealContextEngine to interface
+	contextEngine ContextEngine,
 ) *Harness {
-	h := newHarness(kernel, config, output, outputFormat, contextEngine)
+	scenarios := make(map[string]*Scenario)
+	var order []string
+	for _, scenario := range AllScenarios() {
+		scenarios[scenario.ScenarioID] = scenario
+		order = append(order, scenario.ScenarioID)
+	}
 
-	// Store observability components
-	h.promptInspector = promptInspector
-	h.jitTracer = jitTracer
-	h.activationTracer = activationTracer
-	h.compressionViz = compressionViz
-	h.piggybackTracer = piggybackTracer
-	h.feedbackTracer = feedbackTracer
+	if contextEngine == nil && config.Mode != RealMode {
+		contextEngine = NewMockContextEngine(kernel)
+	}
 
-	return h
+	return &Harness{
+		kernel:           kernel,
+		config:           config,
+		reporter:         NewReporter(output, outputFormat),
+		output:           output,
+		scenarios:        scenarios,
+		order:            order,
+		contextEngine:    contextEngine,
+		promptInspector:  promptInspector,
+		jitTracer:        jitTracer,
+		activationTracer: activationTracer,
+		compressionViz:   compressionViz,
+		piggybackTracer:  piggybackTracer,
+		feedbackTracer:   feedbackTracer,
+	}
 }
 
 // RunScenario runs a single named scenario.
@@ -152,18 +138,9 @@ func (h *Harness) RunScenario(ctx context.Context, scenarioName string) (*TestRe
 	return result, nil
 }
 
-// RunAll runs every selected scenario the engine can run, in registry order,
-// resetting the engine before each so one scenario's facts cannot answer the
-// next one's checkpoints (it used to run them in map order on one engine that
-// kept every fact). Scenarios that need the real engine are skipped on the
-// mock one, and the skip is written to the output, not passed over.
-func (h *Harness) RunAll(ctx context.Context) ([]*TestResult, error) {
-	suite, err := h.RunSuite(ctx)
-	return suite.Results, err
-}
-
-// RunSuite runs the selected scenarios and preserves completed counts and
-// results when execution ends early.
+// RunSuite runs selected scenarios in registry order, reporting real-mode
+// skips on the mock engine. It preserves completed counts and results when
+// execution ends early.
 func (h *Harness) RunSuite(ctx context.Context) (SuiteResult, error) {
 	suite := SuiteResult{Results: make([]*TestResult, 0, len(h.scenarios))}
 	if len(h.order) == 0 {

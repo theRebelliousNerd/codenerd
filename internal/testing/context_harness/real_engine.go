@@ -286,7 +286,7 @@ func (e *RealIntegrationEngine) GetActivationBreakdown(fact core.Fact) *Activati
 func (e *RealIntegrationEngine) SeedFacts(facts []core.Fact) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.kernel.LoadFacts(facts); err != nil {
+	if err := loadSeedFacts(e.kernel, facts); err != nil {
 		return fmt.Errorf("failed to load seed facts: %w", err)
 	}
 	e.activation.MarkNewFacts(facts)

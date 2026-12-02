@@ -119,13 +119,13 @@ func TestRunScenario_ShouldSeedTheScenariosInitialFacts(t *testing.T) {
 	scenario := &Scenario{
 		ScenarioID:   "seeded",
 		Mode:         MockMode,
-		InitialFacts: []string{`current_campaign("auth-migration")`, `campaign_phase("auth-migration", "planning", 1)`},
+		InitialFacts: []string{`current_campaign("auth-migration")`, `campaign_phase("auth-planning", "auth-migration", "planning", 1, /in_progress, "")`},
 		Turns:        []Turn{{TurnID: 0, Speaker: "user", Message: "hi"}},
 	}
 	if _, err := sim.RunScenario(context.Background(), scenario); err != nil {
 		t.Fatalf("RunScenario: %v", err)
 	}
-	if len(engine.seeded) != 2 || engine.seeded[1].Predicate != "campaign_phase" || engine.seeded[1].Args[2] != 1 {
+	if len(engine.seeded) != 2 || engine.seeded[1].Predicate != "campaign_phase" || engine.seeded[1].Args[3] != int64(1) {
 		t.Fatalf("initial facts not seeded as declared: %+v", engine.seeded)
 	}
 }
@@ -186,9 +186,9 @@ func TestValidateCheckpoint_ShouldEnforceDeclaredValidators(t *testing.T) {
 	}
 }
 
-// RunAll runs the selected scenarios in registry order, resets the engine
+// RunSuite runs the selected scenarios in registry order, resets the engine
 // before each, and says which ones it skipped.
-func TestHarnessRunAll_ShouldResetBetweenScenariosAndNameTheSkipped(t *testing.T) {
+func TestHarnessRunSuite_ShouldResetBetweenScenariosAndNameTheSkipped(t *testing.T) {
 	kernel, err := core.NewRealKernel()
 	if err != nil {
 		t.Fatalf("NewRealKernel: %v", err)
@@ -199,9 +199,10 @@ func TestHarnessRunAll_ShouldResetBetweenScenariosAndNameTheSkipped(t *testing.T
 	h := NewHarnessWithObservability(kernel, SimulatorConfig{TokenBudget: 8000, CompressionEnabled: true}, &out, "json",
 		nil, nil, nil, nil, nil, nil, resets)
 
-	results, err := h.RunAll(context.Background())
+	suite, err := h.RunSuite(context.Background())
+	results := suite.Results
 	if err != nil {
-		t.Fatalf("RunAll: %v", err)
+		t.Fatalf("RunSuite: %v", err)
 	}
 	mockIDs := h.ListScenarios()[:len(ScenariosByCategory(CategoryMock))]
 	if len(results) != len(mockIDs) {
@@ -225,15 +226,15 @@ type resetCounter struct {
 	n int
 }
 
-func TestHarnessRunAllRefusesWhenEveryScenarioNeedsRealMode(t *testing.T) {
+func TestHarnessRunSuiteRefusesWhenEveryScenarioNeedsRealMode(t *testing.T) {
 	var out bytes.Buffer
-	h := NewHarness(nil, SimulatorConfig{}, &out, "json")
+	h := NewHarnessWithObservability(nil, SimulatorConfig{}, &out, "json", nil, nil, nil, nil, nil, nil, nil)
 	if err := h.SelectCategory(CategoryIntegration); err != nil {
 		t.Fatal(err)
 	}
-	got, err := h.RunAll(context.Background())
-	if !errors.Is(err, ErrRequiresRealEngine) || len(got) != 0 || !strings.Contains(out.String(), "Skipped ") {
-		t.Fatalf("integration-only mock run returned %d results, err=%v, output=%s", len(got), err, &out)
+	got, err := h.RunSuite(context.Background())
+	if !errors.Is(err, ErrRequiresRealEngine) || len(got.Results) != 0 || got.Skipped != len(ScenariosByCategory(CategoryIntegration)) || !strings.Contains(out.String(), "Skipped ") {
+		t.Fatalf("integration-only mock run returned %d results, err=%v, output=%s", len(got.Results), err, &out)
 	}
 }
 
@@ -326,7 +327,7 @@ func TestScenarioRegistry_ShouldBeCompleteAndConsistent(t *testing.T) {
 		t.Error("context-feedback-learning is not in the registry")
 	}
 
-	h := NewHarness(nil, SimulatorConfig{}, &bytes.Buffer{}, "json")
+	h := NewHarnessWithObservability(nil, SimulatorConfig{}, &bytes.Buffer{}, "json", nil, nil, nil, nil, nil, nil, nil)
 	if err := h.SelectCategory(CategoryMock); err != nil || len(h.ListScenarios()) != 8 {
 		t.Errorf("--category=mock selected %v (err %v), want the 8 mock scenarios", h.ListScenarios(), err)
 	}

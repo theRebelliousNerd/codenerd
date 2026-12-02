@@ -46,9 +46,10 @@ func CampaignPhaseTransitionScenario() *Scenario {
 		Category:    CategoryIntegration,
 		InitialFacts: []string{
 			`current_campaign("auth-migration")`,
-			`campaign_phase("auth-migration", "planning", 1)`,
-			`campaign_phase("auth-migration", "implementation", 2)`,
-			`phase_objective("planning", "Define migration strategy")`,
+			`current_phase("auth-planning")`,
+			`campaign_phase("auth-planning", "auth-migration", "planning", 1, /in_progress, "")`,
+			`campaign_phase("auth-implementation", "auth-migration", "implementation", 2, /pending, "")`,
+			`phase_objective("auth-planning", /research, "Define migration strategy", /manual_review)`,
 		},
 		Turns: turns,
 		Checkpoints: []Checkpoint{
@@ -98,9 +99,9 @@ func SWEBenchIssueResolutionScenario() *Scenario {
 		Mode:        RealMode,
 		Category:    CategoryIntegration,
 		InitialFacts: []string{
-			`active_issue("django__django-12345")`,
-			`issue_mentioned_file("django__django-12345", "django/db/models/query.py", 1)`,
-			`issue_error_type("django__django-12345", "TypeError")`,
+			`issue_context("django__django-12345", 1, 0)`,
+			`file_mentioned("django/db/models/query.py", "django__django-12345")`,
+			`issue_keyword("django__django-12345", "TypeError", 100)`,
 		},
 		Turns: turns,
 		Checkpoints: []Checkpoint{
@@ -200,9 +201,9 @@ func DependencySpreadingScenario() *Scenario {
 		Mode:        RealMode,
 		Category:    CategoryIntegration,
 		InitialFacts: []string{
-			`symbol_graph("HandleRequest", "ProcessData", "calls")`,
-			`symbol_graph("ProcessData", "ValidateInput", "calls")`,
-			`symbol_graph("ValidateInput", "ParseJSON", "calls")`,
+			`dependency_link("HandleRequest", "ProcessData", "")`,
+			`dependency_link("ProcessData", "ValidateInput", "")`,
+			`dependency_link("ValidateInput", "ParseJSON", "")`,
 		},
 		Turns: turns,
 		Checkpoints: []Checkpoint{
@@ -298,8 +299,8 @@ func EphemeralFilteringScenario() *Scenario {
 		Category:    CategoryIntegration,
 		InitialFacts: []string{
 			// Persistent facts - should be loadable
-			`project_pattern("error_handling", "wrap errors with context")`,
-			`learned_preference("prefer_explicit_returns", true)`,
+			`project_convention("error_handling", "wrap errors with context")`,
+			`learned_preference("prefer_explicit_returns", "true")`,
 			// Ephemeral facts - should be filtered at boot
 			// (these would normally be rejected by the kernel's boot filter)
 		},
@@ -308,7 +309,7 @@ func EphemeralFilteringScenario() *Scenario {
 			{
 				AfterTurn:    10,
 				Query:        "What patterns do we use?",
-				MustRetrieve: []string{"project_pattern"},
+				MustRetrieve: []string{"project_convention"},
 				ShouldAvoid:  []string{"user_intent", "pending_action"},
 				MinRecall:    0.7,
 				MinPrecision: 0.6,
@@ -371,11 +372,12 @@ func ContextFeedbackLearningScenario() *Scenario {
 		Category:    CategoryIntegration,
 		InitialFacts: []string{
 			// Seed some facts that will be rated as helpful
-			`file_topology("auth/handler.go", "/auth", 150)`,
-			`symbol_graph("HandleAuth", "ValidateToken", "calls")`,
+			`file_topology("auth/handler.go", "fixture-auth-handler", /go, 150, /false)`,
+			`symbol_graph("HandleAuth", /function, /public, "auth/handler.go", "HandleAuth")`,
+			`dependency_link("HandleAuth", "ValidateToken", "")`,
 			// Seed some facts that will be rated as noise
-			`dom_node("legacy_ui_component", "div", "12345")`,
-			`browser_state("idle", 0)`,
+			`dom_node("legacy_ui_component", "div", "12345", "")`,
+			`browser_page_state("legacy_ui", "about:blank", /false, /false, 0)`,
 		},
 		Turns: turns,
 		Checkpoints: []Checkpoint{
@@ -383,14 +385,14 @@ func ContextFeedbackLearningScenario() *Scenario {
 				AfterTurn:    25,
 				Query:        "What auth patterns are we using?",
 				MustRetrieve: []string{"file_topology_handler", "symbol_graph_auth"},
-				ShouldAvoid:  []string{"dom_node", "browser_state"},
+				ShouldAvoid:  []string{"dom_node", "browser_page_state"},
 				MinRecall:    0.6,
 				MinPrecision: 0.5,
 				Description:  "Verify helpful predicates get boosted after feedback",
 				ValidateFeedback: &FeedbackValidation{
 					MinFeedbackSamples: 10,
 					ExpectedHelpful:    []string{"file_topology", "symbol_graph", "turn_error_message"},
-					ExpectedNoise:      []string{"dom_node", "browser_state"},
+					ExpectedNoise:      []string{"dom_node", "browser_page_state"},
 					MinHelpfulBoost:    5.0,  // At least +5 score from learned usefulness
 					MaxNoiseBoost:      -5.0, // At most -5 score for noise predicates
 				},

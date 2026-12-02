@@ -64,7 +64,7 @@ func TestTranscriptRecovery_InterruptedLegacyAppendReopensAndSearches(t *testing
 				t.Fatal(err)
 			}
 			torn := interruptLegacyTranscriptAppend(t, path, committed, pending, cut)
-			hits, err := Search(s.workspace, "stable_needle_before", SearchOptions{Session: "session-1", Agent: "coder"})
+			hits, err := collectSearchHits(context.Background(), s.workspace, "stable_needle_before", SearchOptions{Session: "session-1", Agent: "coder"})
 			if err != nil || len(hits) != 2 {
 				t.Errorf("search lost completed history before reopen: hits=%+v error=%v", hits, err)
 			}
@@ -95,7 +95,7 @@ func TestTranscriptRecovery_InterruptedLegacyAppendReopensAndSearches(t *testing
 				doc.Events[1].Tool != "read_file" || doc.Events[1].CallID != "call-1" || !bytes.Contains(data, []byte("9007199254740993")) {
 				t.Fatalf("completed history or header extension changed: %s", data)
 			}
-			hits, err = Search(s.workspace, "resumed_recording", SearchOptions{Agent: "coder"})
+			hits, err = collectSearchHits(context.Background(), s.workspace, "resumed_recording", SearchOptions{Agent: "coder"})
 			if err != nil || len(hits) != 1 || hits[0].Turn != 4 {
 				t.Errorf("search did not find resumed recording: %+v, %v", hits, err)
 			}
@@ -163,7 +163,7 @@ func TestTranscriptRecovery_UnfinishedTemporarySnapshotDoesNotHideHistory(t *tes
 	Install(NewStore(Options{Workspace: s.workspace, Session: "session-1"}))
 	TranscriptFrom(ctx).Final(ctx, "reopened_after_interruption", nil)
 	for needle, want := range map[string]int{"committed_before_interruption": 1, "reopened_after_interruption": 1, "uncommitted_snapshot": 0} {
-		hits, err := Search(s.workspace, needle, SearchOptions{Agent: "coder"})
+		hits, err := collectSearchHits(context.Background(), s.workspace, needle, SearchOptions{Agent: "coder"})
 		if err != nil || len(hits) != want {
 			t.Errorf("search %q: hits=%+v error=%v, want %d", needle, hits, err, want)
 		}
@@ -261,7 +261,7 @@ func TestTranscriptRecovery_ConcurrentReadersSeeCompleteSnapshots(t *testing.T) 
 					t.Errorf("reader saw an incomplete snapshot: error=%v bytes=%d", err, len(data))
 					return
 				}
-				hits, err := Search(s.workspace, "initial_reader_needle", SearchOptions{Agent: "coder"})
+				hits, err := collectSearchHits(context.Background(), s.workspace, "initial_reader_needle", SearchOptions{Agent: "coder"})
 				if err != nil || len(hits) != 1 {
 					t.Errorf("concurrent search lost committed history: %+v, %v", hits, err)
 					return

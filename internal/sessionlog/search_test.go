@@ -22,17 +22,17 @@ func TestSearchReportsCorruptionAlongsideHealthyHits(t *testing.T) {
 	if err := os.WriteFile(corrupt, []byte(`{"content":`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := Search(ws, "witness", SearchOptions{})
+	got, err := collectSearchHits(context.Background(), ws, "witness", SearchOptions{})
 	if err == nil || !strings.Contains(err.Error(), "broken.json") || len(got) != 1 || got[0].Line != "search witness" {
 		t.Fatalf("got = %+v, err = %v, want good hit and specific corruption error", got, err)
 	}
-	got, err = Search(ws, "witness", SearchOptions{Agent: ChatFolder})
+	got, err = collectSearchHits(context.Background(), ws, "witness", SearchOptions{Agent: ChatFolder})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("unselected corrupt agent affected search: %+v, %v", got, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got, err = SearchContext(ctx, ws, "witness", SearchOptions{})
+	got, err = collectSearchHits(ctx, ws, "witness", SearchOptions{})
 	if !errors.Is(err, context.Canceled) || len(got) != 0 {
 		t.Fatalf("pre-canceled search returned %+v, %v", got, err)
 	}
@@ -116,7 +116,7 @@ func TestSearchFindsLinesWithSessionAgentFileAndTurn(t *testing.T) {
 	_ = cctx
 	call.End(Result{Response: &Response{Text: Lines("I ran go test myself\nall green")}})
 
-	hits, err := Search(s.workspace, "GO TEST", SearchOptions{})
+	hits, err := collectSearchHits(context.Background(), s.workspace, "GO TEST", SearchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,22 +136,31 @@ func TestSearchFindsLinesWithSessionAgentFileAndTurn(t *testing.T) {
 		t.Errorf("exchange hit: %+v", h)
 	}
 
-	hits, _ = Search(s.workspace, "undefined: frobnicate", SearchOptions{Agent: "coder"})
+	hits, _ = collectSearchHits(context.Background(), s.workspace, "undefined: frobnicate", SearchOptions{Agent: "coder"})
 	if len(hits) != 1 || hits[0].Agent != "coder-9" || hits[0].File != TranscriptFile || hits[0].Turn != 4 || hits[0].Line != "undefined: Frobnicate" {
 		t.Fatalf("transcript hit: %+v", hits)
 	}
-	if hits, _ = Search(s.workspace, "undefined", SearchOptions{Agent: "chat"}); len(hits) != 0 {
+	if hits, _ = collectSearchHits(context.Background(), s.workspace, "undefined", SearchOptions{Agent: "chat"}); len(hits) != 0 {
 		t.Fatalf("--agent chat must not see the coder's transcript: %+v", hits)
 	}
-	if hits, _ = Search(s.workspace, "undefined", SearchOptions{Session: "session-other"}); len(hits) != 0 {
+	if hits, _ = collectSearchHits(context.Background(), s.workspace, "undefined", SearchOptions{Session: "session-other"}); len(hits) != 0 {
 		t.Fatalf("--session filter: %+v", hits)
 	}
-	if hits, _ = Search(s.workspace, "", SearchOptions{}); len(hits) != 0 {
+	if hits, _ = collectSearchHits(context.Background(), s.workspace, "", SearchOptions{}); len(hits) != 0 {
 		t.Fatal("an empty needle matches nothing")
 	}
 	// The schema/encoding boilerplate is not a match.
-	if hits, _ = Search(s.workspace, "join with", SearchOptions{}); len(hits) != 0 {
+	if hits, _ = collectSearchHits(context.Background(), s.workspace, "join with", SearchOptions{}); len(hits) != 0 {
 		t.Fatalf("file boilerplate matched: %+v", hits)
 	}
 	_ = filepath.Join
+}
+
+func collectSearchHits(ctx context.Context, workspace, query string, options SearchOptions) ([]Hit, error) {
+	var hits []Hit
+	err := VisitSearchHits(ctx, workspace, query, options, func(hit Hit) error {
+		hits = append(hits, hit)
+		return nil
+	})
+	return hits, err
 }

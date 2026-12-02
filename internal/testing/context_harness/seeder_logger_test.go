@@ -4,6 +4,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"codenerd/internal/types"
 )
 
 func TestFileLogger_Writers(t *testing.T) {
@@ -41,16 +43,18 @@ func TestParseMangleFact_PinBehaviour(t *testing.T) {
 		args      []any
 		wantErr   string
 	}{
-		{name: "bare predicate has no args", input: "just_predicate", predicate: "just_predicate", args: nil},
+		{name: "zero-arity predicate", input: "just_predicate()", predicate: "just_predicate", args: nil},
 		{name: "single quoted arg", input: `current_campaign("auth-migration")`, predicate: "current_campaign", args: []any{"auth-migration"}},
 		{name: "trailing period is stripped", input: `current_campaign("auth-migration").`, predicate: "current_campaign", args: []any{"auth-migration"}},
 		{name: "empty arg list yields nil", input: "predicate()", predicate: "predicate", args: nil},
 		{name: "empty arg list with period yields nil", input: "predicate().", predicate: "predicate", args: nil},
-		{name: "int arg parses as int", input: "turn(42)", predicate: "turn", args: []any{42}},
-		{name: "slash atom strips leading slash", input: "flag(/active)", predicate: "flag", args: []any{"active"}},
+		{name: "int arg parses as int64", input: "turn(42)", predicate: "turn", args: []any{int64(42)}},
+		{name: "slash atom preserves name type", input: "flag(/active)", predicate: "flag", args: []any{types.MangleAtom("/active")}},
+		{name: "string preserves slash data", input: `flag("/active")`, predicate: "flag", args: []any{types.MangleString("/active")}},
+		{name: "variable rejected", input: "flag(X)", wantErr: "ground literals"},
 		{name: "empty fact errors", input: "", wantErr: "empty fact"},
-		{name: "missing predicate errors", input: "(bar)", wantErr: "no predicate name"},
-		{name: "unbalanced paren errors", input: "foo(bar", wantErr: "unbalanced parenthesis"},
+		{name: "missing predicate errors", input: "(bar)", wantErr: "1:"},
+		{name: "unbalanced paren errors", input: "foo(bar", wantErr: "1:"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,41 +86,8 @@ func TestParseMangleFact_PinBehaviour(t *testing.T) {
 	}
 }
 
-func TestParseArgs_PinBehaviour(t *testing.T) {
-	if got := parseArgs(""); got != nil {
-		t.Fatalf("parseArgs empty = %#v, want nil", got)
-	}
-	got := parseArgs(`"a,b", c`)
-	if len(got) != 2 || got[0] != "a,b" || got[1] != "c" {
-		t.Fatalf("parseArgs quoted comma = %#v, want [a,b c]", got)
-	}
-	got = parseArgs("'single', plain")
-	if len(got) != 2 || got[0] != "single" || got[1] != "plain" {
-		t.Fatalf("parseArgs single quotes = %#v, want [single plain]", got)
-	}
-	got = parseArgs("42, hello")
-	if len(got) != 2 || got[0] != 42 || got[1] != "hello" {
-		t.Fatalf("parseArgs mixed int and string = %#v, want [42 hello]", got)
-	}
-}
-
-func TestParseValue_PinBehaviour(t *testing.T) {
-	if got := parseValue("42"); got != 42 {
-		t.Fatalf("parseValue(42) = %#v, want 42", got)
-	}
-	if got := parseValue("-7"); got != -7 {
-		t.Fatalf("parseValue(-7) = %#v, want -7", got)
-	}
-	if got := parseValue("hello"); got != "hello" {
-		t.Fatalf("parseValue(hello) = %#v, want hello", got)
-	}
-	if got := parseValue("/active"); got != "active" {
-		t.Fatalf("parseValue(/active) = %#v, want active", got)
-	}
-}
-
 func TestParseInitialFacts_PinBehaviour(t *testing.T) {
-	scenario := &Scenario{InitialFacts: []string{`current_campaign("auth-migration").`, "just_predicate"}}
+	scenario := &Scenario{InitialFacts: []string{`current_campaign("auth-migration").`, "just_predicate()"}}
 	facts, err := parseInitialFacts(scenario)
 	if err != nil {
 		t.Fatalf("parseInitialFacts failed: %v", err)

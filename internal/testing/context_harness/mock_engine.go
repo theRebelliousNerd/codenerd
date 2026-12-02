@@ -201,7 +201,7 @@ func (e *MockContextEngine) GetActivationBreakdown(fact core.Fact) *ActivationBr
 // SeedFacts adds a scenario's world facts to the retrieval pool and the kernel.
 func (e *MockContextEngine) SeedFacts(facts []core.Fact) error {
 	if e.kernel != nil {
-		if err := e.kernel.LoadFacts(facts); err != nil {
+		if err := loadSeedFacts(e.kernel, facts); err != nil {
 			return fmt.Errorf("failed to load seed facts: %w", err)
 		}
 	}

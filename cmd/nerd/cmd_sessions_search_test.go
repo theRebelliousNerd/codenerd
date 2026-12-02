@@ -63,34 +63,24 @@ func TestSessionsListShowsIDStartAgentsAndSize(t *testing.T) {
 
 func TestSessionsSearchPrintsSessionAgentFileAndTurn(t *testing.T) {
 	ws := seedSessions(t)
-	hits, err := sessionlog.Search(ws, "undefined", sessionlog.SearchOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	for _, hit := range hits {
-		if err := writeSearchHit(&out, hit); err != nil {
+	oldWorkspace, oldAgent, oldSession := workspace, sessionsSearchAgent, sessionsSearchSession
+	t.Cleanup(func() { workspace, sessionsSearchAgent, sessionsSearchSession = oldWorkspace, oldAgent, oldSession })
+	workspace, sessionsSearchSession = ws, ""
+	for _, tc := range []struct{ query, agent, want string }{
+		{"undefined", "", "session-1  coder-7  transcript.json  turn 1: FAIL: undefined: Frob\n"},
+		{"go test", "chat", "session-1  chat  session.json  turn 1: run go test please\n"},
+		{"go test", "coder", ""},
+	} {
+		sessionsSearchAgent = tc.agent
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runSessionsSearch(cmd, []string{tc.query}); err != nil {
 			t.Fatal(err)
 		}
-	}
-	want := "session-1  coder-7  transcript.json  turn 1: FAIL: undefined: Frob\n"
-	if out.String() != want {
-		t.Fatalf("got %q\nwant %q", out.String(), want)
-	}
-
-	hits, _ = sessionlog.Search(ws, "go test", sessionlog.SearchOptions{Agent: "chat"})
-	out.Reset()
-	for _, hit := range hits {
-		if err := writeSearchHit(&out, hit); err != nil {
-			t.Fatal(err)
+		if out.String() != tc.want {
+			t.Fatalf("query %q, agent %q: got %q, want %q", tc.query, tc.agent, &out, tc.want)
 		}
-	}
-	if out.String() != "session-1  chat  session.json  turn 1: run go test please\n" {
-		t.Fatalf("--agent chat: %q", out.String())
-	}
-	hits, _ = sessionlog.Search(ws, "go test", sessionlog.SearchOptions{Agent: "coder"})
-	if len(hits) != 0 {
-		t.Fatalf("--agent coder must not match the chat: %+v", hits)
 	}
 }
 

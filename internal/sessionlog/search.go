@@ -137,24 +137,6 @@ type Hit struct {
 	Line    string
 }
 
-// Search finds every line of every session file that contains text
-// (case-insensitive). Long text is stored as arrays of lines, so a hit is a
-// real line of what an agent said, was told or ran.
-func Search(workspace, text string, opt SearchOptions) ([]Hit, error) {
-	return SearchContext(context.Background(), workspace, text, opt)
-}
-
-// SearchContext returns hits from readable logs even if some selected paths
-// fail. A non-nil error means the scan was incomplete.
-func SearchContext(ctx context.Context, workspace, text string, opt SearchOptions) ([]Hit, error) {
-	var hits []Hit
-	err := VisitSearchHits(ctx, workspace, text, opt, func(hit Hit) error {
-		hits = append(hits, hit)
-		return nil
-	})
-	return hits, err
-}
-
 // VisitSearchHits reports matching lines in search order, without retaining
 // all matches. A visitor error stops the search.
 func VisitSearchHits(ctx context.Context, workspace, text string, opt SearchOptions, visit func(Hit) error) error {

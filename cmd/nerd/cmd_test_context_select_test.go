@@ -154,7 +154,7 @@ func TestTestContextHelp_ShouldListEveryRegisteredScenario(t *testing.T) {
 // --category narrows the run and, without --scenario, runs the category. The
 // flag was parsed and never read.
 func TestSelectTestContextRun_ShouldApplyTheCategory(t *testing.T) {
-	h := context_harness.NewHarness(nil, context_harness.SimulatorConfig{}, &bytes.Buffer{}, "json")
+	h := context_harness.NewHarnessWithObservability(nil, context_harness.SimulatorConfig{}, &bytes.Buffer{}, "json", nil, nil, nil, nil, nil, nil, nil)
 	runAll, err := selectTestContextRun(h, "", false, "integration")
 	if err != nil || !runAll {
 		t.Fatalf("--category=integration: runAll=%v err=%v, want a run of the category", runAll, err)
@@ -168,7 +168,7 @@ func TestSelectTestContextRun_ShouldApplyTheCategory(t *testing.T) {
 		t.Errorf("--category=integration selected %d scenarios, want 7", len(h.ListScenarios()))
 	}
 
-	h = context_harness.NewHarness(nil, context_harness.SimulatorConfig{}, &bytes.Buffer{}, "json")
+	h = context_harness.NewHarnessWithObservability(nil, context_harness.SimulatorConfig{}, &bytes.Buffer{}, "json", nil, nil, nil, nil, nil, nil, nil)
 	if runAll, err := selectTestContextRun(h, "", false, ""); err != nil || runAll {
 		t.Errorf("no flags: runAll=%v err=%v, want the listing", runAll, err)
 	}
