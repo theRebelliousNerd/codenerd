@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -81,24 +80,22 @@ func TestMeasureImporterSelection(t *testing.T) {
 
 	start, cpu := time.Now(), childCPU()
 	selected := verifyImporters(ctx, ws, result, scope)
-	t.Logf("gate with selection: %s in %s wall, %s cpu (%s)", selected.Verdict(), time.Since(start).Round(time.Second), (childCPU() - cpu).Round(time.Second), tally(selected))
+	t.Logf("gate with selection: %s in %s wall, %s cpu (%s)", selected.Verdict(), time.Since(start).Round(time.Second), elapsedChildCPU(cpu), tally(selected))
 
 	if os.Getenv("CODENERD_RTS_ALL") != "" {
 		start, cpu = time.Now(), childCPU()
 		all := verifyTests(ctx, ws, scope.runnable)
-		t.Logf("gate without selection: %s in %s wall, %s cpu (%s)", all.Verdict(), time.Since(start).Round(time.Second), (childCPU() - cpu).Round(time.Second), tally(all))
+		t.Logf("gate without selection: %s in %s wall, %s cpu (%s)", all.Verdict(), time.Since(start).Round(time.Second), elapsedChildCPU(cpu), tally(all))
 	}
 }
 
-// childCPU is the user+system CPU time of every child process this test
-// process has waited for so far: unlike wall time it does not grow when other
-// work shares the machine.
-func childCPU() time.Duration {
-	var ru syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_CHILDREN, &ru); err != nil {
-		return 0
+// Also report wall time and selected tests on platforms without child CPU accounting.
+func elapsedChildCPU(start time.Duration) string {
+	end := childCPU()
+	if start < 0 || end < start {
+		return "unavailable"
 	}
-	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
+	return (end - start).Round(time.Second).String()
 }
 
 func tally(v TestVerification) string {
