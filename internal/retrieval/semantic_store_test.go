@@ -2,7 +2,10 @@ package retrieval
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +66,62 @@ func TestSemanticVectors_PersistAcrossSearchers(t *testing.T) {
 	}
 	if len(result.Matches) != 1 || filepath.Base(result.Matches[0].FilePath) != "f2.go" {
 		t.Fatalf("the edited file was not ranked by its new text: %+v", result.Matches)
+	}
+}
+
+func TestSemanticVectors_ReembedMalformedPersistedRows(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dims int
+		vec  []float32
+	}{
+		{"dimension mismatch", 3, []float32{0, 1}},
+		{"overflowing dimensions", 1<<(bits.UintSize-2) + 1, []float32{1}},
+		{"non-finite component", 2, []float32{float32(math.Inf(1)), 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			work := t.TempDir()
+			st := openTestVectorStore(t, t.TempDir())
+			engine := &countingEmbedder{}
+			s := NewEmbeddingSemanticSearcher(engine, work, st)
+			t.Cleanup(func() { s.Close() })
+
+			// Both files rank equally after repair. They have distinct heads
+			// so only the malformed row needs to reach the embedder again.
+			a := []byte("package a // zebra\n")
+			b := []byte("package b // zebra\n")
+			writeFile(t, work, "a.go", a)
+			writeFile(t, work, "b.go", b)
+			if _, err := s.Warm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			digest := fmt.Sprintf("%x", sha256.Sum256(a))
+			if _, err := st.db.ExecContext(ctx, "UPDATE file_vectors SET dims = ?, vec = ? WHERE digest = ?",
+				tc.dims, encodeVector(tc.vec), digest); err != nil {
+				t.Fatal(err)
+			}
+
+			// A new searcher has no in-memory vectors and sees the on-disk row.
+			freshEngine := &countingEmbedder{}
+			fresh := NewEmbeddingSemanticSearcher(freshEngine, work, st)
+			result, err := fresh.SimilarFiles(ctx, "zebra", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Eligible != 2 || result.Covered != 2 || result.Incomplete != "" ||
+				len(result.Matches) != 1 || filepath.Base(result.Matches[0].FilePath) != "a.go" {
+				t.Fatalf("expected full coverage and a.go to win the tie at limit 1, got %+v", result)
+			}
+			if calls := freshEngine.texts.Load(); calls != 1 {
+				t.Fatalf("embedded %d files, want only the malformed row", calls)
+			}
+			again := NewEmbeddingSemanticSearcher(&countingEmbedder{}, work, st)
+			report, err := again.Warm(ctx)
+			if err != nil || report.Stored != 2 || report.Embedded != 0 {
+				t.Fatalf("reusing repaired store: %+v, %v", report, err)
+			}
+		})
 	}
 }
 
