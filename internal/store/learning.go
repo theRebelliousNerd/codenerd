@@ -595,44 +595,41 @@ func (ls *LearningStore) GetStats(shardType string) (map[string]any, error) {
 
 	logging.StoreDebug("Computing learning statistics for shard=%s", shardType)
 
-	// Every Scan and the Query below used to be unchecked. A shard whose
-	// learnings table was missing, locked or schema-drifted reported
-	// total_learnings 0, avg_confidence 0 and an empty by_predicate map — the
-	// exact numbers a healthy shard that has learned nothing reports. "The agent
-	// has learned nothing yet" and "the learning store is broken" are opposite
-	// conclusions and this function could not tell them apart.
-	var total int64
-	if err := db.QueryRow(`SELECT COUNT(*) FROM learnings`).Scan(&total); err != nil {
-		return nil, fmt.Errorf("count learnings for shard %s: %w", shardType, err)
-	}
-	stats["total_learnings"] = total
-
-	// AVG over an empty table is NULL, which is not an error — it is the honest
-	// answer for a shard with no learnings, so it scans through NullFloat64 and
-	// reports 0 with total_learnings 0 alongside it to say why.
-	var avgConfidence sql.NullFloat64
-	if err := db.QueryRow(`SELECT AVG(confidence) FROM learnings`).Scan(&avgConfidence); err != nil {
-		return nil, fmt.Errorf("average learning confidence for shard %s: %w", shardType, err)
-	}
-	stats["avg_confidence"] = avgConfidence.Float64
-
-	// Count by predicate
-	rows, err := db.Query(`SELECT fact_predicate, COUNT(*) FROM learnings GROUP BY fact_predicate`)
+	// Both aggregates run in the same SQLite statement, so concurrent
+	// writes cannot shift the snapshot between totals and predicate counts.
+	// The left join keeps one summary row even when the shard is empty.
+	rows, err := db.Query(`
+		SELECT summary.total, summary.average, predicates.fact_predicate, predicates.count
+		FROM (SELECT COUNT(*) AS total, AVG(confidence) AS average FROM learnings) AS summary
+		LEFT JOIN (
+			SELECT fact_predicate, COUNT(*) AS count FROM learnings GROUP BY fact_predicate
+		) AS predicates ON TRUE
+	`)
 	if err != nil {
-		return nil, fmt.Errorf("group learnings by predicate for shard %s: %w", shardType, err)
+		return nil, fmt.Errorf("query learning statistics for shard %s: %w", shardType, err)
 	}
 	defer rows.Close()
+
+	var total int64
+	var avgConfidence sql.NullFloat64
 	for rows.Next() {
-		var pred string
-		var count int64
-		if err := rows.Scan(&pred, &count); err != nil {
-			return nil, fmt.Errorf("scan learning predicate counts for shard %s: %w", shardType, err)
+		var pred sql.NullString
+		var count sql.NullInt64
+		if err := rows.Scan(&total, &avgConfidence, &pred, &count); err != nil {
+			return nil, fmt.Errorf("scan learning statistics for shard %s: %w", shardType, err)
 		}
-		predicateCounts[pred] = count
+		if count.Valid {
+			if !pred.Valid {
+				return nil, fmt.Errorf("scan learning statistics for shard %s: NULL fact predicate", shardType)
+			}
+			predicateCounts[pred.String] = count.Int64
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate learning predicate counts for shard %s: %w", shardType, err)
+		return nil, fmt.Errorf("iterate learning statistics for shard %s: %w", shardType, err)
 	}
+	stats["total_learnings"] = total
+	stats["avg_confidence"] = avgConfidence.Float64
 
 	logging.StoreDebug("Learning stats for shard=%s: total=%d, avg_confidence=%.2f", shardType, total, avgConfidence.Float64)
 	return stats, nil

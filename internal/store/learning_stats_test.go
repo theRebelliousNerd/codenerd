@@ -121,16 +121,29 @@ func TestLearningStore_GetStats_ReportsRealCounts(t *testing.T) {
 		t.Fatalf("save: %v", err)
 	}
 
-	stats, err := ls.GetStats("coder")
+	if err := ls.Save("coder", "approach_learned", []any{"other"}, "dream_state"); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if err := ls.Save("coder", "correction_pattern", []any{"verify"}, "dream_state"); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	db, err := ls.getDB("coder")
 	if err != nil {
-		t.Fatalf("stats: %v", err)
+		t.Fatal(err)
 	}
-	if stats["total_learnings"].(int64) != 1 {
-		t.Errorf("expected one learning, got %v", stats["total_learnings"])
+	// SQL AVG skips NULL confidence. The record still belongs in both counts.
+	if _, err := db.Exec(`UPDATE learnings SET confidence = 0.5 WHERE fact_predicate = 'approach_learned';
+		UPDATE learnings SET confidence = NULL WHERE fact_predicate = 'correction_pattern'`); err != nil {
+		t.Fatal(err)
 	}
-	byPred := stats["by_predicate"].(map[string]int64)
-	if byPred["approach_learned"] != 1 {
-		t.Errorf("expected the predicate counted, got %v", byPred)
+
+	want := map[string]any{
+		"total_learnings": int64(3),
+		"avg_confidence":  0.5,
+		"by_predicate":    map[string]int64{"approach_learned": 2, "correction_pattern": 1},
+	}
+	if stats, err := ls.GetStats("coder"); err != nil || !reflect.DeepEqual(stats, want) {
+		t.Fatalf("GetStats = %#v, %v; want %#v", stats, err, want)
 	}
 }
 
@@ -156,4 +169,16 @@ func TestLearningStore_GetStats_BrokenTableIsReported(t *testing.T) {
 	if !strings.Contains(err.Error(), "coder") {
 		t.Errorf("error should name the shard, got: %v", err)
 	}
+
+	// A malformed row must not be confused with the empty join result.
+	if _, err := db.Exec(`CREATE TABLE learnings (fact_predicate TEXT, confidence REAL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO learnings VALUES (NULL, 1.0)`); err != nil {
+		t.Fatal(err)
+	}
+	if stats, err := ls.GetStats("coder"); stats != nil || err == nil || !strings.Contains(err.Error(), "coder") {
+		t.Fatalf("malformed predicate reported clean stats: %v, %v", stats, err)
+	}
+
 }
