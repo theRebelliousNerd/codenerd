@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,10 +29,15 @@ type StrategyStore struct {
 	// Cache for frequently used strategies
 	// SelectStrategies holds mu for reading but can expire/populate this
 	// cache. Helpers take cacheMu inside mu; they never reacquire mu.
-	cacheMu   sync.Mutex
-	cache     map[string][]*Strategy // key: problemType:shardType
-	cacheTime time.Time
-	cacheTTL  time.Duration
+	cacheMu  sync.Mutex
+	cache    map[string]strategyCacheEntry // key: problemType:shardType
+	cacheTTL time.Duration
+}
+
+type strategyCacheEntry struct {
+	strategies []*Strategy
+	fetchLimit int
+	expiresAt  time.Time
 }
 
 // NewStrategyStore creates a new strategy store.
@@ -52,7 +58,7 @@ func NewStrategyStore(nerdDir string) (*StrategyStore, error) {
 	ss := &StrategyStore{
 		db:        db,
 		storePath: storePath,
-		cache:     make(map[string][]*Strategy),
+		cache:     make(map[string]strategyCacheEntry),
 		cacheTTL:  5 * time.Minute,
 	}
 
@@ -161,36 +167,46 @@ func (ss *StrategyStore) SelectStrategies(problemType ProblemType, shardType str
 
 	// Check cache
 	cacheKey := fmt.Sprintf("%s:%s", problemType, shardType)
-	if strategies, ok := ss.getCached(cacheKey); ok {
-		if len(strategies) > limit {
-			return strategies[:limit], nil
-		}
-		return strategies, nil
+	if strategies, ok := ss.getCached(cacheKey, limit); ok {
+		return copyStrategySelection(strategies, limit), nil
 	}
 
-	// Query database
+	// Fetch ahead for nearby larger requests without overflowing the limit.
+	fetchLimit := limit
+	if limit <= math.MaxInt/2 {
+		fetchLimit = limit * 2
+	}
 	rows, err := ss.db.Query(`
 		SELECT id, problem_type, shard_type, content, success_count, failure_count,
 		       success_rate, last_used, last_refined, version, source, created_at
 		FROM strategies
 		WHERE problem_type = ? AND shard_type = ?
-		ORDER BY success_rate DESC, success_count DESC
-		LIMIT ?`, problemType, shardType, limit*2) // Fetch extra for cache
+		ORDER BY success_rate DESC, success_count DESC, id ASC
+		LIMIT ?`, problemType, shardType, fetchLimit)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to select strategies: %w", err)
 	}
 	defer rows.Close()
 
-	strategies := ss.scanStrategies(rows)
-
-	// Update cache
-	ss.setCache(cacheKey, strategies)
-
-	if len(strategies) > limit {
-		return strategies[:limit], nil
+	strategies, err := ss.scanStrategies(rows)
+	if err != nil {
+		return nil, fmt.Errorf("read selected strategies: %w", err)
 	}
-	return strategies, nil
+	ss.setCache(cacheKey, strategies, fetchLimit)
+	return copyStrategySelection(strategies, limit), nil
+}
+
+func copyStrategySelection(strategies []*Strategy, limit int) []*Strategy {
+	if len(strategies) == 0 {
+		return nil
+	}
+	out := make([]*Strategy, min(len(strategies), limit))
+	for i := range out {
+		copied := *strategies[i]
+		out[i] = &copied
+	}
+	return out
 }
 
 // RecordOutcome records the success or failure of a strategy use.
@@ -317,7 +333,7 @@ func (ss *StrategyStore) GetStrategiesNeedingRefinement(minUses, limit int) ([]*
 	}
 	defer rows.Close()
 
-	return ss.scanStrategies(rows), nil
+	return ss.scanStrategies(rows)
 }
 
 // GetAllStrategies returns all strategies with optional filtering.
@@ -349,7 +365,7 @@ func (ss *StrategyStore) GetAllStrategies(problemType string, shardType string) 
 	}
 	defer rows.Close()
 
-	return ss.scanStrategies(rows), nil
+	return ss.scanStrategies(rows)
 }
 
 // GetStats returns statistics about the strategy store.
@@ -387,7 +403,7 @@ func (ss *StrategyStore) DeleteStrategy(strategyID string) error {
 }
 
 // scanStrategies scans rows into Strategy slices.
-func (ss *StrategyStore) scanStrategies(rows *sql.Rows) []*Strategy {
+func (ss *StrategyStore) scanStrategies(rows *sql.Rows) ([]*Strategy, error) {
 	var strategies []*Strategy
 
 	for rows.Next() {
@@ -401,7 +417,7 @@ func (ss *StrategyStore) scanStrategies(rows *sql.Rows) []*Strategy {
 		)
 		if err != nil {
 			logging.Get(logging.CategoryAutopoiesis).Warn("Failed to scan strategy: %v", err)
-			continue
+			return nil, err
 		}
 
 		if lastUsed.Valid {
@@ -417,26 +433,44 @@ func (ss *StrategyStore) scanStrategies(rows *sql.Rows) []*Strategy {
 		strategies = append(strategies, &s)
 	}
 
-	return strategies
+	return strategies, rows.Err()
 }
 
 // Cache helpers
-func (ss *StrategyStore) getCached(key string) ([]*Strategy, bool) {
+func (ss *StrategyStore) getCached(key string, limit int) ([]*Strategy, bool) {
 	ss.cacheMu.Lock()
 	defer ss.cacheMu.Unlock()
-	if ss.cacheTTL <= 0 || time.Since(ss.cacheTime) >= ss.cacheTTL {
-		ss.cache = make(map[string][]*Strategy)
+	if ss.cacheTTL <= 0 {
+		clear(ss.cache)
 		return nil, false
 	}
-	strategies, ok := ss.cache[key]
-	return strategies, ok
+	entry, ok := ss.cache[key]
+	if !ok {
+		return nil, false
+	}
+	if !time.Now().Before(entry.expiresAt) {
+		delete(ss.cache, key)
+		return nil, false
+	}
+	if limit > entry.fetchLimit && len(entry.strategies) == entry.fetchLimit {
+		return nil, false
+	}
+	return entry.strategies, true
 }
 
-func (ss *StrategyStore) setCache(key string, strategies []*Strategy) {
+func (ss *StrategyStore) setCache(key string, strategies []*Strategy, fetchLimit int) {
 	ss.cacheMu.Lock()
 	defer ss.cacheMu.Unlock()
-	ss.cache[key] = strategies
-	ss.cacheTime = time.Now()
+	if ss.cacheTTL <= 0 {
+		return
+	}
+	now := time.Now()
+	for key, entry := range ss.cache {
+		if !now.Before(entry.expiresAt) {
+			delete(ss.cache, key)
+		}
+	}
+	ss.cache[key] = strategyCacheEntry{strategies: strategies, fetchLimit: fetchLimit, expiresAt: now.Add(ss.cacheTTL)}
 }
 
 func (ss *StrategyStore) invalidateCache(problemType, shardType string) {
@@ -450,7 +484,7 @@ func (ss *StrategyStore) invalidateCacheForStrategy(strategyID string) {
 	ss.cacheMu.Lock()
 	defer ss.cacheMu.Unlock()
 	// Clear entire cache since we don't track which keys contain which strategies
-	ss.cache = make(map[string][]*Strategy)
+	ss.cache = make(map[string]strategyCacheEntry)
 }
 
 // Close closes the database connection.
