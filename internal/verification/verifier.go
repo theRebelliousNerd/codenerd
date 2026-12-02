@@ -617,14 +617,17 @@ func (v *TaskVerifier) storeVerification(d Delegation, r *VerificationResult, at
 
 	taskHash := sha256.Sum256([]byte(d.Task))
 	rec := store.VerificationRecord{
-		SessionID:     sessionID,
-		TurnNumber:    turnCount,
-		Task:          d.Task,
-		ShardType:     d.Persona,
-		AttemptNumber: int(attempt - 1),
-		Success:       r.Accepted,
-		Reason:        r.Reason,
-		ResultHash:    hex.EncodeToString(taskHash[:]),
+		SessionID:      sessionID,
+		TurnNumber:     turnCount,
+		Task:           d.Task,
+		ShardType:      d.Persona,
+		AttemptNumber:  int(attempt - 1),
+		Success:        r.Accepted,
+		Reason:         r.Reason,
+		ResultHash:     hex.EncodeToString(taskHash[:]),
+		ViolationsJSON: "[]",
+		CorrectiveJSON: "null",
+		EvidenceJSON:   "null",
 	}
 	marshal := func(what string, x any) string {
 		data, err := json.Marshal(x)
@@ -635,19 +638,22 @@ func (v *TaskVerifier) storeVerification(d Delegation, r *VerificationResult, at
 	}
 	if j := r.Judgment; j != nil {
 		rec.Confidence = j.Confidence
-		rec.ViolationsJSON = marshal("quality violations", j.Violations)
-		rec.CorrectiveJSON = marshal("corrective action", j.CorrectiveAction)
-		rec.EvidenceJSON = marshal("cited evidence", r.CitedEvidence())
 		rec.JudgeContract = j.Contract
 		rec.JudgeClaimed = string(j.Claimed)
 		rec.JudgeStatus = string(j.Status)
 		rec.JudgeExplanation = j.Explanation
-	} else {
-		rec.ViolationsJSON, rec.CorrectiveJSON, rec.EvidenceJSON = "null", "null", "null"
-		if unavailable != nil {
-			rec.JudgeStatus = "unavailable"
-			rec.JudgeExplanation = unavailable.Error()
+		// Quality statistics consume these fields as defect evidence. A raw
+		// claim is preserved above even when the workspace or citation is stale.
+		if j.Status == JudgeDefect && r.Evidence != nil && r.Evidence.Applicability == ApplicabilityCurrent {
+			if len(j.Violations) > 0 {
+				rec.ViolationsJSON = marshal("quality violations", j.Violations)
+			}
+			rec.CorrectiveJSON = marshal("corrective action", j.CorrectiveAction)
+			rec.EvidenceJSON = marshal("cited evidence", r.CitedEvidence())
 		}
+	} else if unavailable != nil {
+		rec.JudgeStatus = "unavailable"
+		rec.JudgeExplanation = unavailable.Error()
 	}
 	if err := v.localDB.StoreVerification(rec); err != nil {
 		logging.StoreError("failed to store verification result: %v", err)

@@ -2,6 +2,11 @@
 
 > Last verified: **2026-07-13**. Superseded in part by the 2026-09-23 rework; see the wave-2 reconciliation table in [TODO.md](TODO.md) for each item's current state (2026-09-25).
 
+| Gap | Requirement | Deficiency | Exit criterion | Status |
+|-----|-------------|------------|----------------|--------|
+| GAP-VERIFICATION-01 | Admit current host evidence for implementation defects and preserve review deliverable assessment | A worker narrative, self-reported check, or critic opinion could ground an implementation defect and trigger a rerun | A real Mangle implementation delegation with reported-only citations is unverifiable after one attempt and contributes no persisted quality violations or correctives. A cited observed code change still permits the configured retry. The review rubric admits citations to the delivered review for assessing the text itself. | Closed (`internal/verification/verifier_delegation_test.go:223`, `:129`, `:248`) |
+| GAP-VERIFICATION-02 | Bound allocation work across evidence packet items | Insertion sorting made fair allocation quadratic for reverse-ordered demands | Stable O(n log n) sorting preserves allocations, including tied demands, for both packet admission and disclosure. | Closed (`internal/verification/evidence_packet.go:329`, `internal/verification/judge_contract_test.go:117`) |
+
 ## Spec vs reality matrix
 
 | Capability (vision / implied) | Reality | Gap severity | Notes |

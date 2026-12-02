@@ -3,6 +3,21 @@
 > Last verified: **2026-07-13**  
 > Source of truth: `internal/verification/` on disk
 
+## Delegation evidence admission
+
+The judge packet distinguishes worker reports and model critic opinions from
+host evidence. `EvidencePacket.usable` admits `kernel` and `observed`
+citations and checks file identity on file-backed items. The review rubric
+also admits the review text as the deliverable under assessment
+(`internal/verification/evidence_packet.go:116`, `:261`). A defect without any
+admitted citation is downgraded before asserting `judge_verdict`
+(`internal/verification/judge_contract.go:216`,
+`internal/verification/verifier.go:384`). The original judge status and
+explanation remain in storage. Quality-stat input is limited to grounded
+defects whose workspace was current (`internal/verification/verifier.go:610`).
+The byte allocator preserves tied demand order with O(n log n) sorting
+(`internal/verification/evidence_packet.go:329`).
+
 ## Package metrics
 
 | Metric | Value |

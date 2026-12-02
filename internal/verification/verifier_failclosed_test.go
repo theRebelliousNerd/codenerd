@@ -277,7 +277,9 @@ func TestVerifyWithRetry_WhenVerificationKeepsFailing_ShouldExhaustRetries(t *te
 				`"suggestions":["implement for real"]}`, nil
 		},
 	}
-	exec := &stubTaskExecutor{outcome: "/done", result: "func MockThing() {}"}
+	dir := t.TempDir()
+	write := changedFile(t, dir, "feature.go", "package feature\n\nfunc MockThing() {}\n")
+	exec := &stubTaskExecutor{outcome: "/done", workspace: dir, writes: []observation.FileWrite{write}}
 	v := newDelegationVerifier(t, client, db, exec)
 	v.SetSessionContext("failclosed-max-retries", 1)
 
@@ -290,5 +292,8 @@ func TestVerifyWithRetry_WhenVerificationKeepsFailing_ShouldExhaustRetries(t *te
 	}
 	if exec.calls != maxRetries {
 		t.Errorf("shard executed %d times, want %d retries for a genuine verification failure", exec.calls, maxRetries)
+	}
+	if stats, err := db.GetQualityViolationStats(); err != nil || stats[`["mock_code"]`] != maxRetries {
+		t.Fatalf("quality statistics = %v, %v, want all observed defect attempts", stats, err)
 	}
 }

@@ -53,6 +53,7 @@ Sections below this one predate the judge/v2 rewrite and describe functions that
 - **Progressive disclosure.** A requested item discloses its next range from a per-item cursor; an exhausted or stale item is named in `Judgment.Unsupplied` (`internal/verification/evidence_disclosure.go:19,73`).
 - **Request admission.** `delegation.judge_evidence_bytes` bounds the rendered packet (labels and markers charged, never cut; a packet whose labels overflow is refused) and each disclosure with its framing (`internal/verification/evidence_packet.go:286`).
 - **Exact member names.** A reply's member names must be exactly the contract's at every object level (`checkMembers`, `internal/verification/judge_contract.go:280`).
+- **Citation provenance.** An implementation defect requires current host evidence to enter Mangle as `/defect`. Review assessment can also cite the delivered review text (`internal/verification/evidence_packet.go:116`, `internal/verification/judge_contract.go:216`). See [Current State](02-CURRENT-STATE.md#delegation-evidence-admission) for storage and packet allocation behavior.
 
 Audits: `Docs/audits/verification-applicability-and-progressive-evidence.md`, `Docs/audits/verification-evidence-and-judge-contracts.md` (As-built status).
 

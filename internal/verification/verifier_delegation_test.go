@@ -81,14 +81,20 @@ func TestVerifyWithRetry_ARetryCarriesWhyTheAttemptWasNotAccepted(t *testing.T) 
 	}
 }
 
-// A grounded defect: cites the worker's own account (E2), which the packet
-// still holds.
+// A grounded defect cites the retained parser change at E2.
 const groundedDefect = `{"contract":"judge/v2","status":"defect","confidence":0.3,"explanation":"the parser is a stub","violations":["placeholder"],"citations":["E2"]}`
+
+func stubParserAttempt(t *testing.T) *stubTaskExecutor {
+	t.Helper()
+	dir := t.TempDir()
+	write := changedFile(t, dir, "parser.go", "package parser\n\nfunc Parse() {} // TODO\n")
+	return &stubTaskExecutor{outcome: "/done", workspace: dir, writes: []observation.FileWrite{write}}
+}
 
 func TestVerifyWithRetry_TheJudgeWithholdsAtTheConfiguredConfidence(t *testing.T) {
 	t.Run("below the threshold the kernel's done stands, and the judgment is kept unedited", func(t *testing.T) {
 		client, _ := judgeClient(groundedDefect)
-		exec := &stubTaskExecutor{result: "done", outcome: "/done"}
+		exec := stubParserAttempt(t)
 		v := newDelegationVerifier(t, client, nil, exec)
 		reject := 50
 		d := delegation("fix the parser", 1)
@@ -108,7 +114,7 @@ func TestVerifyWithRetry_TheJudgeWithholdsAtTheConfiguredConfidence(t *testing.T
 
 	t.Run("at the default any grounded defect withholds", func(t *testing.T) {
 		client, _ := judgeClient(groundedDefect)
-		exec := &stubTaskExecutor{result: "done", outcome: "/done"}
+		exec := stubParserAttempt(t)
 		v := newDelegationVerifier(t, client, nil, exec)
 
 		_, _, err := v.VerifyWithRetry(context.Background(), delegation("fix the parser", 1))
@@ -122,14 +128,14 @@ func TestVerifyWithRetry_TheJudgeWithholdsAtTheConfiguredConfidence(t *testing.T
 // it cites, by ID.
 func TestVerifyWithRetry_ARetryCarriesTheGroundedDefect(t *testing.T) {
 	client, _, _ := scriptedJudge(groundedDefect, judgeSays)
-	exec := &stubTaskExecutor{result: "func Parse() {} // TODO", outcome: "/done"}
+	exec := stubParserAttempt(t)
 	v := newDelegationVerifier(t, client, nil, exec)
 
 	if _, _, err := v.VerifyWithRetry(context.Background(), delegation("fix the parser", 2)); err != nil {
 		t.Fatalf("VerifyWithRetry = %v, want the second attempt accepted", err)
 	}
 	retry := exec.tasks[1]
-	for _, want := range []string{"the parser is a stub", "placeholder", "[E2] the worker's own account"} {
+	for _, want := range []string{"the parser is a stub", "placeholder", "[E2] changed", "parser.go"} {
 		if !strings.Contains(retry, want) {
 			t.Errorf("retry task lacks %q:\n%s", want, retry)
 		}
@@ -211,6 +217,47 @@ func TestVerifyWithRetry_AnUngroundedDefectIsUnverifiableNotARetry(t *testing.T)
 	}
 	if j := verdict.Judgment; j == nil || j.Claimed != JudgeDefect || j.Status != JudgeInsufficientEvidence || !strings.Contains(j.Downgraded, "E99") {
 		t.Fatalf("judgment = %+v, want the claimed defect kept and downgraded for its unresolved citation", verdict.Judgment)
+	}
+}
+
+func TestVerifyWithRetry_AReportedDefectIsUnverifiableAndDoesNotTrainQualityStats(t *testing.T) {
+	db := newFailClosedTestStore(t)
+	client, _ := judgeClient(`{"contract":"judge/v2","status":"defect","confidence":0.95,"explanation":"the worker says the parser is a stub","violations":["placeholder"],"citations":["E3"],"corrective_action":{"type":"docs","query":"read parser docs"}}`)
+	dir := t.TempDir()
+	write := changedFile(t, dir, "parser.go", "package parser\n\nfunc Parse(input string) string { return input }\n")
+	exec := &stubTaskExecutor{outcome: "/done", result: "The parser is a stub.", workspace: dir, writes: []observation.FileWrite{write}}
+	v := newDelegationVerifier(t, client, db, exec)
+	v.SetSessionContext("reported-only-defect", 1)
+
+	_, verdict, err := v.VerifyWithRetry(context.Background(), delegation("return parser input", 3))
+	if !errors.Is(err, ErrVerificationUnavailable) || verdict == nil || verdict.Accepted || exec.calls != 1 {
+		t.Fatalf("verdict=%+v err=%v attempts=%d, want unverifiable in one attempt", verdict, err, exec.calls)
+	}
+	if j := verdict.Judgment; j == nil || j.Claimed != JudgeDefect || j.Status != JudgeInsufficientEvidence || len(j.Grounded) != 0 {
+		t.Fatalf("judgment=%+v, want raw defect claim downgraded with no grounded citations", j)
+	}
+	recs := storedVerifications(t, db, "reported-only-defect")
+	if len(recs) != 1 || recs[0].JudgeClaimed != "defect" || recs[0].JudgeStatus != "insufficient_evidence" || recs[0].ViolationsJSON != "[]" || recs[0].CorrectiveJSON != "null" {
+		t.Fatalf("records=%+v, want claim retained without learning it as a quality violation", recs)
+	}
+	if stats, err := db.GetQualityViolationStats(); err != nil || len(stats) != 0 {
+		t.Fatalf("quality statistics = %v, %v, want no learned violations", stats, err)
+	}
+}
+
+func TestVerifyWithRetry_TheReviewRubricCanFindADefectInTheDeliveredReview(t *testing.T) {
+	client, _, prompts := scriptedJudge(`{"contract":"judge/v2","status":"defect","confidence":0.95,"explanation":"The review provides no analysis","citations":["E2"]}`)
+	exec := &stubTaskExecutor{outcome: "/done", result: "I looked at it."}
+	v := newDelegationVerifier(t, client, nil, exec)
+	d := delegation("review parser error handling", 1)
+	d.Persona = "reviewer"
+
+	_, verdict, err := v.VerifyWithRetry(context.Background(), d)
+	if !errors.Is(err, ErrMaxRetriesExceeded) || verdict == nil || verdict.Judgment == nil || verdict.Judgment.Status != JudgeDefect {
+		t.Fatalf("review verdict=%+v err=%v, want grounded defect in the review text", verdict, err)
+	}
+	if len(*prompts) != 1 || !strings.Contains((*prompts)[0], "cite the reported narrative for defects in the review text itself") {
+		t.Fatalf("review prompts = %v, want citation scope for the review deliverable", *prompts)
 	}
 }
 

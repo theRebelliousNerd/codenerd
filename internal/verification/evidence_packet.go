@@ -1,6 +1,7 @@
 package verification
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -33,11 +35,12 @@ import (
 // Labels are never cut: a packet whose labels alone overflow the budget is
 // refused, and the judge is unavailable. Bodies share what the labels leave.
 
-// Evidence sources. Everything but SourceReported is host-issued.
+// Evidence sources recognized by the judge contract.
 const (
 	sourceKernel   = "kernel"
 	sourceObserved = observation.SourceObserved
 	sourceReported = observation.SourceReported
+	sourceAdvisory = "advisory"
 )
 
 // EvidenceItem is one labeled piece of the packet.
@@ -107,16 +110,18 @@ func (p *EvidencePacket) item(id string) (*EvidenceItem, bool) {
 	return nil, false
 }
 
-// usable reports whether an item can ground a judgment now: it is in the
-// packet, and a file-backed item's file still holds what the attempt left. A
-// citation of a superseded revision describes a workspace that no longer
-// exists; it is stale, not a defect.
+// usable reports whether the citation resolves to host-issued evidence or
+// to the review deliverable under the review rubric. File-backed evidence
+// must still hold what the attempt left.
 func (p *EvidencePacket) usable(id string) bool {
 	it, ok := p.item(id)
 	if !ok {
 		return false
 	}
-	return it.current()
+	if p.Rubric == "/review" && it.Kind == "narrative" && it.Source == sourceReported {
+		return it.current()
+	}
+	return (it.Source == sourceKernel || it.Source == sourceObserved) && it.current()
 }
 
 // current reports whether a file-backed item's file still holds what the
@@ -133,7 +138,10 @@ func (it *EvidenceItem) current() bool {
 func (p *EvidencePacket) header() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n\n## Evidence packet (attempt %d, rubric %s, reply contract %s)\n", p.Attempt, p.Rubric, JudgeContract)
-	b.WriteString("Each item is host-issued unless its source is \"reported\": a reported item is the worker's own claim, not evidence. Cite items by ID.\n")
+	b.WriteString("Cite host-issued items (source \"kernel\" or \"observed\") by ID. A \"reported\" item is a worker claim. An \"advisory\" item is a critic opinion.\n")
+	if p.Rubric == "/review" {
+		b.WriteString("You may cite the reported narrative for defects in the review text itself. Use host evidence for claims about the underlying code.\n")
+	}
 	if p.Snapshot != "" {
 		fmt.Fprintf(&b, "Workspace snapshot: %s\n", p.Snapshot)
 	} else {
@@ -250,7 +258,7 @@ func buildEvidencePacket(ctx context.Context, attempt int64, rubric string, ret 
 		if f.File != "" {
 			label = fmt.Sprintf("%s:%d [%s]", f.File, f.Line, f.Severity)
 		}
-		add(EvidenceItem{Kind: "finding", Source: sourceObserved, Label: label, Body: f.Message})
+		add(EvidenceItem{Kind: "finding", Source: sourceAdvisory, Label: label, Body: f.Message})
 	}
 	if len(ret.Untested) > 0 {
 		add(EvidenceItem{Kind: "untested", Source: sourceObserved, Label: fmt.Sprintf("written with no test beside them (%d)", len(ret.Untested)), Body: strings.Join(ret.Untested, "\n")})
@@ -325,11 +333,12 @@ func shareFairly(demand []int, room int) []int {
 		order[i] = i
 	}
 	// Smallest demand first, so what a short body leaves goes to the rest.
-	for i := 1; i < len(order); i++ {
-		for j := i; j > 0 && demand[order[j]] < demand[order[j-1]]; j-- {
-			order[j], order[j-1] = order[j-1], order[j]
+	slices.SortFunc(order, func(i, j int) int {
+		if byDemand := cmp.Compare(demand[i], demand[j]); byDemand != 0 {
+			return byDemand
 		}
-	}
+		return cmp.Compare(i, j)
+	})
 	for k, i := range order {
 		share := room / (len(order) - k)
 		alloc[i] = min(demand[i], share)

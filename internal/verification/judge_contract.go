@@ -71,8 +71,7 @@ type Judgment struct {
 	Explanation string
 	Violations  []QualityViolation
 	// Citations are the evidence IDs the judge cited; Grounded the ones
-	// that resolve to usable packet items, Ungrounded the rest (unknown or
-	// stale).
+	// that resolve to admissible packet items, Ungrounded the rest.
 	Citations  []string
 	Grounded   []string
 	Ungrounded []string
@@ -212,10 +211,8 @@ func trimIDs(ids []string) []string {
 }
 
 // ground resolves the judgment's citations and requests against the frozen
-// packet. A defect stands only on evidence the packet still supports: one
-// whose every citation is unknown or stale -- or that cites nothing and only
-// labels a suspicion -- is insufficient evidence. An unsupported suspicion is
-// never laundered into a host fact.
+// packet. A defect requires at least one admissible citation. A suspicion
+// without one is insufficient evidence.
 func (j *Judgment) ground(p *EvidencePacket) {
 	j.Grounded, j.Ungrounded, j.Expandable, j.Unsupplied = nil, nil, nil, nil
 	for _, id := range j.Citations {
@@ -237,7 +234,7 @@ func (j *Judgment) ground(p *EvidencePacket) {
 	if j.Claimed == JudgeDefect && len(j.Grounded) == 0 {
 		j.Status = JudgeInsufficientEvidence
 		if len(j.Ungrounded) > 0 {
-			j.Downgraded = "the defect's citations (" + strings.Join(j.Ungrounded, ", ") + ") resolve to no usable evidence"
+			j.Downgraded = "the defect's citations (" + strings.Join(j.Ungrounded, ", ") + ") resolve to no admissible evidence"
 		} else {
 			j.Downgraded = "the defect is an unsupported suspicion"
 		}

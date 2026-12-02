@@ -55,6 +55,9 @@ func TestJudgeSystemPrompt_IsCompiledFromTheJudgesAtoms(t *testing.T) {
 			if !strings.Contains(got, contract) {
 				t.Errorf("the %s judge's prompt lacks its contract %q", rubric, contract)
 			}
+			if !strings.Contains(got, `"kernel" and "observed" items are host evidence`) {
+				t.Errorf("the %s judge's prompt lacks the defect provenance rule", rubric)
+			}
 			for _, leaked := range []string{
 				"OUTPUT PROTOCOL: PIGGYBACK ENVELOPE", // protocol/piggyback/envelope
 				"CONTROL-PACKET FIELD ORDER",          // protocol/piggyback/control_first

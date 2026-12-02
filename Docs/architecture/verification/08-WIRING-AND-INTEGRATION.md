@@ -2,6 +2,24 @@
 
 > Last verified: **2026-07-13**
 
+## Judge evidence to delegation disposition
+
+Chat calls `VerifyWithRetry` for delegated mutations
+(`cmd/nerd/chat/process.go:636`). The verifier sends a completed observed
+attempt to the JIT judge when Mangle derives that judgment is due. The judge
+host resolves citations against the packet and measures workspace
+applicability before asserting the round
+(`internal/verification/verifier.go:360`, `:403`). The worker-only case exits
+unverifiable after one implementation attempt and the observed-code case can
+retry through the real delegation policy. The review rubric admits the
+delivered review text (`internal/verification/verifier_delegation_test.go:223`,
+`:129`, `:248`). The JIT judge atom sets the reply contract, and the evidence
+packet provides rubric-specific citation instructions
+(`internal/prompt/atoms/eval/delegation_judge.yaml:97`,
+`internal/verification/evidence_packet.go:138`).
+
+The wiring descriptions below predate the judge/v2 delegation path.
+
 ## Boot wiring
 
 ### Primary interactive boot (`session_boot.go`)

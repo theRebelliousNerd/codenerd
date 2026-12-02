@@ -2,6 +2,27 @@
 
 > Last verified: **2026-07-13**
 
+## Delegation evidence admission
+
+The judge may read worker-reported claims and independent model critic
+opinions for context. A defect can enter
+Mangle as `/defect` only if at least one citation resolves to a current packet
+item with the `kernel` or `observed` source. In the review rubric, the worker's
+own review text is also a citable deliverable for evaluating the review itself.
+The packet requests host evidence for claims about the underlying code. The
+host validates the cited item's kind, provenance and currency. The judge
+assesses how the evidence supports its explanation. The host classifies a
+defect supported only by inadmissible citations as `/insufficient_evidence`
+and preserves the claimed status for diagnosis.
+Quality learning records count violations and correctives only for grounded
+defects with current evidence. Mangle makes the disposition from the admitted
+judgment and the independently measured workspace applicability.
+
+Packet admission and progressive disclosure share a byte allocator. Its fair
+shares retain input order for tied demands and process the sorting step in
+O(n log n) for n items, so differently sized file bodies do not cause
+quadratic work before inference.
+
 ## Components
 
 ```

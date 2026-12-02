@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,7 +81,7 @@ func TestJudgmentGround(t *testing.T) {
 	}
 	ret := observation.Return{Outcome: "/done", Output: "done", Writes: []observation.FileWrite{{
 		Path: path, Before: observation.FileState{Known: true}, After: observation.FileState{Known: true, Exists: true, Content: "package a\n"},
-	}}}
+	}}, Tests: &observation.Verification{Kind: "tests", Source: observation.SourceReported, Ran: true}, Findings: []observation.Finding{{File: path, Line: 1, Message: "critic claim"}}}
 	packet, err := buildEvidencePacket(context.Background(), 1, "/implementation", ret, 24000)
 	if err != nil {
 		t.Fatal(err)
@@ -95,8 +96,12 @@ func TestJudgmentGround(t *testing.T) {
 		j.ground(packet)
 		return j
 	}
-	if j := judge(`{"contract":"judge/v2","status":"defect","confidence":0.9,"explanation":"x","citations":["E2","E9"]}`); j.Status != JudgeDefect || len(j.Grounded) != 1 || len(j.Ungrounded) != 1 {
-		t.Fatalf("one usable citation = %+v, want a grounded defect noting the unresolved one", j)
+	if j := judge(`{"contract":"judge/v2","status":"defect","confidence":0.9,"explanation":"x","citations":["E2","E3","E4","E5","E9"]}`); j.Status != JudgeDefect || !slices.Equal(j.Grounded, []string{"E3"}) || !slices.Equal(j.Ungrounded, []string{"E2", "E4", "E5", "E9"}) {
+		t.Fatalf("one observed change plus reported and missing items = %+v, want only E3 grounded", j)
+	}
+	packet.Rubric = "/review"
+	if j := judge(`{"contract":"judge/v2","status":"defect","confidence":0.9,"explanation":"x","citations":["E2","E3","E4","E5","E9"]}`); j.Status != JudgeDefect || !slices.Equal(j.Grounded, []string{"E3", "E5"}) || !slices.Equal(j.Ungrounded, []string{"E2", "E4", "E9"}) {
+		t.Fatalf("review citations = %+v, want observed change and review deliverable grounded", j)
 	}
 	if j := judge(`{"contract":"judge/v2","status":"defect","confidence":0.9,"explanation":"x","unsupported_suspicion":"maybe mocked"}`); j.Status != JudgeInsufficientEvidence || j.Claimed != JudgeDefect {
 		t.Fatalf("a bare suspicion = %+v, want insufficient evidence", j)
@@ -104,8 +109,25 @@ func TestJudgmentGround(t *testing.T) {
 	if err := os.WriteFile(path, []byte("package a // edited\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if j := judge(`{"contract":"judge/v2","status":"defect","confidence":0.9,"explanation":"x","citations":["E2"]}`); j.Status != JudgeInsufficientEvidence {
+	if j := judge(`{"contract":"judge/v2","status":"defect","confidence":0.9,"explanation":"x","citations":["E3"]}`); j.Status != JudgeInsufficientEvidence {
 		t.Fatalf("a citation of a superseded revision = %+v, want insufficient evidence", j)
+	}
+}
+
+func TestShareFairlyAllocatesInStableDemandOrder(t *testing.T) {
+	got := shareFairly([]int{10, 2, 10, 3}, 18)
+	if want := []int{6, 2, 7, 3}; !slices.Equal(got, want) {
+		t.Fatalf("shareFairly = %v, want %v", got, want)
+	}
+}
+
+func BenchmarkShareFairlyDescendingDemands(b *testing.B) {
+	demand := make([]int, 10000)
+	for i := range demand {
+		demand[i] = len(demand) - i
+	}
+	for b.Loop() {
+		shareFairly(demand, 100000)
 	}
 }
 
