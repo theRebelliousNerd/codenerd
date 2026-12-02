@@ -81,11 +81,11 @@ func TestParseTestOutput_ShouldNotSeeOKInsideAPackagePath(t *testing.T) {
 	}
 }
 
-func TestParseTestOutput_ShouldCountAPlainOKLine(t *testing.T) {
+func TestParseTestOutput_PackageOKCarriesNoIndividualCount(t *testing.T) {
 	cr := &CheckpointRunner{}
 	p, f := cr.parseTestOutput("ok  \tgithub.com/example/project\t0.5s\n")
-	if p != 1 || f != 0 {
-		t.Errorf("(passed,failed)=(%d,%d), want (1,0)", p, f)
+	if p != 0 || f != 0 {
+		t.Errorf("(passed,failed)=(%d,%d), want (0,0)", p, f)
 	}
 }
 
