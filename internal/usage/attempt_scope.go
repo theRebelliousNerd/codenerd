@@ -63,9 +63,3 @@ func BeforeAttempt(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
-
-// HasAttemptScope distinguishes explicitly owned requests from ordinary calls.
-func HasAttemptScope(ctx context.Context) bool {
-	s, _ := ctx.Value(attemptScopeKey{}).(*AttemptScope)
-	return s != nil
-}
