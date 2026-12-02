@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"runtime/debug"
 	"strings"
-	"time"
 
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
@@ -16,6 +15,7 @@ import (
 	"codenerd/internal/types"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/google/uuid"
 )
 
 // =============================================================================
@@ -181,7 +181,10 @@ func (m *Model) injectShardResultFacts(shardType, task string, ret observation.R
 		return
 	}
 
-	taskID := fmt.Sprintf("task_%d", time.Now().UnixNano())
+	// Fact identity must distinguish separate returns even when they
+	// arrive on the same clock tick.
+	receiptID := uuid.NewString()
+	taskID := "task_" + receiptID
 	status := shardResultStatus(ret, err)
 
 	// Assert shard_result fact
@@ -211,7 +214,7 @@ func (m *Model) injectShardResultFacts(shardType, task string, ret observation.R
 		testFact := core.Fact{
 			Predicate: "pending_test",
 			Args: []any{
-				fmt.Sprintf("test_%d", time.Now().UnixNano()),
+				"test_" + receiptID,
 				testObligationPrefix + root,
 			},
 		}
@@ -225,7 +228,7 @@ func (m *Model) injectShardResultFacts(shardType, task string, ret observation.R
 		fixFact := core.Fact{
 			Predicate: "pending_fix",
 			Args: []any{
-				fmt.Sprintf("fix_%d", time.Now().UnixNano()),
+				"fix_" + receiptID,
 				fixObligationPrefix + root,
 			},
 		}

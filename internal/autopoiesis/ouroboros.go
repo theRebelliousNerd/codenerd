@@ -1182,11 +1182,9 @@ func (o *OuroborosLoop) ExecuteTool(ctx context.Context, toolName string, input 
 	return output, nil
 }
 
-// recordGenerationLatency accumulates the wall-clock cost of one loop run.
+// recordGenerationLatency accumulates the elapsed time of a completed loop run.
+// A run that starts and finishes on the same clock tick still counts.
 func (o *OuroborosLoop) recordGenerationLatency(d time.Duration) {
-	if d <= 0 {
-		return
-	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.stats.GenerationRuns++

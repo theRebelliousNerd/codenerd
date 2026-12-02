@@ -123,11 +123,13 @@ func TestRouteActionResult_DispatchedHandlerErrorHasCorrelatedFailureObservation
 		t.Fatalf("execution_error did not preserve dispatched handler error %q: %+v", routeErr, errorFacts)
 	}
 
+	var handlerDuration time.Duration
 	select {
 	case event := <-toolEvents.Subscribe():
-		if event.ToolName != "write_file" || event.Success || event.Result != routeErr.Error() || event.Duration <= 0 {
+		if event.ToolName != "write_file" || event.Success || event.Result != routeErr.Error() || event.Duration < 0 {
 			t.Fatalf("ToolEvent lost failed action outcome: %+v", event)
 		}
+		handlerDuration = event.Duration
 	default:
 		t.Fatal("dispatched handler error did not emit a ToolEvent")
 	}
@@ -144,7 +146,7 @@ func TestRouteActionResult_DispatchedHandlerErrorHasCorrelatedFailureObservation
 		}
 	}
 eventsDrained:
-	if len(routingEvents) != 1 || !strings.Contains(routingEvents[0].Summary, "write_file") || !strings.HasSuffix(routingEvents[0].Summary, "❌") || routingEvents[0].Duration <= 0 {
+	if len(routingEvents) != 1 || !strings.Contains(routingEvents[0].Summary, "write_file") || !strings.HasSuffix(routingEvents[0].Summary, "❌") || routingEvents[0].Duration != handlerDuration {
 		t.Fatalf("routing failure event = %+v, want one failed write_file event", routingEvents)
 	}
 
@@ -152,7 +154,12 @@ eventsDrained:
 	if len(operations) != 1 {
 		t.Fatalf("operation summaries = %d, want one failed dispatched action: %+v", len(operations), operations)
 	}
-	if operations[0].Operation != "write_file" || operations[0].Outcome != "Failed" || operations[0].Details != routeErr.Error() || operations[0].Source != actionID || operations[0].Duration == "" {
+	// The operation summary only formats a positive elapsed sample.
+	var summaryDuration string
+	if handlerDuration > 0 {
+		summaryDuration = handlerDuration.Round(time.Millisecond).String()
+	}
+	if operations[0].Operation != "write_file" || operations[0].Outcome != "Failed" || operations[0].Details != routeErr.Error() || operations[0].Source != actionID || operations[0].Duration != summaryDuration {
 		t.Fatalf("operation summary lost failure identity or duration context: %+v", operations[0])
 	}
 

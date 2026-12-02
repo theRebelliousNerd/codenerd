@@ -114,10 +114,18 @@ func TestOuroborosStats_WhenRunIsRejected_ShouldStillRecordLatency(t *testing.T)
 	if stats.GenerationRuns != 1 {
 		t.Errorf("GenerationRuns = %d, want 1", stats.GenerationRuns)
 	}
-	if stats.TotalGenerationTime <= 0 {
-		t.Error("rejected run contributed no latency; the metric would improve as generation degrades")
+	if result.Duration < 0 || stats.TotalGenerationTime != result.Duration || stats.LongestGeneration != result.Duration {
+		t.Errorf("rejected run duration %v does not match its aggregated latency %+v", result.Duration, stats)
 	}
-	if result.Duration <= 0 {
-		t.Error("LoopResult.Duration is unset for a failed run")
+}
+
+func TestOuroborosStats_CountsGenerationRunsWithinOneClockTick(t *testing.T) {
+	loop := &OuroborosLoop{}
+	loop.recordGenerationLatency(0)
+	loop.recordGenerationLatency(4 * time.Millisecond)
+
+	stats := loop.GetStats()
+	if stats.GenerationRuns != 2 || stats.TotalGenerationTime != 4*time.Millisecond || stats.LongestGeneration != 4*time.Millisecond {
+		t.Fatalf("zero latency run was lost or altered the elapsed time: %+v", stats)
 	}
 }
