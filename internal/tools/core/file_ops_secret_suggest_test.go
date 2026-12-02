@@ -27,17 +27,18 @@ func TestReadFile_NotFoundSuggestsOnlyPlausibleNonSecretFiles(t *testing.T) {
 	}
 	ctx := context.WithValue(context.Background(), tools.CtxKeyWorkspaceRoot, dir)
 
-	_, err := executeReadFile(ctx, map[string]any{"path": "AGENTS.md"})
+	// Use a distinct stem on both case-sensitive and case-insensitive filesystems.
+	_, err := executeReadFile(ctx, map[string]any{"path": "AGENTS-guide.md"})
 	if err == nil {
 		t.Fatal("reading a missing file succeeded")
 	}
 	msg := err.Error()
 	if !strings.Contains(msg, "agents.md") {
-		t.Errorf("agents.md was not suggested for AGENTS.md:\n%s", msg)
+		t.Errorf("agents.md was not suggested for the missing guide:\n%s", msg)
 	}
 	for _, bad := range []string{".env", ".gitattributes", ".gitignore", "go.mod"} {
 		if strings.Contains(msg, bad) {
-			t.Errorf("%s was suggested for AGENTS.md:\n%s", bad, msg)
+			t.Errorf("%s was suggested for the missing guide:\n%s", bad, msg)
 		}
 	}
 

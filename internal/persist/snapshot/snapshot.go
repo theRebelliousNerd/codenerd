@@ -185,12 +185,24 @@ func Verify(root, ref string) (string, error) {
 // a workspace that has never exported anything is a normal state, not a fault.
 func List(root string) ([]Entry, error) {
 	dir := Dir(root)
-	items, err := os.ReadDir(dir)
+	f, err := os.Open(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("snapshot: read %s: %w", dir, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: stat %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("snapshot: %s is not a directory", dir)
+	}
+	items, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: list %s: %w", dir, err)
 	}
 
 	var out []Entry
@@ -216,8 +228,11 @@ func List(root string) ([]Entry, error) {
 			continue
 		}
 		info, err := item.Info()
-		if err != nil {
+		if os.IsNotExist(err) {
 			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("snapshot: stat %s: %w", filepath.Join(dir, name), err)
 		}
 		path := filepath.Join(dir, name)
 		out = append(out, Entry{
@@ -234,7 +249,10 @@ func List(root string) ([]Entry, error) {
 		if !out[i].ModTime.Equal(out[j].ModTime) {
 			return out[i].ModTime.After(out[j].ModTime)
 		}
-		return out[i].Name < out[j].Name
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Path < out[j].Path
 	})
 	return out, nil
 }

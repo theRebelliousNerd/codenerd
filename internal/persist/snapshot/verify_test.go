@@ -3,6 +3,7 @@ package snapshot
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestVerify_WhenNoSidecar_ShouldReturnPathWithErrNoSidecar(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	facts := []types.Fact{{Predicate: "p", Args: []any{"a", int64(1)}}}
-	wrote, err := factsnap.WritePath(Dir(root)+"/bare-path", facts, factsnap.Options{NoSidecar: true})
+	wrote, err := factsnap.WritePath(filepath.Join(Dir(root), "bare-path"), facts, factsnap.Options{NoSidecar: true})
 	if err != nil {
 		t.Fatalf("WritePath: %v", err)
 	}

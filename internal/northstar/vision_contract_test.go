@@ -187,9 +187,9 @@ func (k *recordingKernel) Retract(string) error    { return nil }
 func TestBlueprintCandidate_ImportsAndProjectsAsDocumented(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "Docs", "architecture", "northstar", "proposed-vision-and-evidence-blueprint.md"))
 	if err != nil {
-		t.Skipf("blueprint not present: %v", err)
+		t.Fatal(err)
 	}
-	blocks := regexp.MustCompile("(?s)```(json|mangle)\n(.*?)```").FindAllStringSubmatch(string(data), -1)
+	blocks := regexp.MustCompile("(?s)```(json|mangle)\r?\n(.*?)```").FindAllStringSubmatch(string(data), -1)
 	var jsonBlock, mangleBlock string
 	for _, b := range blocks {
 		switch b[1] {
@@ -198,6 +198,9 @@ func TestBlueprintCandidate_ImportsAndProjectsAsDocumented(t *testing.T) {
 		case "mangle":
 			mangleBlock = b[2]
 		}
+	}
+	if jsonBlock == "" || mangleBlock == "" {
+		t.Fatal("blueprint must contain both a JSON candidate and a Mangle projection")
 	}
 	var doc WizardDocument
 	if err := json.Unmarshal([]byte(jsonBlock), &doc); err != nil {

@@ -385,6 +385,22 @@ func makefileCommands(workspace string) ([]projectCommand, error) {
 		return nil, nil
 	}
 	defer file.Close()
+	// Make probes several spellings in order. On a case-insensitive volume
+	// opening "makefile" can select an entry actually named "Makefile".
+	// Preserve that entry's spelling in the source citation.
+	if entries, err := os.ReadDir(workspace); err == nil {
+		spelling := name
+		for _, entry := range entries {
+			if entry.Name() == name {
+				spelling = name
+				break
+			}
+			if strings.EqualFold(entry.Name(), name) {
+				spelling = entry.Name()
+			}
+		}
+		name = spelling
+	}
 
 	var commands []projectCommand
 	index := map[string]int{}
