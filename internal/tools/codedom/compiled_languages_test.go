@@ -65,3 +65,34 @@ func TestCompiledLanguageDeclarationsFollowSourceThroughTools(t *testing.T) {
 		})
 	}
 }
+
+func TestCompiledElementReadsExactUTF8Span(t *testing.T) {
+	cases := []struct {
+		path, key, enclosing, declaration, sibling string
+	}{
+		{"sample.c", "word", "", `const char *word(void) { return "café"; }`, "int adjacent;"},
+		{"sample.cpp", "word", "", `const char *word() { return "café"; }`, "int adjacent;"},
+		{"Sample.cs", "Sample.Word", "class Sample", `string Word() { return "café"; }`, "int adjacent;"},
+		{"Sample.java", "Sample.word", "class Sample", `String word() { return "café"; }`, "int adjacent;"},
+		{"sample.rs", "word", "", `fn word() -> &'static str { "café" }`, "fn adjacent() {}"},
+	}
+
+	files := make(map[string]string)
+	for _, tc := range cases {
+		line := "/* 漢字 */ " + tc.declaration + " " + tc.sibling
+		if tc.enclosing != "" {
+			line = tc.enclosing + " { " + line + " }"
+		}
+		files[tc.path] = "// résumé\r\n" + line + "\r\n"
+	}
+	registry, _ := structWorkspace(t, files)
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			out := run(t, registry, "get_element", map[string]any{"ref": tc.path + ":" + tc.key})
+			header, body, ok := strings.Cut(out, "\n")
+			if !ok || !strings.Contains(header, tc.path+":2-2  rev ") || body != "2  "+tc.declaration+"\n" {
+				t.Fatalf("expected only the exact UTF-8 declaration on line 2, got:\n%s", out)
+			}
+		})
+	}
+}
