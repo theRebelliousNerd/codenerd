@@ -42,3 +42,29 @@ func BenchmarkCosineSimilarity768(b *testing.B) {
 		}
 	}
 }
+
+// Exercise the exported ranking function at scales where float32 products
+// overflow or underflow even though every coordinate is finite.
+func TestCosineSimilarity_FiniteFloat32Range(t *testing.T) {
+	for _, length := range []int{8, 9} {
+		for _, scale := range []float32{math.SmallestNonzeroFloat32, 1, math.MaxFloat32} {
+			a := make([]float32, length)
+			for i := range a {
+				a[i] = scale
+				if i%2 != 0 {
+					a[i] = -scale
+				}
+			}
+			for _, sign := range []float32{-1, 1} {
+				b := make([]float32, len(a))
+				for i, x := range a {
+					b[i] = sign * x
+				}
+				score, err := CosineSimilarity(a, b)
+				if err != nil || math.Abs(score-float64(sign)) > 1e-12 || math.IsNaN(score) {
+					t.Errorf("length %d, scale %g, direction %g: similarity = %g, %v", length, scale, sign, score, err)
+				}
+			}
+		}
+	}
+}

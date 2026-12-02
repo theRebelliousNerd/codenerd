@@ -174,8 +174,7 @@ type TieredContext struct {
 	Keywords  *IssueKeywords `json:"keywords"`
 	Files     []ContextFile  `json:"files"`
 
-	// Judged is the relevance judge's verdict on each Tier 2 candidate it saw
-	// (relevance.go); empty when no judge ran.
+	// Judged contains explicit, valid Tier 2 relevance verdicts.
 	Judged []JudgedFile `json:"judged,omitempty"`
 
 	// Candidates is the ranked Tier 2 keyword evidence, kept alongside the
@@ -412,12 +411,20 @@ func (b *TieredContextBuilder) searchKeywordFiles(ctx context.Context, request s
 
 	// Rank the files. With a relevance judge the pool is wider and the judge
 	// orders it; the full keyword ranking stays the candidate evidence.
-	ranked := b.retriever.RankFiles(hits, keywords, b.maxTier2*2)
+	evidenceLimit := b.maxTier2 * 2
+	poolLimit := b.maxTier2 * b.relevancePool
+	rankLimit := evidenceLimit
+	if b.relevance != nil {
+		rankLimit = max(rankLimit, poolLimit)
+	}
+	ranked := b.retriever.RankFiles(hits, keywords, rankLimit)
 	selection := ranked
 	var judged []JudgedFile
-	if b.relevance != nil {
-		pool := b.retriever.RankFiles(hits, keywords, b.maxTier2*b.relevancePool)
-		selection, judged = b.judgeTier2(ctx, request, pool, addedFiles)
+	if b.relevance != nil && poolLimit > 0 {
+		selection, judged = b.judgeTier2(ctx, request, ranked[:min(len(ranked), poolLimit)], addedFiles)
+	}
+	if evidenceLimit > 0 {
+		ranked = ranked[:min(len(ranked), evidenceLimit)]
 	}
 
 	var files []ContextFile

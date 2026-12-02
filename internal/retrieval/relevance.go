@@ -2,6 +2,8 @@ package retrieval
 
 import (
 	"context"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -57,18 +59,28 @@ func (b *TieredContextBuilder) judgeTier2(ctx context.Context, request string, r
 		logging.Context("TieredContextBuilder: relevance judgment failed, keyword ranking stands: %v", err)
 		return ranked, nil
 	}
-	sort.SliceStable(pool, func(i, k int) bool { return probs[pool[i].FilePath] > probs[pool[k].FilePath] })
+	probability := func(path string) (float64, bool) {
+		p, ok := probs[path]
+		return p, ok && !math.IsNaN(p) && p >= 0 && p <= 1
+	}
+	sort.SliceStable(pool, func(i, k int) bool {
+		p, ok := probability(pool[i].FilePath)
+		q, otherOK := probability(pool[k].FilePath)
+		return ok && (!otherOK || p > q)
+	})
 	var kept []CandidateFile
 	judged := make([]JudgedFile, 0, len(pool))
 	for _, c := range pool {
-		p, ok := probs[c.FilePath]
+		p, ok := probability(c.FilePath)
 		keep := !ok || p > b.relevanceDrop
-		judged = append(judged, JudgedFile{FilePath: c.FilePath, Probability: p, Kept: keep})
+		if ok {
+			judged = append(judged, JudgedFile{FilePath: c.FilePath, Probability: p, Kept: keep})
+		}
 		if keep {
 			kept = append(kept, c)
 		}
 	}
-	logging.Context("TieredContextBuilder: relevance judged %d Tier 2 candidates, %d kept", len(pool), len(kept))
+	logging.Context("TieredContextBuilder: relevance judged %d Tier 2 candidates, %d kept", len(judged), len(kept))
 	return kept, judged
 }
 
@@ -78,15 +90,27 @@ func (b *TieredContextBuilder) relevanceCandidate(c CandidateFile) RelevanceCand
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(b.workDir, path)
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return rc
 	}
-	rc.ExcerptOf = len(data)
-	head := string(data)
-	if b.relevanceHead > 0 && len(head) > b.relevanceHead {
-		head = strings.ToValidUTF8(head[:b.relevanceHead], "")
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return rc
 	}
-	rc.Excerpt = head
+	var source io.Reader = file
+	if b.relevanceHead > 0 {
+		source = io.LimitReader(file, int64(b.relevanceHead))
+	}
+	data, err := io.ReadAll(source)
+	if err != nil {
+		return rc
+	}
+	rc.ExcerptOf = max(int(info.Size()), len(data))
+	rc.Excerpt = string(data)
+	if b.relevanceHead > 0 && len(data) == b.relevanceHead {
+		rc.Excerpt = strings.ToValidUTF8(rc.Excerpt, "")
+	}
 	return rc
 }

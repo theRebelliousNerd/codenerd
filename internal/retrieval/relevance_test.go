@@ -3,6 +3,11 @@ package retrieval
 import (
 	"context"
 	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"codenerd/internal/types"
@@ -107,5 +112,57 @@ func TestExtractKeywords_PlainEnglishHasDomainTerms(t *testing.T) {
 				t.Errorf("%q: stopword %q became a keyword", text, stop)
 			}
 		}
+	}
+}
+
+func TestBuildContext_PublishesOnlyValidRelevanceScores(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"above", "below", "missing", "nan", "negative", "overflow"} {
+		if err := os.WriteFile(filepath.Join(root, name+".go"), []byte("package example\n// retry policy\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := NewTieredContextBuilder(&TieredContextConfig{
+		WorkDir: root, Tier2Budget: 1, MaxTotal: 6, RelevanceDrop: 0.3,
+		Relevance: &fakeRelevance{probs: map[string]float64{
+			filepath.Join(root, "above.go"):    0.8,
+			filepath.Join(root, "below.go"):    0,
+			filepath.Join(root, "nan.go"):      math.NaN(),
+			filepath.Join(root, "negative.go"): -0.1,
+			filepath.Join(root, "overflow.go"): math.Inf(1),
+		}},
+	})
+	tc, err := b.BuildContext(context.Background(), "retry policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected []string
+	for _, file := range tc.Files {
+		selected = append(selected, filepath.Base(file.FilePath))
+	}
+	if want := []string{"above.go", "missing.go", "nan.go", "negative.go", "overflow.go"}; !reflect.DeepEqual(selected, want) {
+		t.Fatalf("selected files = %v, want %v", selected, want)
+	}
+	var judged []string
+	for _, fact := range TieredContextFacts("issue", tc, root) {
+		if fact.Predicate == "context_relevance" {
+			judged = append(judged, filepath.Base(types.ExtractString(fact.Args[1])))
+		}
+	}
+	if want := []string{"above.go", "below.go"}; !reflect.DeepEqual(judged, want) {
+		t.Fatalf("judged fact paths = %v, want %v", judged, want)
+	}
+}
+
+func TestRelevanceCandidate_BoundedHeadPreservesSize(t *testing.T) {
+	root := t.TempDir()
+	body := "abé" + strings.Repeat("x", 64<<10)
+	if err := os.WriteFile(filepath.Join(root, "head.go"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := &TieredContextBuilder{workDir: root, relevanceHead: 3}
+	got := b.relevanceCandidate(CandidateFile{FilePath: "head.go"})
+	if got.Excerpt != "ab" || got.ExcerptOf != len(body) {
+		t.Fatalf("excerpt = %q, file size = %d, want %q and %d", got.Excerpt, got.ExcerptOf, "ab", len(body))
 	}
 }

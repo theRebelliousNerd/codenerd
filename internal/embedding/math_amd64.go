@@ -8,34 +8,31 @@ import "simd/archsimd"
 // fused multiply-add.
 var hasAVX2FMA = archsimd.X86.AVX2() && archsimd.X86.FMA()
 
-// cosineSums accumulates the three sums in eight float32 lanes with fused
-// multiply-add and reduces the lanes once, in float64, at the end. The tail
-// shorter than a lane goes through the scalar kernel.
-//
-// Accumulating in float32 lanes differs from the float64 reference by
-// rounding only: over a 768-dimension embedding each lane sums 96 products.
+// cosineSums widens coordinates before multiplying so finite float32 values
+// cannot overflow or underflow when squared. It accumulates in four float64
+// lanes and reduces them once. The tail goes through the scalar kernel.
 func cosineSums(a, b []float32) (dot, aa, bb float64) {
-	if !hasAVX2FMA || len(a) < 8 {
+	if !hasAVX2FMA || len(a) < 4 {
 		return cosineSumsScalar(a, b)
 	}
 	b = b[:len(a)]
-	var vdot, vaa, vbb archsimd.Float32x8
+	var vdot, vaa, vbb archsimd.Float64x4
 	i := 0
-	for ; i+8 <= len(a); i += 8 {
-		va := archsimd.LoadFloat32x8(a[i : i+8])
-		vb := archsimd.LoadFloat32x8(b[i : i+8])
+	for ; i+4 <= len(a); i += 4 {
+		va := archsimd.LoadFloat32x4(a[i : i+4]).ConvertToFloat64()
+		vb := archsimd.LoadFloat32x4(b[i : i+4]).ConvertToFloat64()
 		vdot = va.MulAdd(vb, vdot)
 		vaa = va.MulAdd(va, vaa)
 		vbb = vb.MulAdd(vb, vbb)
 	}
-	var ld, la, lb [8]float32
+	var ld, la, lb [4]float64
 	vdot.StoreArray(&ld)
 	vaa.StoreArray(&la)
 	vbb.StoreArray(&lb)
 	for lane := range ld {
-		dot += float64(ld[lane])
-		aa += float64(la[lane])
-		bb += float64(lb[lane])
+		dot += ld[lane]
+		aa += la[lane]
+		bb += lb[lane]
 	}
 	td, ta, tb := cosineSumsScalar(a[i:], b[i:])
 	return dot + td, aa + ta, bb + tb

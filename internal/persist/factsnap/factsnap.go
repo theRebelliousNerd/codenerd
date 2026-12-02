@@ -313,7 +313,7 @@ func CodecName(c Codec) string {
 // Legacy ".json" snapshots are decoded as a JSON []types.Fact.
 func Read(path string) ([]types.Fact, error) {
 	start := time.Now()
-	data, _, err := readVerifiedData(path)
+	data, err := readVerifiedData(path)
 	if err != nil {
 		return nil, err
 	}
@@ -381,49 +381,77 @@ func decodeLegacyFacts(data []byte) ([]types.Fact, error) {
 
 // VerifyWithSidecar reports whether this verified generation had a checksum.
 // A missing checksum returns false with no error.
-func VerifyWithSidecar(path string) (bool, error) {
-	_, present, err := readVerifiedData(path)
+func VerifyWithSidecar(path string) (present bool, err error) {
+	err = withSnapshotGeneration(path, func() error {
+		file, openErr := os.Open(path)
+		if openErr != nil {
+			return fmt.Errorf("factsnap: read %s: %w", path, openErr)
+		}
+		defer file.Close()
+		info, statErr := file.Stat()
+		if statErr != nil {
+			return fmt.Errorf("factsnap: stat %s: %w", path, statErr)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("factsnap: read %s: is a directory", path)
+		}
+		var verifyErr error
+		present, verifyErr = verifyChecksum(path, func() ([]byte, error) {
+			hash := sha256.New()
+			if _, err := io.Copy(hash, file); err != nil {
+				return nil, fmt.Errorf("factsnap: read %s: %w", path, err)
+			}
+			return hash.Sum(nil), nil
+		})
+		return verifyErr
+	})
 	return present, err
 }
 
-// Read the pair under the publication lock. Decoding can proceed afterwards
-// because data is now a private byte slice verified against that generation.
-func readVerifiedData(path string) ([]byte, bool, error) {
+// Decoding can proceed after the publication lock is released because data is
+// a private byte slice verified against that generation.
+func readVerifiedData(path string) (data []byte, err error) {
+	err = withSnapshotGeneration(path, func() error {
+		var readErr error
+		data, readErr = os.ReadFile(path)
+		if readErr != nil {
+			return fmt.Errorf("factsnap: read %s: %w", path, readErr)
+		}
+		_, verifyErr := verifyChecksum(path, func() ([]byte, error) {
+			sum := sha256.Sum256(data)
+			return sum[:], nil
+		})
+		return verifyErr
+	})
+	return data, err
+}
+
+// withSnapshotGeneration protects each capture of data and checksum with the
+// same publication lock used by writers.
+func withSnapshotGeneration(path string, read func() error) error {
 	defer lockPath(path)()
 	marker := path + ".lock"
 	lock, err := filelock.AcquireExisting(marker)
 	if err == nil {
 		defer lock.Release()
-		return readDataAndChecksum(path)
+		return read()
 	}
 	if !os.IsNotExist(err) {
-		return nil, false, fmt.Errorf("factsnap: lock snapshot %s: %w", path, err)
+		return fmt.Errorf("factsnap: lock snapshot %s: %w", path, err)
 	}
 	// Legacy snapshots have no marker. A cooperating writer always creates
 	// one before altering either file, so re-read under the lock if a first
 	// writer appeared while the pair was being captured.
-	data, present, readErr := readDataAndChecksum(path)
+	readErr := read()
 	lock, err = filelock.AcquireExisting(marker)
 	if err == nil {
 		defer lock.Release()
-		return readDataAndChecksum(path)
+		return read()
 	}
 	if !os.IsNotExist(err) {
-		return nil, false, fmt.Errorf("factsnap: lock snapshot %s: %w", path, err)
+		return fmt.Errorf("factsnap: lock snapshot %s: %w", path, err)
 	}
-	return data, present, readErr
-}
-
-func readDataAndChecksum(path string) ([]byte, bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false, fmt.Errorf("factsnap: read %s: %w", path, err)
-	}
-	present, err := verifyChecksum(path, data)
-	if err != nil {
-		return nil, false, err
-	}
-	return data, present, nil
+	return readErr
 }
 
 // HasSidecar reports whether path carries an integrity sidecar.
@@ -432,7 +460,7 @@ func HasSidecar(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
-func verifyChecksum(path string, data []byte) (bool, error) {
+func verifyChecksum(path string, checksum func() ([]byte, error)) (bool, error) {
 	raw, err := os.ReadFile(path + ExtSHA256)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -447,8 +475,11 @@ func verifyChecksum(path string, data []byte) (bool, error) {
 	if want == "" {
 		return false, fmt.Errorf("%w: empty sidecar for %s", ErrIntegrity, path)
 	}
-	sum := sha256.Sum256(data)
-	got := hex.EncodeToString(sum[:])
+	sum, err := checksum()
+	if err != nil {
+		return false, err
+	}
+	got := hex.EncodeToString(sum)
 	if !strings.EqualFold(got, want) {
 		return false, fmt.Errorf("%w: %s (sidecar %s, actual %s)", ErrIntegrity, path, want, got)
 	}

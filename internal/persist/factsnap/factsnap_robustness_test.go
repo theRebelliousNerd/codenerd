@@ -697,3 +697,23 @@ func TestReadAndVerifyWaitForSnapshotChecksumPublication(t *testing.T) {
 		t.Errorf("verify after publication: %v", err)
 	}
 }
+
+func BenchmarkVerifyWithSidecar16MiB(b *testing.B) {
+	// The checksum-only entry point intentionally treats the payload as bytes.
+	path := filepath.Join(b.TempDir(), "fixture.sc.gz")
+	data := bytes.Repeat([]byte("fixture!"), 2<<20)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		b.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	if err := os.WriteFile(path+ExtSHA256, []byte(hex.EncodeToString(sum[:])), 0600); err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if present, err := VerifyWithSidecar(path); err != nil || !present {
+			b.Fatalf("VerifyWithSidecar = %t, %v", present, err)
+		}
+	}
+}
