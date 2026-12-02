@@ -171,10 +171,14 @@ func Verify(root, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !factsnap.HasSidecar(path) {
+	present, err := factsnap.VerifyWithSidecar(path)
+	if err != nil {
+		return path, err
+	}
+	if !present {
 		return path, fmt.Errorf("%w: %s", ErrNoSidecar, path)
 	}
-	return path, factsnap.Verify(path)
+	return path, nil
 }
 
 // List enumerates snapshots newest-first. A missing directory is not an error:

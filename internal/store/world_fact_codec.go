@@ -26,7 +26,8 @@ import (
 //
 // Layout: one version byte, then per argument a tag byte and its payload --
 // int64 zigzag varint, float64 eight big-endian bytes, bool one byte, string
-// and atom a uvarint length and the bytes.
+// and atom a uvarint length and the bytes. Explicit Mangle strings use their
+// own tag; existing string and atom tags keep their original meaning.
 
 const worldArgsVersion byte = 1
 
@@ -37,6 +38,7 @@ const (
 	worldArgInt64
 	worldArgFloat64
 	worldArgBool
+	worldArgMangleString
 )
 
 // EncodeFactArgsBinary encodes fact arguments in the binary codec. Other
@@ -63,6 +65,8 @@ func EncodeFactArgsBinary(args []any) []byte {
 			out = append(out, worldArgNil)
 		case types.MangleAtom:
 			str(worldArgAtom, string(v))
+		case types.MangleString:
+			str(worldArgMangleString, string(v))
 		case string:
 			str(worldArgString, v)
 		case int:
@@ -107,7 +111,7 @@ func DecodeFactArgsBinary(data []byte) ([]any, error) {
 		switch tag {
 		case worldArgNil:
 			args = append(args, nil)
-		case worldArgAtom, worldArgString:
+		case worldArgAtom, worldArgString, worldArgMangleString:
 			n, w := binary.Uvarint(data[i:])
 			if w <= 0 || uint64(len(data)-i-w) < n {
 				return nil, fmt.Errorf("world fact arguments: truncated string")
@@ -115,9 +119,12 @@ func DecodeFactArgsBinary(data []byte) ([]any, error) {
 			i += w
 			s := string(data[i : i+int(n)])
 			i += int(n)
-			if tag == worldArgAtom {
+			switch tag {
+			case worldArgAtom:
 				args = append(args, types.MangleAtom(s))
-			} else {
+			case worldArgMangleString:
+				args = append(args, types.MangleString(s))
+			default:
 				args = append(args, s)
 			}
 		case worldArgInt64:
@@ -136,6 +143,9 @@ func DecodeFactArgsBinary(data []byte) ([]any, error) {
 		case worldArgBool:
 			if i >= len(data) {
 				return nil, fmt.Errorf("world fact arguments: truncated bool")
+			}
+			if data[i] > 1 {
+				return nil, fmt.Errorf("world fact arguments: invalid bool encoding")
 			}
 			args = append(args, data[i] == 1)
 			i++

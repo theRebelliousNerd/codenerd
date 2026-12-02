@@ -121,3 +121,25 @@ Existing-table schema inspection, row iteration and additive ALTER errors must p
 GAP-STORE-MIGRATION-FAILURES must also preserve populated legacy cold_storage databases. SQLite cannot add a non-constant CURRENT_TIMESTAMP default to such a table: add the missing nullable last_accessed field, backfill missing values from existing update/create time with current-time fallback, and initialize last_accessed explicitly for new facts. Backfill must be restartable and errors visible. A populated legacy database must migrate, reopen, retrieve and store facts with usable access timestamps.
 
 **Verified current:** `RunMigrations` performs restartable timestamp backfill (`internal/store/migrations.go:179`), while cold-storage writes initialize access time (`internal/store/local_cold.go:80`). The populated legacy close/reopen regression at `internal/store/legacy_migration_test.go:12` passes.
+
+### GAP-STORE-TYPED-FACT-STRING
+
+Both cold storage and the world cache must preserve an explicit Mangle string
+separately from the same-spelling Name and host string. Verify by reopening
+SQLite and comparing the decoded arguments.
+
+Implemented by the tagged JSON and binary codecs
+(`internal/store/fact_codec.go:18`, `internal/store/world_fact_codec.go:46`).
+The reopened-store regression covers both payloads
+(`internal/store/fact_codec_test.go:252`).
+
+### GAP-STORE-CORRUPT-WORLD-GENERATION
+
+World recall must report a malformed row or mixed per-file fingerprint and
+yield no partial generation. Cold fact recall surfaces undecodable persisted
+rows rather than silently treating them as absent. A complete fast world
+snapshot can replace all prior fast rows in one transaction.
+
+Implemented by the validation and depth replacement paths in
+`internal/store/local_world.go:176` and `:237`, with malformed SQLite row
+witnesses in `internal/store/fact_codec_test.go:292`.

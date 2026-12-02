@@ -23,6 +23,8 @@ func encodeFactArgs(args []any) (string, error) {
 			encoded = append(encoded, encodedFactArg{Type: "nil"})
 		case types.MangleAtom:
 			encoded = append(encoded, encodedFactArg{Type: "atom", Value: string(v)})
+		case types.MangleString:
+			encoded = append(encoded, encodedFactArg{Type: "mangle_string", Value: string(v)})
 		case string:
 			encoded = append(encoded, encodedFactArg{Type: "string", Value: v})
 		case int:
@@ -83,7 +85,7 @@ func decodeFactArgs(data string) ([]any, error) {
 	dec.UseNumber()
 
 	var tagged []encodedFactArg
-	if err := dec.Decode(&tagged); err == nil && isTaggedFactArgs(tagged) {
+	if err := dec.Decode(&tagged); err == nil && isTaggedFactArgs(tagged) && strings.TrimSpace(data[dec.InputOffset():]) == "" {
 		args := make([]any, 0, len(tagged))
 		for _, arg := range tagged {
 			switch arg.Type {
@@ -92,6 +94,12 @@ func decodeFactArgs(data string) ([]any, error) {
 			case "atom":
 				if s, ok := arg.Value.(string); ok {
 					args = append(args, types.MangleAtom(s))
+				} else {
+					args = append(args, nil)
+				}
+			case "mangle_string":
+				if s, ok := arg.Value.(string); ok {
+					args = append(args, types.MangleString(s))
 				} else {
 					args = append(args, nil)
 				}

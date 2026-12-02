@@ -6,82 +6,107 @@ import (
 	"unsafe"
 )
 
-// fastParseVectorJSON parses a JSON array of floats into []float32.
-// It appends to the provided dest slice (resetting it first).
+// fastParseVectorJSON parses JSON numbers without allocating a token per
+// coordinate. It resets dest before appending the result.
 func fastParseVectorJSON(data []byte, dest []float32) ([]float32, error) {
-	dest = dest[:0] // Reuse capacity
-
-	if len(data) == 0 {
+	dest = dest[:0]
+	i := skipVectorSpace(data, 0)
+	if i == len(data) {
+		return dest, nil
+	}
+	if data[i] != '[' {
+		return nil, errors.New("expected '[' at start of vector array")
+	}
+	i = skipVectorSpace(data, i+1)
+	if i < len(data) && data[i] == ']' {
+		if skipVectorSpace(data, i+1) != len(data) {
+			return nil, errors.New("unexpected data after vector array")
+		}
 		return dest, nil
 	}
 
-	// Skip leading whitespace
-	i := 0
-	for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+	for {
+		start := i
+		i = vectorNumberEnd(data, i)
+		if i == start {
+			return nil, errors.New("expected JSON number in vector array")
+		}
+		token := unsafe.String(&data[start], i-start)
+		value, err := strconv.ParseFloat(token, 32)
+		if err != nil {
+			return nil, err
+		}
+		dest = append(dest, float32(value))
+		i = skipVectorSpace(data, i)
+		if i >= len(data) {
+			return nil, errors.New("unterminated vector array: expected ']'")
+		}
+		switch data[i] {
+		case ']':
+			if skipVectorSpace(data, i+1) != len(data) {
+				return nil, errors.New("unexpected data after vector array")
+			}
+			return dest, nil
+		case ',':
+			i = skipVectorSpace(data, i+1)
+		default:
+			return nil, errors.New("expected ',' or ']' after vector coordinate")
+		}
+	}
+}
+
+func skipVectorSpace(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// vectorNumberEnd recognizes only the JSON number grammar. ParseFloat also
+// accepts Go spellings such as +1, underscored numbers and hex floats.
+func vectorNumberEnd(data []byte, start int) int {
+	i := start
+	if i < len(data) && data[i] == '-' {
 		i++
 	}
-	if i == len(data) {
-		return dest, nil // Empty or just whitespace
+	if i == len(data) || data[i] < '0' || data[i] > '9' {
+		return start
 	}
-
-	if data[i] != '[' {
-		return nil, errors.New("expected '[' at start")
+	if data[i] == '0' {
+		i++
+	} else {
+		i = skipVectorDigits(data, i)
 	}
-	i++ // skip '['
-
-	// closed tracks whether the array terminated with ']'. Without it a
-	// truncated column ("[0.1,0.2" from a torn write) parses as a short
-	// vector with a nil error, and any caller whose dim check happens to
-	// line up would score garbage. Unterminated input is corrupt: say so.
-	closed := false
-	for i < len(data) {
-		// Skip whitespace before number
-		for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+	if i < len(data) && data[i] == '.' {
+		i++
+		end := skipVectorDigits(data, i)
+		if end == i {
+			return start
+		}
+		i = end
+	}
+	if i < len(data) && (data[i] == 'e' || data[i] == 'E') {
+		i++
+		if i < len(data) && (data[i] == '+' || data[i] == '-') {
 			i++
 		}
-		if i == len(data) {
-			break
+		end := skipVectorDigits(data, i)
+		if end == i {
+			return start
 		}
-
-		if data[i] == ']' {
-			closed = true
-			break
-		}
-
-		// Find end of number
-		start := i
-		for i < len(data) && (data[i] != ',' && data[i] != ']' && data[i] != ' ' && data[i] != '\t' && data[i] != '\n' && data[i] != '\r') {
-			i++
-		}
-
-		// Parse number
-		numBytes := data[start:i]
-		if len(numBytes) > 0 {
-			// Unsafe string conversion to avoid allocation
-			s := *(*string)(unsafe.Pointer(&numBytes))
-
-			f, err := strconv.ParseFloat(s, 32)
-			if err != nil {
-				return nil, err
-			}
-			dest = append(dest, float32(f))
-		}
-
-		// Skip whitespace after number
-		for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
-			i++
-		}
-
-		if i < len(data) && data[i] == ',' {
-			i++
-		} else if i < len(data) && data[i] == ']' {
-			closed = true
-			break
-		}
+		i = end
 	}
+	return i
+}
 
-	if !closed {
-		return nil, errors.New("unterminated vector array: expected ']'")
+func skipVectorDigits(data []byte, i int) int {
+	for i < len(data) && data[i] >= '0' && data[i] <= '9' {
+		i++
 	}
-	return dest, nil
+	return i
 }

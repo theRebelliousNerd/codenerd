@@ -118,3 +118,15 @@ tags: sqlite_vec && cgo
 default / !sqlite_vec
   └─ defaultRequireVec=false → warn and continue without ANN
 ```
+
+### Exact vector fallback (GAP-STORE-BRUTE-TOP-K)
+
+Brute-force recall scores every eligible vector and retains only the requested
+top candidates. Equal scores order by ascending vector row ID. Malformed
+vector JSON never participates in ranking. Verify with direct fallback
+queries containing equal scores, an excluded row, and malformed vectors.
+The shared scan uses a heap bounded by the requested limit and skips metadata
+decoding for discarded unfiltered rows (`internal/store/vector_store_bruteforce.go:44`).
+The direct fallback and invalid-array witnesses are
+`internal/store/vector_store_brute_test.go:83` and
+`internal/store/vector_utils_test.go:65`.

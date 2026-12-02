@@ -137,10 +137,15 @@ func (s *LocalStore) StoreVectorWithEmbedding(ctx context.Context, content strin
 	engine := s.embeddingEngine
 	s.mu.RUnlock()
 
+	knownAtom, _ := metadata["knowledge_atom_id"].(int64)
+
 	if engine == nil {
 		logging.StoreDebug("No embedding engine, falling back to keyword-only storage")
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if knownAtom != 0 {
+			return nil
+		}
 		return s.storeVectorKeywordOnly(content, metadata)
 	}
 
@@ -186,10 +191,24 @@ func (s *LocalStore) StoreVectorWithEmbedding(ctx context.Context, content strin
 		return err
 	}
 
-	res, err := s.db.Exec(
-		"INSERT OR REPLACE INTO vectors (content, embedding, embedding_model, metadata) VALUES (?, ?, ?, ?)",
-		content, string(embeddingJSON), space, metaJSON,
-	)
+	var res sql.Result
+	if knownAtom == 0 {
+		res, err = s.db.Exec("INSERT OR REPLACE INTO vectors (content, embedding, embedding_model, metadata) VALUES (?, ?, ?, ?)",
+			content, string(embeddingJSON), space, metaJSON)
+	} else {
+		// Check canonical ownership in the same SQLite statement as publication.
+		// Another store handle may have retired this atom during the provider call.
+		res, err = s.db.ExecContext(ctx, `INSERT INTO vectors (content, embedding, embedding_model, metadata)
+			SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM knowledge_atoms WHERE id = ?)`,
+			content, string(embeddingJSON), space, metaJSON, knownAtom)
+		if err == nil {
+			var n int64
+			n, err = res.RowsAffected()
+			if err == nil && n == 0 {
+				return nil
+			}
+		}
+	}
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to store vector in SQLite: %v", err)
 		return err

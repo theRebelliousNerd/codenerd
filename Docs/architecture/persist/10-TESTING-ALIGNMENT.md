@@ -85,7 +85,7 @@ Helpers shared across factsnap tests: `sampleFacts`, `sortFacts`,
 | Legacy JSON | **Strong** |
 | Integrity sidecar | **Strong** (write shape, verify, truncation, stale removal) |
 | Failure cleanup | **Good** (unknown codec, contended writes) |
-| Concurrent writers | **Good** (in-process); cross-process untested |
+| Concurrent publication | In-process readers/writers and a subprocess reader blocked mid-publication |
 | Integration with a kernel | **Good** (`kernel_roundtrip_test.go`) |
 | Operator surface | **Good** (`cmd/nerd/cmd_snapshot_test.go`) |
 | Exotic `ToAtom` types | **Good** for bool/float/name; `time.Time`/`Duration` still untested |
@@ -95,7 +95,7 @@ Helpers shared across factsnap tests: `sampleFacts`, `sortFacts`,
 
 1. `time.Time` / `time.Duration` multi-hop cases.
 2. Fault injection for rename/sync failure (needs an FS seam that does not exist).
-3. Cross-process contention — OS-specific, currently documented rather than tested.
+3. Exercise the advisory lock under subprocess contention on Windows.
 
 ## 5. Test:source ratio
 

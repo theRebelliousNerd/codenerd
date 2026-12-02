@@ -72,7 +72,7 @@ type entry struct {
 	payload  []byte
 	bytes    int
 	created  time.Time
-	lastUsed time.Time
+	lastUsed uint64
 }
 
 // Store retains recent payloads under content-addressed ids.
@@ -81,6 +81,7 @@ type Store struct {
 	cfg      Config
 	entries  map[string]*entry
 	curBytes int
+	touchSeq uint64
 
 	// onEvict is called for every id the store drops. Eviction is the one
 	// moment a published handle becomes a lie: a caller would go on offering an
@@ -169,7 +170,8 @@ func (s *Store) mintLocked(kind string, payload []byte, id string) (string, []st
 		// its first recall -- the entry being older than the TTL -- is a
 		// lie told at the moment of printing.
 		existing.created = now
-		existing.lastUsed = now
+		s.touchSeq++
+		existing.lastUsed = s.touchSeq
 		return id, nil, nil
 	}
 
@@ -185,9 +187,10 @@ func (s *Store) mintLocked(kind string, payload []byte, id string) (string, []st
 	stored := make([]byte, len(payload))
 	copy(stored, payload)
 
+	s.touchSeq++
 	s.entries[id] = &entry{
 		id: id, kind: kind, payload: stored,
-		bytes: len(stored), created: now, lastUsed: now,
+		bytes: len(stored), created: now, lastUsed: s.touchSeq,
 	}
 	s.curBytes += len(stored)
 	return id, s.evictLocked(now), s.onEvict
@@ -217,7 +220,8 @@ func (s *Store) Get(id string) (kind string, payload []byte, err error) {
 			expired = true
 			ok = false
 		} else {
-			e.lastUsed = now
+			s.touchSeq++
+			e.lastUsed = s.touchSeq
 		}
 	}
 	if ok {
@@ -264,11 +268,7 @@ func (s *Store) evictLocked(now time.Time) []string {
 		ordered = append(ordered, e)
 	}
 	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].lastUsed.Equal(ordered[j].lastUsed) {
-			// Deterministic tie-break so eviction is reproducible in tests.
-			return ordered[i].id < ordered[j].id
-		}
-		return ordered[i].lastUsed.Before(ordered[j].lastUsed)
+		return ordered[i].lastUsed < ordered[j].lastUsed
 	})
 
 	for _, e := range ordered {

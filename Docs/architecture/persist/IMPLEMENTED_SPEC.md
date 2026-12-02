@@ -84,7 +84,7 @@ Read(path) ← verify sidecar → sniff magic / suffix → gunzip/zstd/json
 | `Write` / `WriteCodec` / `WriteOptions` / `WritePath` | **Implemented** | gzip default; auto→gzip; zstd optional; `WritePath` returns the file written |
 | `Read` + detection | **Implemented** | magic-byte sniff first, suffix fallback, else JSON |
 | Integrity sidecar + `Verify` / `HasSidecar` | **Implemented** | written by default; `Options.NoSidecar` opts out and clears stale digests |
-| Same-path write serialisation | **Implemented** | `lockPath` keyed mutex; data and digest always agree |
+| Same-path write serialisation | **Implemented** | Keyed mutex and advisory marker serialize cooperative publication |
 | `LegacyJSON` | **Implemented** | force JSON regardless of extension |
 | `CanonicalPath` / `ensureExt` | **Implemented** | strips bare `.json`, appends codec suffix |
 | Atomic tmp + rename | **Implemented** | cleanup on failure via deferred remove |
@@ -215,7 +215,7 @@ sc.WriteTo(store, &raw)
 
 | Step | Behavior |
 |------|----------|
-| Same-path lock | `lockPath(path)` — keyed mutex, so data and sidecar always describe the same write |
+| Same-path lock | `lockPath(path)` and `<path>.lock` cover publication and verified pair capture |
 | Temp file | `os.CreateTemp(dir, "."+base+".tmp*")` — unique per call. A shared `<path>.tmp` let two writers interleave into one file and rename the mixture over a good snapshot |
 | Gzip branch | `gzip.NewWriter` → `io.Copy` → `Close`, teed into a `sha256` hasher |
 | Zstd branch | `zstd.NewWriter` → `io.Copy` → `Close`, teed the same way |
@@ -399,7 +399,7 @@ See [03-GAP-ANALYSIS.md](03-GAP-ANALYSIS.md) and [TODO.md](TODO.md). Headline ga
 4. **atomToFact divergence** vs `internal/core/kernel_query.go` — documented and
    pinned, not unified (OPEN-QUESTIONS Q5).
 5. **Whole-valued floats degrade to integers** — upstream rendering (Q8).
-6. **Cross-process write contention** — in-process locking only.
+6. **Interrupted publication** — cooperative processes share an advisory lock. A crash between file renames remains detectable through the checksum.
 
 Closed since 2026-07-13: zero production wiring, no content sniffing, no
 logging, no integrity check, no package-level doc.

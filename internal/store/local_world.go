@@ -1,6 +1,10 @@
 package store
 
 import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
 	"codenerd/internal/logging"
@@ -9,6 +13,9 @@ import (
 // =============================================================================
 // WORLD MODEL CACHE (Fast + Deep AST facts)
 // =============================================================================
+
+// ErrCorruptWorldCache marks a cached generation that cannot be hydrated.
+var ErrCorruptWorldCache = errors.New("corrupt world fact cache")
 
 // WorldFileMeta stores per-file metadata for world cache invalidation.
 type WorldFileMeta struct {
@@ -147,12 +154,15 @@ func (s *LocalStore) LoadWorldFactsForFile(path, depth string) ([]WorldFactInput
 		var pred, fingerprint string
 		var encoded []byte
 		if err := rows.Scan(&pred, &encoded, &fingerprint); err != nil {
-			continue
+			return nil, "", fmt.Errorf("%w for %s at %s depth: %v", ErrCorruptWorldCache, path, depth, err)
+		}
+		if len(out) > 0 && fingerprint != fp {
+			return nil, "", fmt.Errorf("%w for %s at %s depth: mixed fingerprints", ErrCorruptWorldCache, path, depth)
 		}
 		fp = fingerprint
 		args, err := DecodeFactArgsBinary(encoded)
 		if err != nil {
-			continue
+			return nil, "", fmt.Errorf("%w for %s at %s depth: %v", ErrCorruptWorldCache, path, depth, err)
 		}
 		out = append(out, WorldFactInput{Predicate: pred, Args: args})
 	}
@@ -177,7 +187,7 @@ func (s *LocalStore) LoadAllWorldFacts(depth string) ([]WorldFactInput, error) {
 	locked := time.Now()
 
 	rows, err := s.db.Query(
-		"SELECT predicate, args FROM world_facts WHERE depth = ? ORDER BY path",
+		"SELECT path, fingerprint, predicate, args FROM world_facts WHERE depth = ? ORDER BY path",
 		depth,
 	)
 	if err != nil {
@@ -186,15 +196,22 @@ func (s *LocalStore) LoadAllWorldFacts(depth string) ([]WorldFactInput, error) {
 	defer rows.Close()
 
 	out := make([]WorldFactInput, 0)
+	var previousPath, previousFingerprint []byte
 	for rows.Next() {
 		var pred string
-		var encoded []byte
-		if err := rows.Scan(&pred, &encoded); err != nil {
-			continue
+		var path, fingerprint, encoded sql.RawBytes
+		if err := rows.Scan(&path, &fingerprint, &pred, &encoded); err != nil {
+			return nil, fmt.Errorf("%w at %s depth: %v", ErrCorruptWorldCache, depth, err)
+		}
+		if len(out) == 0 || !bytes.Equal(path, previousPath) {
+			previousPath = append(previousPath[:0], path...)
+			previousFingerprint = append(previousFingerprint[:0], fingerprint...)
+		} else if !bytes.Equal(fingerprint, previousFingerprint) {
+			return nil, fmt.Errorf("%w for %s at %s depth: mixed fingerprints", ErrCorruptWorldCache, path, depth)
 		}
 		args, err := DecodeFactArgsBinary(encoded)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("%w for %s at %s depth: %v", ErrCorruptWorldCache, path, depth, err)
 		}
 		out = append(out, WorldFactInput{Predicate: pred, Args: args})
 	}
@@ -212,7 +229,17 @@ func (s *LocalStore) LoadAllWorldFacts(depth string) ([]WorldFactInput, error) {
 
 // UpdateWorldFilesAndFacts performs a batched upsert of world files and their facts.
 func (s *LocalStore) UpdateWorldFilesAndFacts(depth string, updates []FileUpdates) error {
-	if len(updates) == 0 {
+	return s.writeWorldFilesAndFacts(depth, updates, false)
+}
+
+// ReplaceWorldFactsSnapshot commits one complete depth in place of its previous
+// rows, including rows whose paths have disappeared.
+func (s *LocalStore) ReplaceWorldFactsSnapshot(depth string, updates []FileUpdates) error {
+	return s.writeWorldFilesAndFacts(depth, updates, true)
+}
+
+func (s *LocalStore) writeWorldFilesAndFacts(depth string, updates []FileUpdates, replace bool) error {
+	if len(updates) == 0 && !replace {
 		return nil
 	}
 
@@ -237,6 +264,11 @@ func (s *LocalStore) UpdateWorldFilesAndFacts(depth string, updates []FileUpdate
 		return err
 	}
 	defer tx.Rollback()
+	if replace {
+		if _, err := tx.Exec("DELETE FROM world_facts WHERE depth = ?", depth); err != nil {
+			return err
+		}
+	}
 
 	fileStmt, err := tx.Prepare(`
 		INSERT INTO world_files (path, lang, size, modtime, hash, fingerprint, updated_at)

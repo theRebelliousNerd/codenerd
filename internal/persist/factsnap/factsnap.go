@@ -45,6 +45,8 @@ import (
 	"codenerd/internal/atomicfile"
 	"codenerd/internal/logging"
 	"codenerd/internal/types"
+
+	"codenerd/internal/filelock"
 )
 
 // ExtGzip is the canonical file extension for gzip-wrapped SimpleColumn snapshots.
@@ -127,6 +129,12 @@ func writeSnapshot(path string, facts []types.Fact, opts Options) (string, error
 		return "", fmt.Errorf("factsnap: mkdir: %w", err)
 	}
 
+	lock, err := filelock.Acquire(path + ".lock")
+	if err != nil {
+		return "", fmt.Errorf("factsnap: lock snapshot %s: %w", path, err)
+	}
+	defer lock.Release()
+
 	store := factstore.NewSimpleInMemoryStore()
 	for i, f := range facts {
 		atom, err := f.ToAtom()
@@ -203,18 +211,41 @@ func writeSnapshot(path string, facts []types.Fact, opts Options) (string, error
 	return path, nil
 }
 
-// pathLocks serialises writers targeting the same snapshot path.
-var pathLocks sync.Map // cleaned path -> *sync.Mutex
+// Path locks protect the data and sidecar as a pair within this process.
+type pathLock struct {
+	mu   sync.Mutex
+	refs int // includes callers waiting to acquire mu
+}
+
+var pathLocks = struct {
+	sync.Mutex
+	entries map[string]*pathLock
+}{entries: make(map[string]*pathLock)}
 
 func lockPath(path string) func() {
 	key := filepath.Clean(path)
 	if abs, err := filepath.Abs(key); err == nil {
 		key = abs
 	}
-	v, _ := pathLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	pathLocks.Lock()
+	entry := pathLocks.entries[key]
+	if entry == nil {
+		entry = &pathLock{}
+		pathLocks.entries[key] = entry
+	}
+	entry.refs++
+	pathLocks.Unlock()
+	entry.mu.Lock()
+
+	return func() {
+		entry.mu.Unlock()
+		pathLocks.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(pathLocks.entries, key)
+		}
+		pathLocks.Unlock()
+	}
 }
 
 // writeFileAtomic writes via a uniquely named temp file in the destination
@@ -282,11 +313,8 @@ func CodecName(c Codec) string {
 // Legacy ".json" snapshots are decoded as a JSON []types.Fact.
 func Read(path string) ([]types.Fact, error) {
 	start := time.Now()
-	data, err := os.ReadFile(path)
+	data, _, err := readVerifiedData(path)
 	if err != nil {
-		return nil, fmt.Errorf("factsnap: read %s: %w", path, err)
-	}
-	if err := verifyChecksum(path, data); err != nil {
 		return nil, err
 	}
 
@@ -306,9 +334,9 @@ func Read(path string) ([]types.Fact, error) {
 		}
 		facts, err = collectFacts(store)
 	default:
-		// Legacy JSON path. We accept []types.Fact as JSON.
-		if jerr := json.Unmarshal(data, &facts); jerr != nil {
-			return nil, fmt.Errorf("factsnap: legacy json decode %s: %w", path, jerr)
+		facts, err = decodeLegacyFacts(data)
+		if err != nil {
+			return nil, fmt.Errorf("factsnap: legacy json decode %s: %w", path, err)
 		}
 	}
 	if err != nil {
@@ -319,15 +347,91 @@ func Read(path string) ([]types.Fact, error) {
 	return facts, nil
 }
 
+// Decode legacy integers from their source digits. Decoding into any with
+// ordinary JSON defaults rounds large timestamps to float64 before rehydration.
+func decodeLegacyFacts(data []byte) ([]types.Fact, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var facts []types.Fact
+	if err := decoder.Decode(&facts); err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
+		return nil, errors.New("unexpected trailing data")
+	}
+	for _, fact := range facts {
+		for i, arg := range fact.Args {
+			n, ok := arg.(json.Number)
+			if !ok {
+				continue
+			}
+			if integer, err := n.Int64(); err == nil {
+				fact.Args[i] = integer
+				continue
+			}
+			decimal, err := n.Float64()
+			if err != nil {
+				return nil, err
+			}
+			fact.Args[i] = decimal
+		}
+	}
+	return facts, nil
+}
+
 // Verify recomputes the digest of path and compares it with its sidecar.
 // It returns nil when no sidecar exists — verification is opt-in by the
 // writer, so absence is not a failure — and ErrIntegrity on mismatch.
 func Verify(path string) error {
+	_, err := VerifyWithSidecar(path)
+	return err
+}
+
+// VerifyWithSidecar reports whether this verified generation had a checksum.
+// A missing checksum returns false with no error.
+func VerifyWithSidecar(path string) (bool, error) {
+	_, present, err := readVerifiedData(path)
+	return present, err
+}
+
+// Read the pair under the publication lock. Decoding can proceed afterwards
+// because data is now a private byte slice verified against that generation.
+func readVerifiedData(path string) ([]byte, bool, error) {
+	defer lockPath(path)()
+	marker := path + ".lock"
+	lock, err := filelock.AcquireExisting(marker)
+	if err == nil {
+		defer lock.Release()
+		return readDataAndChecksum(path)
+	}
+	if !os.IsNotExist(err) {
+		return nil, false, fmt.Errorf("factsnap: lock snapshot %s: %w", path, err)
+	}
+	// Legacy snapshots have no marker. A cooperating writer always creates
+	// one before altering either file, so re-read under the lock if a first
+	// writer appeared while the pair was being captured.
+	data, present, readErr := readDataAndChecksum(path)
+	lock, err = filelock.AcquireExisting(marker)
+	if err == nil {
+		defer lock.Release()
+		return readDataAndChecksum(path)
+	}
+	if !os.IsNotExist(err) {
+		return nil, false, fmt.Errorf("factsnap: lock snapshot %s: %w", path, err)
+	}
+	return data, present, readErr
+}
+
+func readDataAndChecksum(path string) ([]byte, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("factsnap: read %s: %w", path, err)
+		return nil, false, fmt.Errorf("factsnap: read %s: %w", path, err)
 	}
-	return verifyChecksum(path, data)
+	present, err := verifyChecksum(path, data)
+	if err != nil {
+		return nil, false, err
+	}
+	return data, present, nil
 }
 
 // HasSidecar reports whether path carries an integrity sidecar.
@@ -336,27 +440,27 @@ func HasSidecar(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
-func verifyChecksum(path string, data []byte) error {
+func verifyChecksum(path string, data []byte) (bool, error) {
 	raw, err := os.ReadFile(path + ExtSHA256)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("factsnap: read sidecar for %s: %w", path, err)
+		return false, fmt.Errorf("factsnap: read sidecar for %s: %w", path, err)
 	}
 	want := strings.TrimSpace(string(raw))
 	if i := strings.IndexAny(want, " \t"); i >= 0 {
 		want = want[:i]
 	}
 	if want == "" {
-		return fmt.Errorf("%w: empty sidecar for %s", ErrIntegrity, path)
+		return false, fmt.Errorf("%w: empty sidecar for %s", ErrIntegrity, path)
 	}
 	sum := sha256.Sum256(data)
 	got := hex.EncodeToString(sum[:])
 	if !strings.EqualFold(got, want) {
-		return fmt.Errorf("%w: %s (sidecar %s, actual %s)", ErrIntegrity, path, want, got)
+		return false, fmt.Errorf("%w: %s (sidecar %s, actual %s)", ErrIntegrity, path, want, got)
 	}
-	return nil
+	return true, nil
 }
 
 // resolveReadCodec prefers what the bytes say over what the name says. A
@@ -441,10 +545,11 @@ func collectFacts(store *factstore.SimpleColumnStore) ([]types.Fact, error) {
 // atomToFact mirrors the conversion in internal/core/kernel_query.go but is
 // duplicated here to avoid an import cycle. Argument typing intentionally
 // matches the most common forms: name constants become MangleAtom (preserving
-// the leading slash so round-trips stay symmetric), string/number/float/bool
-// constants are returned as their Go equivalents.
+// the leading slash so round-trips stay symmetric). Strings that the host
+// would re-encode as names become MangleString. Ordinary strings and numeric
+// constants use their Go equivalents.
 //
-// See baseTermToValue below for the one deliberate divergence from core.
+// See baseTermToValue below for the deliberate divergence from core.
 func atomToFact(a ast.Atom) types.Fact {
 	args := make([]any, len(a.Args))
 	for i, term := range a.Args {
@@ -457,8 +562,8 @@ func atomToFact(a ast.Atom) types.Fact {
 }
 
 // baseTermToValue is the snapshot-side twin of core.baseTermToValue
-// (internal/core/kernel_query.go). The two DIVERGE on ast.NameType and that
-// divergence is deliberate, not drift:
+// (internal/core/kernel_query.go). Its Name and ambiguous String handling
+// preserves the types needed for snapshot re-assertion:
 //
 //   - core returns a plain string ("/coder"). Its consumers are query pattern
 //     matching and articulation, where callers compare against string literals;
@@ -488,7 +593,12 @@ func baseTermToValue(term ast.BaseTerm) any {
 		// Preserve the slash so that Write -> Read returns MangleAtom-shaped
 		// values that ToAtom() will encode the same way next round.
 		return types.MangleAtom(c.Symbol)
-	case ast.StringType, ast.BytesType:
+	case ast.StringType:
+		if types.MangleConstantFromString(c.Symbol).Type == ast.NameType {
+			return types.MangleString(c.Symbol)
+		}
+		return c.Symbol
+	case ast.BytesType:
 		return c.Symbol
 	case ast.NumberType:
 		return c.NumValue

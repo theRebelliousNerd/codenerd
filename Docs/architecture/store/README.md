@@ -72,3 +72,8 @@ go build -o nerd.exe ./cmd/nerd
 ## Quality bar
 
 Modeled on the CLI architecture rewrite depth: real path citations, tier diagrams, control-flow, wiring evidence, and honest gaps — **not** auto-inventory stubs.
+
+Knowledge acquisition publishes canonical atoms, exact acquisition ownership and
+the receipt together. Semantic indexing follows successful publication and
+validates that the associated canonical atom still exists. See
+`Docs/architecture/knowledge/README.md`, GAP-KNOWLEDGE-01.

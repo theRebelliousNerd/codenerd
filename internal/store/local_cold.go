@@ -144,11 +144,11 @@ func (s *LocalStore) LoadFacts(predicate string) ([]StoredFact, error) {
 		var fact StoredFact
 		var argsJSON string
 		if err := rows.Scan(&fact.ID, &fact.Predicate, &argsJSON, &fact.FactType, &fact.Priority, &fact.CreatedAt, &fact.UpdatedAt, &fact.LastAccessed, &fact.AccessCount); err != nil {
-			continue
+			return nil, fmt.Errorf("read cold fact row: %w", err)
 		}
 		fact.Args, err = decodeFactArgs(argsJSON)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("decode cold fact %s row %d: %w", fact.Predicate, fact.ID, err)
 		}
 		facts = append(facts, fact)
 		factIDs = append(factIDs, fact.ID)
@@ -220,11 +220,11 @@ func (s *LocalStore) LoadAllFacts(factType string) ([]StoredFact, error) {
 		var fact StoredFact
 		var argsJSON string
 		if err := rows.Scan(&fact.ID, &fact.Predicate, &argsJSON, &fact.FactType, &fact.Priority, &fact.CreatedAt, &fact.UpdatedAt, &fact.LastAccessed, &fact.AccessCount); err != nil {
-			continue
+			return nil, fmt.Errorf("read cold fact row: %w", err)
 		}
 		fact.Args, err = decodeFactArgs(argsJSON)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("decode cold fact %s row %d: %w", fact.Predicate, fact.ID, err)
 		}
 		facts = append(facts, fact)
 	}

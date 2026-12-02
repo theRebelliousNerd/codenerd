@@ -2,37 +2,65 @@ package store
 
 import (
 	"cmp"
-	"codenerd/internal/embedding"
-	"codenerd/internal/logging"
+	"container/heap"
 	"database/sql"
 	"fmt"
 	"slices"
+
+	"codenerd/internal/embedding"
+	"codenerd/internal/logging"
 )
 
-// bruteForceRowsToEntries is the shared scan/parse/score/sort/truncate tail
-// for the three brute-force fallbacks. Each used to hand-roll this loop,
-// which is how the metadata-filtered one grew a lossy LIKE prefilter and
-// none of them checked rows.Err.
-func bruteForceRowsToEntries(rows *sql.Rows, queryEmbedding []float32, limit int, keep func(VectorEntry) bool) ([]VectorEntry, error) {
-	type candidate struct {
-		entry      VectorEntry
-		similarity float64
-	}
+type vectorCandidate struct {
+	entry      VectorEntry
+	similarity float64
+}
 
-	var candidates []candidate
+func compareVectorCandidates(a, b vectorCandidate) int {
+	if score := cmp.Compare(b.similarity, a.similarity); score != 0 {
+		return score
+	}
+	return cmp.Compare(a.entry.ID, b.entry.ID)
+}
+
+// vectorTopK keeps the worst retained candidate at its root, so a better row
+// replaces it without retaining the rest of the scanned vector payloads.
+type vectorTopK []vectorCandidate
+
+func (h vectorTopK) Len() int           { return len(h) }
+func (h vectorTopK) Less(i, j int) bool { return compareVectorCandidates(h[i], h[j]) > 0 }
+func (h vectorTopK) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *vectorTopK) Push(value any)    { *h = append(*h, value.(vectorCandidate)) }
+func (h *vectorTopK) Pop() any {
+	last := len(*h) - 1
+	value := (*h)[last]
+	(*h)[last] = vectorCandidate{}
+	*h = (*h)[:last]
+	return value
+}
+
+// bruteForceRowsToEntries scans every eligible row while keeping a bounded
+// exact top K. All fallback entry points use the same ranking and validation.
+func bruteForceRowsToEntries(rows *sql.Rows, queryEmbedding []float32, limit int, keep func(VectorEntry) bool) ([]VectorEntry, error) {
+	if limit <= 0 {
+		return []VectorEntry{}, nil
+	}
+	var candidates vectorTopK
 
 	var embeddingVec []float32
 	for rows.Next() {
 		var entry VectorEntry
-		var embeddingJSON, metaJSON []byte
+		var embeddingJSON, metaJSON sql.RawBytes
 
 		if err := rows.Scan(&entry.ID, &entry.Content, &embeddingJSON, &metaJSON, &entry.CreatedAt); err != nil {
 			continue
 		}
 
-		entry.Metadata = decodeRowMetadata(entry.ID, metaJSON)
-		if keep != nil && !keep(entry) {
-			continue
+		if keep != nil {
+			entry.Metadata = decodeRowMetadata(entry.ID, metaJSON)
+			if !keep(entry) {
+				continue
+			}
 		}
 
 		var parseErr error
@@ -46,23 +74,25 @@ func bruteForceRowsToEntries(rows *sql.Rows, queryEmbedding []float32, limit int
 			continue
 		}
 
-		candidates = append(candidates, candidate{
-			entry:      entry,
-			similarity: similarity,
-		})
+		candidate := vectorCandidate{entry: entry, similarity: similarity}
+		if len(candidates) == limit && compareVectorCandidates(candidate, candidates[0]) >= 0 {
+			continue
+		}
+		if keep == nil {
+			candidate.entry.Metadata = decodeRowMetadata(entry.ID, metaJSON)
+		}
+		if len(candidates) < limit {
+			heap.Push(&candidates, candidate)
+		} else {
+			candidates[0] = candidate
+			heap.Fix(&candidates, 0)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	// Sort by similarity descending
-	slices.SortFunc(candidates, func(a, b candidate) int {
-		return cmp.Compare(b.similarity, a.similarity)
-	})
-
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
+	slices.SortFunc(candidates, compareVectorCandidates)
 
 	results := make([]VectorEntry, len(candidates))
 	for i, c := range candidates {

@@ -458,3 +458,21 @@ func TestTTLBatchEvictionHookOrderIsSorted(t *testing.T) {
 		t.Errorf("fresh entry did not survive: %v", err)
 	}
 }
+
+func TestMintReturnsRedeemableHandleWhenClockTies(t *testing.T) {
+	s, _ := testStore(t, Config{MaxEntries: 1})
+	oracle, _ := testStore(t, Config{})
+	a, b := []byte("first"), []byte("second")
+	if oracle.Mint("read", a) < oracle.Mint("read", b) {
+		a, b = b, a
+	}
+	old := s.Mint("read", a)
+	id := s.Mint("read", b)
+	kind, got, err := s.Get(id)
+	if err != nil || kind != "read" || string(got) != string(b) {
+		t.Fatalf("successful mint %q returned %q, %q, %v after a same-tick eviction", id, kind, got, err)
+	}
+	if _, _, err := s.Get(old); !errors.Is(err, ErrNotFound) {
+		t.Errorf("older handle %q was not evicted: %v", old, err)
+	}
+}

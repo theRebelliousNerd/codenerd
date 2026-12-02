@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"codenerd/internal/atomicfile"
 	"codenerd/internal/types"
@@ -611,5 +612,86 @@ func TestWriteFileAtomic_WhenWriterFails_ShouldReturnErrorAndLeaveNoFile(t *test
 		if strings.Contains(e.Name(), ".tmp") {
 			t.Fatalf("temp file left behind: %s", e.Name())
 		}
+	}
+}
+
+func TestSnapshotRetainsBothQuotedStringAndSameSpellingName(t *testing.T) {
+	want := types.Fact{Predicate: "typed", Args: []any{types.MangleAtom("/same"), types.MangleString("/same")}}
+	wantAtom, err := want.ToAtom()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, codec := range map[string]Codec{"gzip": CodecGzip, "zstd": CodecZstd} {
+		t.Run(name, func(t *testing.T) {
+			path, err := WritePath(filepath.Join(t.TempDir(), "typed"), []types.Fact{want}, Options{Codec: codec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Read(path)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("read returned %v, %v", got, err)
+			}
+			atom, err := got[0].ToAtom()
+			if err != nil || !atom.Equals(wantAtom) {
+				t.Fatalf("round trip changed %s to %s (%v)", wantAtom, atom, err)
+			}
+		})
+	}
+}
+
+func TestReadAndVerifyWaitForSnapshotChecksumPublication(t *testing.T) {
+	oldPath, err := WritePath(filepath.Join(t.TempDir(), "target"), sampleFacts(1), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPath, err := WritePath(filepath.Join(t.TempDir(), "replace"), sampleFacts(2), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBytes, err := os.ReadFile(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSum, err := os.ReadFile(newPath + ExtSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pause an in-process publication between its two atomic file updates.
+	release := lockPath(oldPath)
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	if err := os.WriteFile(oldPath, newBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	readDone := make(chan error, 1)
+	verifyDone := make(chan error, 1)
+	go func() {
+		_, err := Read(oldPath)
+		readDone <- err
+	}()
+	go func() {
+		verifyDone <- Verify(oldPath)
+	}()
+	select {
+	case err := <-readDone:
+		t.Fatalf("reader finished during publication: %v", err)
+	case err := <-verifyDone:
+		t.Fatalf("verifier finished during publication: %v", err)
+	case <-time.After(10 * time.Millisecond):
+	}
+	if err := os.WriteFile(oldPath+ExtSHA256, newSum, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	release = nil
+	if err := <-readDone; err != nil {
+		t.Errorf("read after publication: %v", err)
+	}
+	if err := <-verifyDone; err != nil {
+		t.Errorf("verify after publication: %v", err)
 	}
 }

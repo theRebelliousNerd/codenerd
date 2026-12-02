@@ -19,7 +19,7 @@
 | Streaming / append snapshots | Full rewrite only | **Yes — P3** (may stay non-goal) |
 | Integrity hash | `<file>.sha256` sidecar, verified on read | **Closed 2026-08-15** |
 | Root `package persist` doc | `internal/persist/doc.go` | **Closed 2026-08-15** |
-| Concurrency-safe multi-writer | In-process per-path lock; cross-process still caller's job | **Partially closed** |
+| Concurrency-safe multi-writer | Per-path advisory lock serializes cooperative processes | **Closed** for package callers |
 | Whole-valued float fidelity | Degrades to int64 (upstream rendering) | **Yes — open, upstream (Q8)** |
 | Policy enforcement inside factsnap | None | **Non-gap** (correct boundary) |
 
@@ -88,3 +88,41 @@ landing:
 **Wired; now grow callers, not codec surface.** The next high-value caller is a
 world code-index freeze (large, highly compressible, `ToFacts()` already exists);
 campaign fact bags are second.
+
+### GAP-PERSIST-QUOTED-NAME-SPELLING
+
+Snapshot import must keep quoted strings that otherwise re-encode as Mangle
+names. Verify exact typed atom identity through export and re-import in both
+supported compression formats.
+
+Implemented in the snapshot atom conversion. The gzip and zstd witnesses
+re-encode the imported fact and compare its typed atom
+(`internal/persist/factsnap/factsnap_robustness_test.go:618`).
+
+### GAP-PERSIST-PUBLICATION-READ-PARITY
+
+In-process reads and verification must consume the same generation of snapshot
+bytes and checksum. Publication and data/checksum capture share the same
+path lock. A required-checksum verification also tests sidecar presence inside
+that capture. The registry releases a path's lock after the last reader or
+writer finishes. Cooperative processes also hold a stable per-snapshot
+advisory lock. A legacy snapshot without a lock marker remains readable from
+read-only media, with a second marker check to detect a concurrent first
+publication.
+
+Implemented by the bounded registry and shared verified-read path
+(`internal/persist/factsnap/factsnap.go:225`, `:399`). The concurrency
+witness pauses publication between its data and sidecar updates
+(`internal/persist/factsnap/factsnap_robustness_test.go:642`). A subprocess
+reader verifies the same guarantee across cooperative processes
+(`internal/persist/factsnap/publication_process_test.go:16`).
+
+### GAP-PERSIST-LEGACY-INTEGER-PRECISION
+
+Legacy JSON snapshot import preserves bare integer arguments within the signed
+64-bit range. A stored timestamp over the exact float64 integer range must
+re-encode as the original Mangle Number. Fractional values remain floats.
+The legacy decoder preserves the source digits before selecting the Go numeric
+type (`internal/persist/factsnap/factsnap.go:352`). The regression imports a
+nanosecond timestamp and a fractional control
+(`internal/persist/factsnap/legacy_test.go:43`).

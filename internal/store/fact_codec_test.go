@@ -2,6 +2,9 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	"codenerd/internal/types"
@@ -244,5 +247,112 @@ func TestStore_StabilizeLexicalLimitsAndCosine(t *testing.T) {
 	orig := []float32{1.5, -2.25, 0}
 	if got := decodeFloat32Blob(encodeFloat32SliceToBlob(orig)); len(got) != 3 || got[0] != orig[0] || got[1] != orig[1] || got[2] != orig[2] {
 		t.Fatalf("blob round trip failed, got %#v", got)
+	}
+}
+
+func TestStoredFactsPreserveExplicitStringAndNameAfterReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "learned.db")
+	s, err := NewLocalStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []any{types.MangleAtom("/same"), types.MangleString("/same"), "/same"}
+	if err := s.StoreFact("typed_fact", args, "fact", 1); err != nil {
+		t.Fatal(err)
+	}
+	world := []WorldFactInput{{Predicate: "typed_fact", Args: args}}
+	if err := s.ReplaceWorldFactsForFile("a.go", "fast", "rev", world); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = NewLocalStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	rows, err := s.LoadFacts("typed_fact")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("cold recall returned %v, %v", rows, err)
+	}
+	if !reflect.DeepEqual(rows[0].Args, args) {
+		t.Errorf("cold recall lost argument typing: %#v", rows[0].Args)
+	}
+	loaded, fp, err := s.LoadWorldFactsForFile("a.go", "fast")
+	if err != nil || len(loaded) != 1 || fp != "rev" {
+		t.Fatalf("world recall returned %v, %q, %v", loaded, fp, err)
+	}
+	if !reflect.DeepEqual(loaded[0].Args, args) {
+		t.Errorf("world recall lost argument typing: %#v", loaded[0].Args)
+	}
+}
+
+func TestCorruptCachedFactsCannotYieldPartialSuccessfulRecall(t *testing.T) {
+	s, err := NewLocalStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.ReplaceWorldFactsForFile("a.go", "fast", "rev", []WorldFactInput{{Predicate: "healthy", Args: []any{"/a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO world_facts(path,depth,fingerprint,predicate,args)
+		VALUES ('a.go','fast','rev','corrupt',X'FF')`); err != nil {
+		t.Fatal(err)
+	}
+	if rows, fp, err := s.LoadWorldFactsForFile("a.go", "fast"); len(rows) != 0 || fp != "" || !errors.Is(err, ErrCorruptWorldCache) {
+		t.Errorf("file cache qualified corrupt generation: %v, %q, %v", rows, fp, err)
+	}
+	if rows, err := s.LoadAllWorldFacts("fast"); len(rows) != 0 || !errors.Is(err, ErrCorruptWorldCache) {
+		t.Errorf("bulk cache qualified corrupt generation: %v, %v", rows, err)
+	}
+	if err := s.StoreFact("cold", []any{"healthy"}, "fact", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO cold_storage(predicate,args,fact_type,last_accessed)
+		VALUES ('cold','[{"type":"int64","value":1}]broken','fact',CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.LoadFacts("cold"); len(rows) != 0 || err == nil {
+		t.Errorf("cold predicate recall returned partial success: %v, %v", rows, err)
+	}
+	if rows, err := s.LoadAllFacts("fact"); len(rows) != 0 || err == nil {
+		t.Errorf("cold bulk recall returned partial success: %v, %v", rows, err)
+	}
+}
+
+func TestWorldSnapshotReplacementRejectsMixedGenerationsAndPreservesDeepFacts(t *testing.T) {
+	s, err := NewLocalStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, depth := range []string{"fast", "deep"} {
+		if err := s.ReplaceWorldFactsForFile("a.go", depth, "rev", []WorldFactInput{{Predicate: "original"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO world_facts(path,depth,fingerprint,predicate,args)
+		VALUES ('a.go','fast','other-rev','mixed',X'01')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, fp, err := s.LoadWorldFactsForFile("a.go", "fast"); fp != "" || !errors.Is(err, ErrCorruptWorldCache) {
+		t.Errorf("mixed file generations returned fingerprint %q, err %v", fp, err)
+	}
+	if _, err := s.LoadAllWorldFacts("fast"); !errors.Is(err, ErrCorruptWorldCache) {
+		t.Errorf("bulk mixed read returned %v, want corruption", err)
+	}
+	if err := s.ReplaceWorldFactsSnapshot("fast", []FileUpdates{
+		{Meta: WorldFileMeta{Path: "b.go", Fingerprint: "rebuilt"}, Facts: []WorldFactInput{{Predicate: "fresh"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for depth, want := range map[string]string{"fast": "fresh", "deep": "original"} {
+		rows, err := s.LoadAllWorldFacts(depth)
+		if err != nil || len(rows) != 1 || rows[0].Predicate != want {
+			t.Errorf("%s after replacement returned %v, %v, want %s", depth, rows, err, want)
+		}
 	}
 }

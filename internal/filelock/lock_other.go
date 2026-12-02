@@ -20,6 +20,19 @@ func Acquire(path string) (*Lock, error) {
 	if err != nil {
 		return nil, err
 	}
+	return acquireFile(f)
+}
+
+// AcquireExisting locks an existing marker using a read-only descriptor.
+func AcquireExisting(path string) (*Lock, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return acquireFile(f)
+}
+
+func acquireFile(f *os.File) (*Lock, error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		f.Close()
 		return nil, err

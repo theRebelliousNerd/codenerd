@@ -21,7 +21,7 @@
 | F10 | Nil store (defensive) | `factsnap: nil store` | Should not occur from public loaders |
 | F11 | Collect / GetFacts failure | `collect facts for pred/arity` | Upgrade mangle-go; report as library bug |
 | F12 | Concurrent writers same path, one process | Last writer wins cleanly | `lockPath` serialises; temp files are unique per call |
-| F12b | Concurrent writers same path, two processes | data from A with digest from B → permanent `ErrIntegrity` | Use distinct names (the CLI default is timestamped) |
+| F12b | Cooperative writers in different processes | Completed generations retain matching data and digest | A stable `<path>.lock` spans publication. Checksum verification detects a process crash between the two renames |
 | F13 | Type surprise after round-trip | bool/time not same Go type | Documented; normalize before compare/assert |
 | F14 | NameType vs core string mismatch | equality fails vs `kernel.Query` | Use equalish / normalize; do not raw DeepEqual |
 | F15 | Silent non-use | **Closed** — `nerd snapshot` is a real caller | Grow callers, not codec surface |

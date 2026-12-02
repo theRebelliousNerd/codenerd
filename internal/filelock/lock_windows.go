@@ -29,6 +29,19 @@ func Acquire(path string) (*Lock, error) {
 	if err != nil {
 		return nil, err
 	}
+	return acquireFile(f)
+}
+
+// AcquireExisting locks an existing marker using a read-only descriptor.
+func AcquireExisting(path string) (*Lock, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return acquireFile(f)
+}
+
+func acquireFile(f *os.File) (*Lock, error) {
 	var ol syscall.Overlapped
 	r1, _, err := procLockFileEx.Call(f.Fd(), uintptr(lockfileExclusiveLock), 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
 	if r1 == 0 {

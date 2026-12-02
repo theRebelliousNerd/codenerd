@@ -13,7 +13,7 @@ factsnap is a **serializer**. It does not participate in constitutional safety (
 | Untrusted snapshot content | No | Validate before Assert; `nerd snapshot import` never asserts without `--assert` |
 | Partial file on crash | Yes (unique temp + fsync + rename + dir fsync) | — |
 | Silent truncation / bit rot | Yes (`.sha256` sidecar verified on read) | — |
-| Concurrent writers to one path | Yes, in-process (`lockPath`) | Cross-process callers still serialise themselves |
+| Concurrent writers to one path | Yes for cooperative processes using `<path>.lock` | Out-of-band writers must coordinate separately |
 | Sensitive fact leakage | No | Caller controls which facts export |
 
 ## 2. Binding invariants
@@ -92,14 +92,12 @@ Public failures return non-nil `error` with `factsnap:` prefix; no panics on bad
 
 ## 3. Concurrency invariants
 
-- Single-writer per path: **enforced in-process** by `lockPath`; the loser's
-  bytes are simply superseded, never blended.
-- Cross-process writers: not enforced. Two `nerd` processes exporting the same
-  name can still leave process A's data with process B's digest; use distinct
-  names (the default is timestamped) if that is a real scenario.
-- Readers of a fully published file: OK.
-- Reading while rename is in progress: the reader sees either the old or the new
-  file, never a partial one.
+- Cooperative readers and writers serialize the snapshot and sidecar as one
+  generation using `lockPath` and the stable `<path>.lock` marker.
+- Each file is published by atomic rename. If a process crashes between the
+  two renames, checksum verification detects the incomplete generation.
+- A legacy read without a marker checks again after capture so it can replay
+  under the new lock if a first writer starts concurrently.
 
 ## 4. Filesystem permissions
 

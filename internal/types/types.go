@@ -114,6 +114,15 @@ func isValidMangleNameConstant(v string) bool {
 	return err == nil
 }
 
+// MangleConstantFromString applies the plain Go string convention used by Fact.
+func MangleConstantFromString(value string) ast.Constant {
+	if isValidMangleNameConstant(value) {
+		name, _ := ast.Name(value)
+		return name
+	}
+	return ast.String(value)
+}
+
 // hasFileExtension checks if the string ends with a common file extension.
 func hasFileExtension(v string) bool {
 	commonExts := []string{
@@ -259,14 +268,7 @@ func (f Fact) ToAtom() (ast.Atom, error) {
 		case MangleString:
 			terms = append(terms, ast.String(string(v)))
 		case string:
-			if isValidMangleNameConstant(v) {
-				// Name constant
-				c, _ := ast.Name(v)
-				terms = append(terms, c)
-			} else {
-				// String constant
-				terms = append(terms, ast.String(v))
-			}
+			terms = append(terms, MangleConstantFromString(v))
 		case int:
 			terms = append(terms, ast.Number(int64(v)))
 		case int64:

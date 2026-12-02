@@ -39,3 +39,21 @@ func TestLegacyJSONDirect(t *testing.T) {
 		t.Error("malformed JSON should error")
 	}
 }
+
+func TestLegacyJSONPreservesExactIntegerArguments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.json")
+	data := []byte(`[{"predicate":"legacy_identity","args":[1786773933859876776,2.5]}]`)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := Read(path)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("legacy import returned %v, %v", rows, err)
+	}
+	if got := rows[0].Args[0]; got != int64(1786773933859876776) {
+		t.Errorf("legacy integer argument became %v (%T)", got, got)
+	}
+	if got := rows[0].Args[1]; got != 2.5 {
+		t.Errorf("legacy fraction became %v (%T)", got, got)
+	}
+}

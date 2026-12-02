@@ -61,3 +61,11 @@ func TestFastParseVectorJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestFastParseVectorJSONRejectsInvalidArraySyntax(t *testing.T) {
+	for _, input := range []string{"[,1]", "[1,]", "[1 2]", "[1]junk", "[+1]", "[1_0]", "[01]", "[1.]", "[0x1p4]"} {
+		if got, err := fastParseVectorJSON([]byte(input), nil); err == nil {
+			t.Errorf("accepted invalid JSON vector %q as %v", input, got)
+		}
+	}
+}

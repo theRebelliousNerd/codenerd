@@ -58,7 +58,7 @@ normalize codec (Auto→Gzip); reject unknown before touching disk
 ensureExt(path, codec)
   │
   ▼
-lockPath(path)   (serialises same-path writers so data and digest agree)
+lockPath(path) + advisory marker   (serializes publication and pair capture)
   │
   ▼
 MkdirAll(dir)
@@ -175,11 +175,11 @@ types.Fact{Predicate, Args}
 
 | Concern | Behavior |
 |---------|----------|
-| Internal mutexes | `pathLocks`, a `sync.Map` of per-path mutexes taken for the duration of a write |
+| Internal mutexes | Reference-counted `pathLocks` cover publication and verified byte capture |
 | Concurrent Write same path (one process) | Serialised; last writer wins with a matching sidecar |
-| Concurrent Write same path (two processes) | Each file lands atomically, but data and digest can come from different writers — use distinct names |
-| Concurrent Read | Safe if OS allows concurrent readers of immutable file |
-| Shared process state | Only `pathLocks`, which grows one entry per distinct path written |
+| Concurrent Write same path (two processes) | Cooperative writers share a stable `<path>.lock` advisory lock |
+| Concurrent Read | Readers capture data and checksum under the publication lock, then decode privately |
+| Shared process state | `pathLocks` drops entries when no caller holds or waits on the path |
 
 ## 9. Failure boundaries
 
