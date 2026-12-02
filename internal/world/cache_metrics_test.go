@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -27,10 +26,6 @@ func TestFileCache_WhenSaving_ShouldReplaceTheFileNotTruncateIt(t *testing.T) {
 	if err := c.Save(); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	before, err := os.Stat(cachePath)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	// Hold the old contents open: with a rename-based save this handle keeps
 	// reading a complete, consistent manifest even after the swap.
@@ -39,6 +34,11 @@ func TestFileCache_WhenSaving_ShouldReplaceTheFileNotTruncateIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer oldHandle.Close()
+	// Stat the open reader so its identity still names the original file after publication.
+	before, err := oldHandle.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	c.Entries["b.go"] = CacheEntry{Hash: "h2", ModTime: 3, Size: 4}
 	c.Dirty = true
@@ -50,12 +50,8 @@ func TestFileCache_WhenSaving_ShouldReplaceTheFileNotTruncateIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// ReplaceFileW preserves file identity by design, so the inode proxy does
-	// not hold on Windows while the guarantee still does.
-	if runtime.GOOS != "windows" {
-		if os.SameFile(before, after) {
-			t.Error("save wrote through the existing file; a partial write would have destroyed the only copy")
-		}
+	if os.SameFile(before, after) {
+		t.Error("save wrote through the existing file; a partial write would have destroyed the only copy")
 	}
 
 	buf := make([]byte, 4096)

@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -249,10 +248,6 @@ func TestWrite_ShouldReplaceTheInodeRatherThanWriteThrough(t *testing.T) {
 	}{{"snapshot", path}, {"sidecar", sidecar}} {
 		f := f
 		t.Run(f.name, func(t *testing.T) {
-			before, err := os.Stat(f.path)
-			if err != nil {
-				t.Fatalf("stat before: %v", err)
-			}
 			original, err := os.ReadFile(f.path)
 			if err != nil {
 				t.Fatalf("read before: %v", err)
@@ -262,6 +257,11 @@ func TestWrite_ShouldReplaceTheInodeRatherThanWriteThrough(t *testing.T) {
 				t.Fatalf("open before: %v", err)
 			}
 			defer handle.Close()
+			// Stat the open reader so its identity still names the original file after publication.
+			before, err := handle.Stat()
+			if err != nil {
+				t.Fatalf("stat before: %v", err)
+			}
 
 			// A much smaller fact set, so a write-through is destructive in the
 			// obvious way as well as the subtle one.
@@ -273,13 +273,9 @@ func TestWrite_ShouldReplaceTheInodeRatherThanWriteThrough(t *testing.T) {
 			if err != nil {
 				t.Fatalf("stat after: %v", err)
 			}
-			// ReplaceFileW preserves file identity by design, so the inode proxy does
-			// not hold on Windows while the guarantee still does.
-			if runtime.GOOS != "windows" {
-				if os.SameFile(before, after) {
-					t.Errorf("the %s was written through in place; a torn write would have "+
-						"destroyed the previous snapshot before the replacement existed", f.name)
-				}
+			if os.SameFile(before, after) {
+				t.Errorf("the %s was written through in place; a torn write would have "+
+					"destroyed the previous snapshot before the replacement existed", f.name)
 			}
 
 			survived, err := io.ReadAll(handle)

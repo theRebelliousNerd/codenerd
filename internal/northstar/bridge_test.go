@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -393,10 +392,6 @@ func TestVisionSurfacesAreWrittenAtomically(t *testing.T) {
 			if err := tc.write(dir, first); err != nil {
 				t.Fatalf("first write: %v", err)
 			}
-			before, err := os.Stat(path)
-			if err != nil {
-				t.Fatalf("stat: %v", err)
-			}
 			// atomicfile.Open, not os.Open: this stands in for a reader holding the
 			// file across the write, and on Windows a handle without FILE_SHARE_DELETE
 			// blocks the replace outright. That is the contract this package exists to
@@ -406,6 +401,11 @@ func TestVisionSurfacesAreWrittenAtomically(t *testing.T) {
 				t.Fatalf("open: %v", err)
 			}
 			defer func() { _ = held.Close() }()
+			// Stat the open reader so its identity still names the original file after publication.
+			before, err := held.Stat()
+			if err != nil {
+				t.Fatalf("stat: %v", err)
+			}
 			originalBytes, err := io.ReadAll(held)
 			if err != nil {
 				t.Fatalf("read original: %v", err)
@@ -425,17 +425,7 @@ func TestVisionSurfacesAreWrittenAtomically(t *testing.T) {
 			if err != nil {
 				t.Fatalf("stat after: %v", err)
 			}
-			// The inode check is POSIX-only, and the reason is not a Windows quirk to
-			// work around. ReplaceFileW deliberately PRESERVES the destination's
-			// identity — that is what it is for, so ACLs, streams and existing handles
-			// survive the swap — while a POSIX rename necessarily installs a new inode.
-			// Two mechanisms, one guarantee.
-			//
-			// The guarantee is what the next assertion checks, on both platforms: a
-			// reader holding the file still sees the bytes it opened. If the write had
-			// gone through the existing file, that reader would be looking at the new
-			// content, or at half of it.
-			if runtime.GOOS != "windows" && os.SameFile(before, after) {
+			if os.SameFile(before, after) {
 				t.Error("the write went through the existing file; an interrupted write would " +
 					"leave the only copy half-formed, and LoadVisionJSON fails hard on that")
 			}

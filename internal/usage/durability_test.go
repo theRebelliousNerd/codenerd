@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -168,10 +167,6 @@ func TestSave_ShouldReplaceTheInodeRatherThanWriteThrough(t *testing.T) {
 		t.Fatalf("first Save: %v", err)
 	}
 
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat before: %v", err)
-	}
 	original, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read before: %v", err)
@@ -183,6 +178,11 @@ func TestSave_ShouldReplaceTheInodeRatherThanWriteThrough(t *testing.T) {
 		t.Fatalf("open before: %v", err)
 	}
 	defer oldHandle.Close()
+	// Stat the open reader so its identity still names the original file after publication.
+	before, err := oldHandle.Stat()
+	if err != nil {
+		t.Fatalf("stat before: %v", err)
+	}
 
 	// Rewrite with a much smaller payload — the shape that makes a truncating
 	// write visibly destructive.
@@ -197,13 +197,9 @@ func TestSave_ShouldReplaceTheInodeRatherThanWriteThrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat after: %v", err)
 	}
-	// ReplaceFileW preserves file identity by design, so the inode proxy does
-	// not hold on Windows while the guarantee still does.
-	if runtime.GOOS != "windows" {
-		if os.SameFile(before, after) {
-			t.Error("save wrote through the existing usage.json; a torn write would have " +
-				"destroyed the only copy of the accounting history")
-		}
+	if os.SameFile(before, after) {
+		t.Error("save wrote through the existing usage.json; a torn write would have " +
+			"destroyed the only copy of the accounting history")
 	}
 
 	survived, err := io.ReadAll(oldHandle)
