@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"codenerd/internal/atomicfile"
 	"codenerd/internal/config"
 	"codenerd/internal/typesafe"
 )
@@ -36,10 +38,15 @@ func newClient(sec *config.TypeSafeConfig, dir string) (*typesafe.Client, error)
 	}
 	hc := &http.Client{}
 	if dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
-		hc.Transport = &recorder{dir: dir, next: http.DefaultTransport}
+		runDir, err := os.MkdirTemp(dir, "jev-probe-")
+		if err != nil {
+			return nil, err
+		}
+		fmt.Printf("Recording exchanges in %s\n", runDir)
+		hc.Transport = &recorder{dir: runDir, next: http.DefaultTransport}
 	}
 	return typesafe.NewClient(typesafe.Options{Model: r.Model, BaseURL: r.BaseURL, APIKey: r.APIKey, LongContext: r.LongContext, Timeout: r.Timeout, HTTPClient: hc})
 }
@@ -51,18 +58,36 @@ type recorder struct {
 }
 
 func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
-	var body []byte
-	if req.Body != nil {
-		body, _ = io.ReadAll(req.Body)
-		req.Body = io.NopCloser(bytes.NewReader(body))
+	if req.Method != http.MethodPost {
+		return r.next.RoundTrip(req)
+	}
+	if req.Body == nil {
+		return nil, fmt.Errorf("record request: missing POST body")
+	}
+	if req.GetBody == nil {
+		_ = req.Body.Close()
+		return nil, fmt.Errorf("record request: cannot replay POST body")
+	}
+	requestBody, err := req.GetBody()
+	if err != nil {
+		_ = req.Body.Close()
+		return nil, fmt.Errorf("record request: %w", err)
+	}
+	body, err := readRecordBody(requestBody)
+	if err != nil {
+		_ = req.Body.Close()
+		return nil, fmt.Errorf("record request: %w", err)
 	}
 	resp, err := r.next.RoundTrip(req)
-	if err != nil || req.Method != http.MethodPost {
-		return resp, err
+	if err != nil {
+		return nil, err
 	}
-	reply, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	reply, err := readRecordBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("record reply: %w", err)
+	}
 	resp.Body = io.NopCloser(bytes.NewReader(reply))
+
 	label, _ := req.Context().Value(labelKey{}).(string)
 	label = strings.Map(func(c rune) rune {
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
@@ -71,17 +96,40 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 		return '_'
 	}, label)
 	name := fmt.Sprintf("%04d-%s.json", r.seq.Add(1), label)
-	rec := fmt.Sprintf("{\n\"status\": %d,\n\"request\": %s,\n\"reply\": %s\n}\n", resp.StatusCode, indent(body), indent(reply))
-	_ = os.WriteFile(filepath.Join(r.dir, name), []byte(rec), 0o644)
+	requestJSON, err := indent(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode recorded request: %w", err)
+	}
+	replyJSON, err := indent(reply)
+	if err != nil {
+		return nil, fmt.Errorf("encode recorded reply: %w", err)
+	}
+	rec := fmt.Sprintf("{\n\"status\": %d,\n\"request\": %s,\n\"reply\": %s\n}\n", resp.StatusCode, requestJSON, replyJSON)
+	if err := atomicfile.WriteFile(filepath.Join(r.dir, name), []byte(rec), 0o600); err != nil {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("record exchange: %w", err)
+	}
 	return resp, nil
 }
 
-func indent(b []byte) []byte {
-	var out bytes.Buffer
-	if err := jsonIndent(&out, b); err != nil {
-		return []byte(fmt.Sprintf("%q", b))
+// Match the TypeSafe HTTP body's upper bound so recording cannot turn a
+// bounded probe into an unbounded buffer of provider data.
+func readRecordBody(body io.ReadCloser) ([]byte, error) {
+	const maxRecordBody = 32 << 20
+	data, err := io.ReadAll(io.LimitReader(body, maxRecordBody+1))
+	if err := errors.Join(err, body.Close()); err != nil {
+		return nil, err
 	}
-	return out.Bytes()
+	if len(data) > maxRecordBody {
+		return nil, fmt.Errorf("body exceeds %d bytes", maxRecordBody)
+	}
+	return data, nil
 }
 
-func jsonIndent(out *bytes.Buffer, b []byte) error { return json.Indent(out, b, "", " ") }
+func indent(b []byte) ([]byte, error) {
+	var out bytes.Buffer
+	if err := json.Indent(&out, b, "", " "); err != nil {
+		return json.Marshal(string(b))
+	}
+	return out.Bytes(), nil
+}

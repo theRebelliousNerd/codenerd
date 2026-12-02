@@ -8,7 +8,9 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +19,9 @@ import (
 	"strconv"
 	"strings"
 
+	"codeberg.org/TauCeti/mangle-go/ast"
+	"codenerd/cmd/tools/internal/corpusoutput"
+	"codenerd/internal/mangle"
 	"codenerd/internal/store"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -86,10 +91,16 @@ func main() {
 	// -check parses the .mg corpus and compares it against the committed
 	// database without writing anything, so CI can fail on drift. See check.go
 	// for why a byte comparison cannot do this job.
-	checkOnly := len(os.Args) > 1 && (os.Args[1] == "-check" || os.Args[1] == "--check")
+	checkOnly := flag.Bool("check", false, "Check the database for predicate drift without writing it")
+	output := flag.String("output", outputPath, "SQLite corpus destination or source for -check")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: unexpected arguments to predicate corpus builder")
+		os.Exit(2)
+	}
 
 	fmt.Println("=================================================")
-	if checkOnly {
+	if *checkOnly {
 		fmt.Println("  PREDICATE CORPUS DRIFT CHECK")
 	} else {
 		fmt.Println("  PREDICATE CORPUS BUILDER")
@@ -116,13 +127,18 @@ func main() {
 	}
 	fmt.Printf("      Found %d IDB predicates\n", len(idbPredicates))
 
+	if len(edbPredicates) == 0 || len(idbPredicates) == 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: schema and policy sources must each contribute predicates")
+		os.Exit(1)
+	}
+
 	// Step 3: Merge and deduplicate
 	fmt.Println("[3/5] Merging and deduplicating predicates...")
 	allPredicates := mergePredicates(edbPredicates, idbPredicates)
 	fmt.Printf("      Total unique predicates: %d\n", len(allPredicates))
 
-	if checkOnly {
-		os.Exit(runDriftCheck(allPredicates))
+	if *checkOnly {
+		os.Exit(runDriftCheck(*output, allPredicates))
 	}
 
 	// Step 4: Create error patterns from AI failure modes
@@ -136,33 +152,33 @@ func main() {
 	examples = append(examples, extractExamplesFromSkill(promptAtomsMangleDir)...)
 	fmt.Printf("      Found %d predicate examples\n", len(examples))
 
-	// Step 6: Create database and populate
-	fmt.Println("[6/6] Creating database and populating...")
-	db, err := createDatabase()
-	if err != nil {
-		fmt.Printf("ERROR: Failed to create database: %v\n", err)
-		os.Exit(1)
-	}
-	defer db.Close()
-
-	if err := populateDatabase(db, allPredicates, errorPatterns, examples); err != nil {
-		fmt.Printf("ERROR: Failed to populate database: %v\n", err)
+	fmt.Println("[6/6] Building predicate corpus...")
+	if err := buildPredicateCorpus(context.Background(), *output, allPredicates, errorPatterns, examples); err != nil {
+		fmt.Printf("ERROR: Failed to build predicate corpus: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Switch the embedded database from WAL back to rollback-journal mode so
-	// read-only consumers never create transient -wal/-shm sidecar files in
-	// internal/core/defaults/.
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")
-
-	// Print summary
-	printSummary(db)
-
+	if info, err := os.Stat(*output); err == nil {
+		fmt.Printf("  Database size: %.2f KB\n", float64(info.Size())/1024)
+	}
 	fmt.Println()
 	fmt.Println("=================================================")
 	fmt.Println("  PREDICATE CORPUS BUILD COMPLETE")
-	fmt.Printf("  Output: %s\n", outputPath)
+	fmt.Printf("  Output: %s\n", *output)
 	fmt.Println("=================================================")
+}
+
+func buildPredicateCorpus(ctx context.Context, path string, predicates []PredicateEntry, errorPatterns []ErrorPattern, examples []PredicateExample) error {
+	if len(predicates) == 0 {
+		return fmt.Errorf("no predicates extracted")
+	}
+	return corpusoutput.BuildSQLite(ctx, path, createDatabase, func(db *sql.DB) error {
+		if err := populateDatabase(db, predicates, errorPatterns, examples); err != nil {
+			return err
+		}
+		printSummary(db)
+		return nil
+	})
 }
 
 // parsePolicyDir parses all .mg files in a directory and extracts IDB rule heads.
@@ -183,9 +199,7 @@ func parsePolicyDir(dirPath string) ([]PredicateEntry, error) {
 		filePath := filepath.Join(dirPath, entry.Name())
 		predicates, err := parsePolicyFile(filePath)
 		if err != nil {
-			// Log warning but continue with other files
-			fmt.Printf("      Warning: Failed to parse %s: %v\n", entry.Name(), err)
-			continue
+			return nil, fmt.Errorf("parse policy %s: %w", filePath, err)
 		}
 
 		for _, p := range predicates {
@@ -207,11 +221,14 @@ func parsePolicyFile(path string) ([]PredicateEntry, error) {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
+	unit, err := mangle.ParseUnit(strings.NewReader(string(content)))
+	if err != nil {
+		return nil, fmt.Errorf("invalid Mangle source: %w", err)
+	}
+
 	lines := strings.Split(string(content), "\n")
 
-	// Track unique predicates (name + arity)
-	seen := make(map[string]bool)
-	var predicates []PredicateEntry
+	metadata := make(map[ast.PredicateSym]PredicateEntry)
 
 	currentSection := "unknown"
 
@@ -236,11 +253,10 @@ func parsePolicyFile(path string) ([]PredicateEntry, error) {
 			argsStr := matches[2]
 			args := countArgs(argsStr)
 
-			key := fmt.Sprintf("%s/%d", name, args)
-			if seen[key] {
+			symbol := ast.PredicateSym{Symbol: name, Arity: args}
+			if _, ok := metadata[symbol]; ok {
 				continue
 			}
-			seen[key] = true
 
 			// Extract priority annotations from nearby comments (look up to 5 lines back)
 			activationPriority := inferActivationPriority(name, currentSection)
@@ -272,10 +288,24 @@ func parsePolicyFile(path string) ([]PredicateEntry, error) {
 				ActivationPriority: activationPriority,
 				SerializationOrder: serializationOrder,
 			}
-			predicates = append(predicates, entry)
+			metadata[symbol] = entry
 		}
 	}
 
+	seen := make(map[ast.PredicateSym]bool)
+	var predicates []PredicateEntry
+	for _, clause := range unit.Clauses {
+		symbol := clause.Head.Predicate
+		if clause.Premises == nil || seen[symbol] {
+			continue
+		}
+		seen[symbol] = true
+		entry, ok := metadata[symbol]
+		if !ok {
+			entry = unannotatedEntry(path, symbol, "IDB")
+		}
+		predicates = append(predicates, entry)
+	}
 	return predicates, nil
 }
 
@@ -603,23 +633,12 @@ func createErrorPatterns() []ErrorPattern {
 }
 
 // createDatabase creates the SQLite database with schema.
-func createDatabase() (*sql.DB, error) {
-	// Ensure directory exists
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create directory: %w", err)
-	}
-
-	// Remove existing database
-	if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("failed to remove existing database: %w", err)
-	}
-
-	// Open database
-	db, err := sql.Open("sqlite3", outputPath)
+func createDatabase(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 	store.ApplyDefaultPragmas(db, store.ProfileBulkBuild)
 
 	// Create schema
@@ -712,7 +731,7 @@ func createDatabase() (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to create schema: %w", err)
 	}
 
-	fmt.Printf("      Database created: %s\n", outputPath)
+	fmt.Println("      Staged database schema created")
 	return db, nil
 }
 
@@ -753,7 +772,7 @@ func populateDatabase(db *sql.DB, predicates []PredicateEntry, errorPatterns []E
 
 		stmt := fmt.Sprintf(`
 			INSERT INTO predicates (name, arity, type, category, description, safety_level, domain, section, source_file, activation_priority, serialization_order)
-			VALUES %s RETURNING id
+			VALUES %s RETURNING id, name, arity
 		`, strings.Join(valueStrings, ","))
 
 		rows, err := tx.Query(stmt, valueArgs...)
@@ -761,16 +780,26 @@ func populateDatabase(db *sql.DB, predicates []PredicateEntry, errorPatterns []E
 			return fmt.Errorf("failed to insert batch of predicates: %w", err)
 		}
 
-		var predIDs []int64
+		predIDs := make(map[ast.PredicateSym]int64, len(batch))
 		for rows.Next() {
 			var id int64
-			if err := rows.Scan(&id); err != nil {
+			var key ast.PredicateSym
+			if err := rows.Scan(&id, &key.Symbol, &key.Arity); err != nil {
 				rows.Close()
 				return fmt.Errorf("failed to get predicate ID: %w", err)
 			}
-			predIDs = append(predIDs, id)
+			predIDs[key] = id
 		}
-		rows.Close()
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read inserted predicate IDs: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(predIDs) != len(batch) {
+			return fmt.Errorf("inserted %d predicates for a batch of %d", len(predIDs), len(batch))
+		}
 
 		// Batch args and domains
 		var argValueStrings []string
@@ -778,8 +807,11 @@ func populateDatabase(db *sql.DB, predicates []PredicateEntry, errorPatterns []E
 		var domainValueStrings []string
 		var domainValueArgs []interface{}
 
-		for idx, p := range batch {
-			predID := predIDs[idx]
+		for _, p := range batch {
+			predID, ok := predIDs[ast.PredicateSym{Symbol: p.Name, Arity: p.Arity}]
+			if !ok {
+				return fmt.Errorf("inserted batch omitted %s/%d", p.Name, p.Arity)
+			}
 
 			for _, arg := range p.ArgumentDefs {
 				argValueStrings = append(argValueStrings, "(?, ?, ?, ?, ?)")
@@ -951,8 +983,4 @@ func printSummary(db *sql.DB) {
 		}
 	}
 
-	// File size
-	if info, err := os.Stat(outputPath); err == nil {
-		fmt.Printf("  Database size: %.2f KB\n", float64(info.Size())/1024)
-	}
 }

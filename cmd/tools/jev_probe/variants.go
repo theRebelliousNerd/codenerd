@@ -33,6 +33,9 @@ func runVariants(client *typesafe.Client, path string, cases []probeCase, yes, n
 	if err := json.Unmarshal(data, &set); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+	if set.Judgment == "" || len(set.Variants) == 0 {
+		return fmt.Errorf("%s: a named judgment and at least one variant are required", path)
+	}
 	names := make([]string, 0, len(set.Variants))
 	for n := range set.Variants {
 		names = append(names, n)
@@ -94,6 +97,10 @@ func runVariants(client *typesafe.Client, path string, cases []probeCase, yes, n
 	for _, l := range lines {
 		fmt.Println(l)
 	}
+	if len(tallies) == 0 {
+		return fmt.Errorf("%s: no probe cases label judgment %q", path, set.Judgment)
+	}
+
 	for _, n := range names {
 		t := tallies[n]
 		fmt.Printf("  %-12s right %2d  wrong %2d  unsettled %2d\n", n, t.right, t.wrong, t.unsettled)

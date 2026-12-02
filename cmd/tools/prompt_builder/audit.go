@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"time"
 
+	"codenerd/internal/atomicfile"
 	"codenerd/internal/atomjudge"
 	"codenerd/internal/config"
 	"codenerd/internal/embedding"
@@ -79,6 +79,14 @@ func runAuditAtomicity(ctx context.Context, configPath, outPath string) error {
 		if err != nil {
 			return fmt.Errorf("embed atoms %d-%d: %w", i, end, err)
 		}
+		if len(batch) != len(texts) {
+			return fmt.Errorf("embed atoms %d-%d: got %d vectors for %d texts", i, end, len(batch), len(texts))
+		}
+		for offset, vec := range batch {
+			if len(vec) != engine.Dimensions() || len(vec) == 0 {
+				return fmt.Errorf("atom %s received an invalid embedding dimension", atoms[i+offset].ID)
+			}
+		}
 		vecs = append(vecs, batch...)
 	}
 	neighbours := nearestByEmbedding(atoms, vecs)
@@ -114,7 +122,7 @@ func runAuditAtomicity(ctx context.Context, configPath, outPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(outPath, data, 0o644); err != nil {
+	if err := atomicfile.WriteFilePreservingMode(outPath, data, 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("[OK] %d atoms read in %s, %d without a reading; report %s\n", len(results)-failed, time.Since(start).Round(time.Second), failed, outPath)

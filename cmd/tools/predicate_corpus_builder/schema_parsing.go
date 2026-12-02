@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 
+	"codeberg.org/TauCeti/mangle-go/ast"
+	"codenerd/internal/mangle"
+
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -34,8 +37,7 @@ func parseSchemasDir(dirPath string) ([]PredicateEntry, error) {
 		filePath := filepath.Join(dirPath, name)
 		predicates, err := parseSchemaFile(filePath)
 		if err != nil {
-			fmt.Printf("      Warning: Failed to parse %s: %v\n", name, err)
-			continue
+			return nil, fmt.Errorf("parse schema %s: %w", filePath, err)
 		}
 
 		for _, p := range predicates {
@@ -57,12 +59,18 @@ func parseSchemaFile(path string) ([]PredicateEntry, error) {
 		return nil, fmt.Errorf("failed to read file: %w", err)
 	}
 
+	unit, err := mangle.ParseUnit(strings.NewReader(string(content)))
+	if err != nil {
+		return nil, fmt.Errorf("invalid Mangle source: %w", err)
+	}
+
 	lines := strings.Split(string(content), "\n")
-	var predicates []PredicateEntry
+	metadata := make(map[ast.PredicateSym]PredicateEntry)
 	currentSection := "unknown"
 	currentDomain := "core"
 
-	// Regex for Decl statements: Decl predicate_name(arg1.Type<type>, arg2.Type<type>, ...).
+	// Source lines supply optional human annotations. The parsed declaration
+	// below is the authority for its symbol, arity and declared bounds.
 	declPattern := regexp.MustCompile(`^Decl\s+([a-z_][a-z0-9_]*)\s*\(([^)]*)\)\.?`)
 	sectionPattern := regexp.MustCompile(`^#\s*SECTION\s*(\d+[A-Z]?):\s*(.+)`)
 	domainPattern := regexp.MustCompile(`^#\s*Domain:\s*(\S+)`)
@@ -122,11 +130,60 @@ func parseSchemaFile(path string) ([]PredicateEntry, error) {
 				ActivationPriority: activationPriority,
 				SerializationOrder: serializationOrder,
 			}
-			predicates = append(predicates, entry)
+			metadata[ast.PredicateSym{Symbol: entry.Name, Arity: entry.Arity}] = entry
 		}
 	}
 
+	predicates := make([]PredicateEntry, 0, len(unit.Decls))
+	for _, decl := range unit.Decls {
+		symbol := decl.DeclaredAtom.Predicate
+		// The parser stores package/import headers alongside declarations.
+		if symbol.Symbol == "Package" || symbol.Symbol == "Use" {
+			continue
+		}
+		entry, ok := metadata[symbol]
+		if !ok {
+			entry = unannotatedEntry(path, symbol, "EDB")
+		}
+		entry.ArgumentDefs = declaredArguments(decl)
+		predicates = append(predicates, entry)
+	}
 	return predicates, nil
+}
+
+func declaredArguments(decl ast.Decl) []ArgumentDef {
+	atom := decl.DeclaredAtom
+	args := make([]ArgumentDef, len(atom.Args))
+	for i, term := range atom.Args {
+		kind := "any"
+		for j, alternative := range decl.Bounds {
+			if i >= len(alternative.Bounds) {
+				kind = "any"
+				break
+			}
+			next := normalizeType(alternative.Bounds[i].String())
+			if j == 0 {
+				kind = next
+			} else if next != kind {
+				// This catalog column can only represent one type. Leave a
+				// mixed union unspecified rather than choosing one branch.
+				kind = "any"
+				break
+			}
+		}
+		args[i] = ArgumentDef{Position: i, Name: term.String(), Type: kind}
+	}
+	return args
+}
+
+func unannotatedEntry(path string, symbol ast.PredicateSym, kind string) PredicateEntry {
+	const section = "unknown"
+	return PredicateEntry{
+		Name: symbol.Symbol, Arity: symbol.Arity, Type: kind,
+		Category: categoryFromSection(section), SafetyLevel: inferSafetyLevel(symbol.Symbol, section),
+		Domain: sectionToDomain(section), Section: section, SourceFile: filepath.Base(path),
+		ActivationPriority: inferActivationPriority(symbol.Symbol, section), SerializationOrder: 100,
+	}
 }
 
 // parseArgumentDefs parses argument definitions from a Decl statement.
@@ -223,9 +280,9 @@ func splitArguments(s string) []string {
 
 // normalizeType converts Mangle type syntax to normalized form.
 func normalizeType(t string) string {
-	t = strings.TrimSpace(t)
+	t = strings.TrimPrefix(strings.TrimSpace(t), "/")
 	switch {
-	case t == "int":
+	case t == "int" || t == "number":
 		return "number"
 	case t == "float":
 		return "number"

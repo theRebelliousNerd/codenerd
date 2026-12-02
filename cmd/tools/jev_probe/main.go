@@ -62,6 +62,34 @@ func main() {
 }
 
 func run(cfgPath, casesPath, usesPath, variantsPath, recordDir string, runs int) error {
+	if runs < 1 {
+		return fmt.Errorf("-runs must be at least 1")
+	}
+	if variantsPath != "" && (usesPath != "" || runs != 1) {
+		return fmt.Errorf("-variants runs one comparison and cannot be combined with -uses or repeated runs")
+	}
+	data, err := os.ReadFile(casesPath)
+	if err != nil {
+		return err
+	}
+	var cases []probeCase
+	if err := json.Unmarshal(data, &cases); err != nil {
+		return fmt.Errorf("%s: %w", casesPath, err)
+	}
+	if len(cases) == 0 {
+		return fmt.Errorf("%s: no probe cases", casesPath)
+	}
+	seen := make(map[string]bool, len(cases))
+	for _, c := range cases {
+		if strings.TrimSpace(c.ID) == "" || seen[c.ID] {
+			return fmt.Errorf("%s: blank or duplicate case ID %q", casesPath, c.ID)
+		}
+		if len(c.Acts) == 0 && len(c.Expect) == 0 {
+			return fmt.Errorf("%s: case %q contains no expected readings", casesPath, c.ID)
+		}
+		seen[c.ID] = true
+	}
+
 	cfg, err := config.LoadUserConfig(cfgPath)
 	if err != nil {
 		return err
@@ -72,14 +100,6 @@ func run(cfgPath, casesPath, usesPath, variantsPath, recordDir string, runs int)
 	client, err := newClient(cfg.TypeSafe, recordDir)
 	if err != nil {
 		return err
-	}
-	data, err := os.ReadFile(casesPath)
-	if err != nil {
-		return err
-	}
-	var cases []probeCase
-	if err := json.Unmarshal(data, &cases); err != nil {
-		return fmt.Errorf("%s: %w", casesPath, err)
 	}
 	yes, no := thresholds(cfg.TypeSafe)
 
@@ -169,6 +189,7 @@ func scoreChoice(tallies map[string]*tally, misses *[]string, c probeCase, dist 
 			best, bp, tied = o, p, false
 		case p == bp:
 			tied = true
+			best = min(best, o)
 		}
 	}
 	accepted := false

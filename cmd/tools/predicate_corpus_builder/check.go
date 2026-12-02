@@ -44,10 +44,10 @@ func (k predicateKey) String() string {
 
 // runDriftCheck compares the committed corpus against a fresh parse of the .mg
 // files and returns a non-zero exit code on any difference.
-func runDriftCheck(fresh []PredicateEntry) int {
-	committed, err := readCommittedPredicates(outputPath)
+func runDriftCheck(path string, fresh []PredicateEntry) int {
+	committed, err := readCommittedPredicates(path)
 	if err != nil {
-		fmt.Printf("ERROR: cannot read %s: %v\n", outputPath, err)
+		fmt.Printf("ERROR: cannot read %s: %v\n", path, err)
 		fmt.Println("Build it with: go run ./cmd/tools/predicate_corpus_builder")
 		return 1
 	}

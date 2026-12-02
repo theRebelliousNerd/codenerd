@@ -74,7 +74,7 @@ func TestParseSchemaFileBasic(t *testing.T) {
 		"# Priority: 95",
 		"# SerializationOrder: 10",
 		"# User intent predicate",
-		"Decl user_intent(User.Type<string>, Verb.Type<name>, Count.Type<int>).",
+		"Decl user_intent(User, Verb, Count) bound [/string, /name, /number].",
 		"",
 	}, "\n")
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
@@ -512,18 +512,18 @@ func TestReadCommittedPredicatesMissingFile(t *testing.T) {
 
 func TestParseSchemasDirFiltersAndDedups(t *testing.T) {
 	dir := t.TempDir()
-	schemaA := "# SECTION 1A: Intent\nDecl user_intent(A.Type<string>).\nDecl dup_pred(A.Type<int>).\n"
-	schemaB := "# SECTION 2A: Memory Store\nDecl dup_pred(A.Type<int>).\nDecl memory_fact(A.Type<string>).\n"
+	schemaA := "# SECTION 1A: Intent\nDecl user_intent(A).\nDecl dup_pred(A).\n"
+	schemaB := "# SECTION 2A: Memory Store\nDecl dup_pred(A).\nDecl memory_fact(A).\n"
 	if err := os.WriteFile(filepath.Join(dir, "schemas_a.mg"), []byte(schemaA), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "schemas_b.mg"), []byte(schemaB), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "policy.mg"), []byte("Decl should_be_ignored(A.Type<int>).\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "policy.mg"), []byte("Decl should_be_ignored(A).\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("Decl ignored(A.Type<int>).\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("Decl ignored(A).\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	preds, err := parseSchemasDir(dir)
@@ -558,12 +558,12 @@ func TestParseSchemaFileDomainPriorityAndSection(t *testing.T) {
 	content := strings.Join([]string{
 		"# SECTION 5A: Memory Store",
 		"# Domain: custom_domain",
-		"Decl first_pred(A.Type<string>).",
+		"Decl first_pred(A).",
 		"# Priority: 77",
 		"# SerializationOrder: 3",
 		"# documented second",
-		"Decl second_pred(A.Type<int>, B.Type<name>).",
-		"not a decl line",
+		"Decl second_pred(A, B).",
+		"# not a decl line",
 		"Decl third_pred().",
 	}, "\n")
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {

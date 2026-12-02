@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"codenerd/cmd/tools/internal/corpusoutput"
 	"codenerd/internal/core"
 	"codenerd/internal/embedding"
 	"codenerd/internal/sqlpragmas"
@@ -58,6 +59,14 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
+	// Step 3: Parse all .mg files and extract DATA facts
+	entries, err := extractCorpusEntries()
+	if err != nil {
+		fmt.Printf("ERROR: Failed to extract corpus entries: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("[OK] Extracted %d corpus entries\n", len(entries))
+
 	// Step 1: Get API key
 	apiKey := getAPIKey()
 	if apiKey == "" {
@@ -75,45 +84,31 @@ func main() {
 	}
 	fmt.Printf("[OK] Embedding engine created: %s (dimensions=%d)\n", engine.Name(), engine.Dimensions())
 
-	// Step 3: Parse all .mg files and extract DATA facts
-	entries, err := extractCorpusEntries()
-	if err != nil {
-		fmt.Printf("ERROR: Failed to extract corpus entries: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Printf("[OK] Extracted %d corpus entries\n", len(entries))
-
-	if len(entries) == 0 {
-		fmt.Println("WARNING: No entries extracted. Nothing to embed.")
-		os.Exit(0)
-	}
-
-	// Step 4: Create database
-	db, err := createDatabase()
-	if err != nil {
-		fmt.Printf("ERROR: Failed to create database: %v\n", err)
-		os.Exit(1)
-	}
-	defer db.Close()
-	fmt.Printf("[OK] Database created: %s\n", outputPath)
-
-	// Step 5: Generate embeddings and store
-	if err := generateAndStoreEmbeddings(ctx, engine, db, entries); err != nil {
-		fmt.Printf("ERROR: Failed to generate embeddings: %v\n", err)
-		os.Exit(1)
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;"); err != nil {
-		fmt.Printf("ERROR: Failed to finalize intent corpus journal mode: %v\n", err)
+	if err := buildCorpus(ctx, outputPath, engine, entries); err != nil {
+		fmt.Printf("ERROR: Failed to build corpus: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Step 6: Print summary
-	printSummary(db)
-
+	if info, err := os.Stat(outputPath); err == nil {
+		fmt.Printf("  Database size: %.2f MB\n", float64(info.Size())/(1024*1024))
+	}
 	fmt.Println()
 	fmt.Println("=================================================")
 	fmt.Println("  CORPUS BUILD COMPLETE")
 	fmt.Println("=================================================")
+}
+
+func buildCorpus(ctx context.Context, path string, engine embedding.EmbeddingEngine, entries []CorpusEntry) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("no corpus entries extracted")
+	}
+	return corpusoutput.BuildSQLite(ctx, path, createDatabase, func(db *sql.DB) error {
+		if err := generateAndStoreEmbeddings(ctx, engine, db, entries); err != nil {
+			return err
+		}
+		printSummary(db)
+		return nil
+	})
 }
 
 // getAPIKey retrieves the Gemini API key from environment or config file.
@@ -189,13 +184,15 @@ func extractCorpusEntries() ([]CorpusEntry, error) {
 	for _, file := range mgFiles {
 		fileEntries, err := extractFromFile(file)
 		if err != nil {
-			fmt.Printf("  WARNING: Failed to parse %s: %v\n", filepath.Base(file), err)
-			continue
+			return nil, fmt.Errorf("parse %s: %w", file, err)
 		}
 		entries = append(entries, fileEntries...)
 		fmt.Printf("  Parsed %s... found %d facts\n", filepath.Base(file), len(fileEntries))
 	}
 
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("no corpus entries extracted")
+	}
 	return entries, nil
 }
 
@@ -260,16 +257,19 @@ func contains(slice []string, item string) bool {
 
 // extractFromFile parses a single .mg file and extracts DATA facts.
 func extractFromFile(path string) ([]CorpusEntry, error) {
-	// Try embedded content first
-	embeddedPath := strings.TrimPrefix(path, "internal/core/defaults/")
-	content, err := core.GetDefaultContent(embeddedPath)
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	content := string(data)
 	if err != nil {
-		// Fall back to filesystem
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return nil, fmt.Errorf("failed to read file: %w", readErr)
+		// Embedded defaults keep the known corpus available when invoked
+		// without a checkout. A present checkout file is the current input.
+		embeddedPath := strings.TrimPrefix(filepath.ToSlash(path), "internal/core/defaults/")
+		content, err = core.GetDefaultContent(embeddedPath)
+		if err != nil {
+			return nil, fmt.Errorf("read embedded source %s: %w", embeddedPath, err)
 		}
-		content = string(data)
 	}
 
 	// Parse the content using the Mangle parser
@@ -596,23 +596,12 @@ func cleanRegexForEmbedding(pattern string) string {
 }
 
 // createDatabase creates the SQLite database with schema.
-func createDatabase() (*sql.DB, error) {
-	// Ensure directory exists
-	dir := filepath.Dir(outputPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create directory: %w", err)
-	}
-
-	// Remove existing database
-	if err := os.Remove(outputPath); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("failed to remove existing database: %w", err)
-	}
-
-	// Open database
-	db, err := sql.Open("sqlite3", outputPath)
+func createDatabase(path string) (*sql.DB, error) {
+	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileBulkBuild)
 
 	// Create schema
@@ -684,8 +673,7 @@ func generateAndStoreEmbeddings(ctx context.Context, engine embedding.EmbeddingE
 	if vecAvailable {
 		vecStmt, err = db.Prepare(`INSERT INTO vec_corpus (embedding, content, predicate, verb) VALUES (?, ?, ?, ?)`)
 		if err != nil {
-			fmt.Printf("  WARNING: Failed to prepare vec statement: %v\n", err)
-			vecAvailable = false
+			return fmt.Errorf("prepare vec_corpus insert: %w", err)
 		} else {
 			defer vecStmt.Close()
 		}
@@ -733,8 +721,13 @@ func generateAndStoreEmbeddings(ctx context.Context, engine embedding.EmbeddingE
 			return fmt.Errorf("failed to generate embeddings for batch %d: %w", i/batchSize, err)
 		}
 
-		// Store each entry
+		if len(embeddings) != len(batch) {
+			return fmt.Errorf("embedding batch %d returned %d vectors for %d entries", i/batchSize, len(embeddings), len(batch))
+		}
 		for j, entry := range batch {
+			if got := len(embeddings[j]); got != engine.Dimensions() || got == 0 {
+				return fmt.Errorf("entry %d embedding dimensions: got %d, want %d", i+j, got, engine.Dimensions())
+			}
 			embeddingBlob := encodeFloat32Slice(embeddings[j])
 
 			_, err := insertStmt.Exec(
@@ -753,8 +746,7 @@ func generateAndStoreEmbeddings(ctx context.Context, engine embedding.EmbeddingE
 			// Also insert into vec_corpus if available
 			if vecAvailable {
 				if _, err := vecStmt.Exec(embeddingBlob, entry.TextContent, entry.Predicate, nullableString(entry.Verb)); err != nil {
-					// Log but don't fail - main table is more important
-					fmt.Printf("  WARNING: Failed to insert into vec_corpus: %v\n", err)
+					return fmt.Errorf("failed to insert into vec_corpus: %w", err)
 				}
 			}
 		}
@@ -839,8 +831,4 @@ func printSummary(db *sql.DB) {
 		fmt.Printf("  vec_corpus entries: %d\n", vecCount)
 	}
 
-	// File size
-	if info, err := os.Stat(outputPath); err == nil {
-		fmt.Printf("  Database size: %.2f MB\n", float64(info.Size())/(1024*1024))
-	}
 }

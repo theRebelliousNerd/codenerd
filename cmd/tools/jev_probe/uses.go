@@ -76,6 +76,16 @@ func runUses(client *typesafe.Client, sec *config.TypeSafeConfig, path string, y
 	if err := json.Unmarshal(data, &cases); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+	if len(cases.Relevance)+len(cases.Findings)+len(cases.Triage) == 0 {
+		return fmt.Errorf("%s: no labeled use cases", path)
+	}
+	for _, c := range cases.Findings {
+		if !filepath.IsLocal(c.ID) || filepath.Base(c.ID) != c.ID || c.ID == "." ||
+			!filepath.IsLocal(c.File) || c.File == "." {
+			return fmt.Errorf("finding fixture %q has an invalid local path", c.ID)
+		}
+	}
+
 	uses := sec.Uses()
 	fmt.Printf("\nretrieval relevance (repo files, head %d bytes)\n", uses.RelevanceHeadBytes)
 	judge := turnjudge.RelevanceJudge{Asker: client, BatchSize: uses.BatchSize}
@@ -97,8 +107,12 @@ func runUses(client *typesafe.Client, sec *config.TypeSafeConfig, path string, y
 		}
 		fmt.Printf(" %s: %q\n", c.ID, c.Request)
 		for _, f := range c.Files {
+			p, ok := got[f.Path]
+			if !ok {
+				return fmt.Errorf("relevance case %s has no judgment for %s", c.ID, f.Path)
+			}
 			want := f.Relevant
-			fmt.Printf("   %-6s p=%.2f want=%-5v %s\n", verdict(got[f.Path], &want, yes, no), got[f.Path], want, filepath.Base(f.Path))
+			fmt.Printf("   %-6s p=%.2f want=%-5v %s\n", verdict(p, &want, yes, no), p, want, filepath.Base(f.Path))
 		}
 	}
 
@@ -110,10 +124,11 @@ func runUses(client *typesafe.Client, sec *config.TypeSafeConfig, path string, y
 	defer os.RemoveAll(dir)
 	for _, c := range cases.Findings {
 		sub := filepath.Join(dir, c.ID)
-		if err := os.MkdirAll(sub, 0o755); err != nil {
+		file := filepath.Join(sub, c.File)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(sub, c.File), []byte(c.Source), 0o644); err != nil {
+		if err := os.WriteFile(file, []byte(c.Source), 0o600); err != nil {
 			return err
 		}
 		ctx, cancel := context.WithTimeout(withLabel(context.Background(), "finding-"+c.ID), time.Minute)

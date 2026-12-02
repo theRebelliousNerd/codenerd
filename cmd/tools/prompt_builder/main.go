@@ -12,14 +12,13 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"os"
@@ -27,13 +26,13 @@ import (
 	"strings"
 	"time"
 
+	"codenerd/cmd/tools/internal/corpusoutput"
 	"codenerd/internal/embedding"
 	"codenerd/internal/prompt"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 
 	_ "github.com/mattn/go-sqlite3"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -43,53 +42,6 @@ const (
 	// embedding dimensions for gemini-embedding-001
 	embeddingDimensions = 3072
 )
-
-// AtomDefinition is the YAML structure for atom source files.
-type AtomDefinition struct {
-	// Core identity
-	ID          string `yaml:"id"`
-	Category    string `yaml:"category"`
-	Subcategory string `yaml:"subcategory,omitempty"`
-
-	// Polymorphism / embedding helpers (optional)
-	Description    string `yaml:"description,omitempty"`
-	ContentConcise string `yaml:"content_concise,omitempty"`
-	ContentMin     string `yaml:"content_min,omitempty"`
-
-	// Composition
-	IsMandatory   bool     `yaml:"is_mandatory"`
-	IsExclusive   string   `yaml:"is_exclusive,omitempty"`
-	DependsOn     []string `yaml:"depends_on,omitempty"`
-	ConflictsWith []string `yaml:"conflicts_with,omitempty"`
-	RequiresTools []string `yaml:"requires_tools,omitempty"`
-
-	// Contextual Selectors
-	OperationalModes []string `yaml:"operational_modes,omitempty"`
-	CampaignPhases   []string `yaml:"campaign_phases,omitempty"`
-	BuildLayers      []string `yaml:"build_layers,omitempty"`
-	InitPhases       []string `yaml:"init_phases,omitempty"`
-	NorthstarPhases  []string `yaml:"northstar_phases,omitempty"`
-	OuroborosStages  []string `yaml:"ouroboros_stages,omitempty"`
-	IntentVerbs      []string `yaml:"intent_verbs,omitempty"`
-	ShardTypes       []string `yaml:"shard_types,omitempty"`
-	Languages        []string `yaml:"languages,omitempty"`
-	Frameworks       []string `yaml:"frameworks,omitempty"`
-	Models           []string `yaml:"models,omitempty"`
-	Providers        []string `yaml:"providers,omitempty"`
-	WorldStates      []string `yaml:"world_states,omitempty"`
-
-	// Content (can be inline or reference a file)
-	Content     string `yaml:"content,omitempty"`
-	ContentFile string `yaml:"content_file,omitempty"`
-}
-
-// ProcessedAtom is an AtomDefinition with computed fields.
-type ProcessedAtom struct {
-	AtomDefinition
-	TokenCount  int
-	ContentHash string
-	SourceFile  string
-}
 
 func main() {
 	inputDir := flag.String("input", "internal/prompt/atoms", "Input directory with YAML atom definitions")
@@ -102,6 +54,17 @@ func main() {
 	rescoreAll := flag.Bool("rescore-all", false, "With -score-importance, score every atom, not only the uncovered ones")
 	auditAtomicity := flag.String("audit-atomicity", "", "Ask Jev how atomic and concise every embedded atom is, compare each with its embedding neighbours, and write the report to this path")
 	flag.Parse()
+
+	modeCount := 0
+	for _, on := range []bool{*auditAtomicity != "", *scoreImportance, *reconcileEmbedded} {
+		if on {
+			modeCount++
+		}
+	}
+	if modeCount > 1 || (*rescoreAll && !*scoreImportance) || flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "ERROR: choose one builder mode and use -rescore-all only with -score-importance")
+		os.Exit(2)
+	}
 
 	fmt.Println("=================================================")
 	fmt.Println("  PROMPT BUILDER - JIT Prompt Corpus DB")
@@ -140,6 +103,14 @@ func main() {
 		return
 	}
 
+	// Step 3: Parse all YAML files and extract atom definitions
+	atoms, err := extractAtomDefinitions(*inputDir)
+	if err != nil {
+		fmt.Printf("ERROR: Failed to extract atom definitions: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("[OK] Extracted %d atom definitions\n", len(atoms))
+
 	// Step 1: Get API key (unless skipping embeddings)
 	var engine embedding.EmbeddingEngine
 	if !*skipEmbeddings {
@@ -164,59 +135,67 @@ func main() {
 		fmt.Println("[SKIP] Embedding generation disabled")
 	}
 
-	// Step 3: Parse all YAML files and extract atom definitions
-	atoms, err := extractAtomDefinitions(*inputDir)
-	if err != nil {
-		fmt.Printf("ERROR: Failed to extract atom definitions: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Printf("[OK] Extracted %d atom definitions\n", len(atoms))
-
-	if len(atoms) == 0 {
-		fmt.Println("WARNING: No atoms extracted. Nothing to embed.")
-		os.Exit(0)
-	}
-
-	// Step 4: Validate atoms
-	if err := validateAtoms(atoms); err != nil {
-		fmt.Printf("ERROR: Validation failed: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Println("[OK] Atom validation passed")
-
-	// Step 5: Create database
-	db, err := createDatabase(*outputDB)
-	if err != nil {
-		fmt.Printf("ERROR: Failed to create database: %v\n", err)
-		os.Exit(1)
-	}
-	defer db.Close()
-	fmt.Printf("[OK] Database created: %s\n", *outputDB)
-
-	// Step 6: Generate embeddings and store
-	if err := generateAndStoreAtoms(ctx, engine, db, atoms, *skipEmbeddings); err != nil {
-		fmt.Printf("ERROR: Failed to store atoms: %v\n", err)
-		os.Exit(1)
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;"); err != nil {
-		fmt.Printf("ERROR: Failed to finalize prompt corpus journal mode: %v\n", err)
+	if err := buildPromptCorpus(ctx, *outputDB, engine, atoms, *skipEmbeddings); err != nil {
+		fmt.Printf("ERROR: Failed to build prompt corpus: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Step 7: Print summary
-	printSummary(db, *outputDB)
-
+	if info, err := os.Stat(*outputDB); err == nil {
+		fmt.Printf("  Database size: %.2f MB\n", float64(info.Size())/(1024*1024))
+	}
 	fmt.Println()
 	fmt.Println("=================================================")
 	fmt.Println("  PROMPT CORPUS BUILD COMPLETE")
 	fmt.Println("=================================================")
 }
 
+func buildPromptCorpus(ctx context.Context, path string, engine embedding.EmbeddingEngine, atoms []*prompt.PromptAtom, skipEmbeddings bool) error {
+	if len(atoms) == 0 {
+		return fmt.Errorf("no atoms extracted")
+	}
+	if !skipEmbeddings && engine == nil {
+		return fmt.Errorf("embedding engine is required")
+	}
+	return corpusoutput.BuildSQLite(ctx, path, createDatabase, func(db *sql.DB) error {
+		if err := generateAndStoreAtoms(ctx, engine, db, atoms, skipEmbeddings); err != nil {
+			return err
+		}
+		printSummary(db)
+		return nil
+	})
+}
+
 func reconcileEmbeddedSeed(ctx context.Context, inputDir, outputPath string) (prompt.ReconcileCounts, error) {
 	if filepath.Clean(inputDir) != filepath.FromSlash("internal/prompt/atoms") {
 		return prompt.ReconcileCounts{}, fmt.Errorf("-reconcile-embedded uses compiled canonical atoms and conflicts with custom -input %q", inputDir)
 	}
-	return reconcilePromptSeed(ctx, outputPath, nil)
+	var counts prompt.ReconcileCounts
+	if err := corpusoutput.Publish(ctx, outputPath, func(stage string) error {
+		if err := copyPromptSeed(outputPath, stage); err != nil {
+			return err
+		}
+		var err error
+		counts, err = reconcilePromptSeed(ctx, stage, nil)
+		return err
+	}); err != nil {
+		return prompt.ReconcileCounts{}, err
+	}
+	return counts, nil
+}
+
+// The seed is an offline artifact, with no live writer or SQLite sidecars.
+func copyPromptSeed(source, stage string) error {
+	from, err := os.Open(source)
+	if err != nil {
+		return fmt.Errorf("existing corpus required: %w", err)
+	}
+	defer from.Close()
+	to, err := os.Create(stage)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(to, from)
+	return errors.Join(err, to.Close())
 }
 
 func reconcilePromptSeed(ctx context.Context, outputPath string, atoms []*prompt.PromptAtom) (counts prompt.ReconcileCounts, outcome error) {
@@ -390,188 +369,28 @@ func createEmbeddingEngine(apiKey string) (embedding.EmbeddingEngine, error) {
 	return embedding.NewEngine(cfg)
 }
 
-// extractAtomDefinitions parses all YAML files from the input directory.
-func extractAtomDefinitions(inputDir string) ([]ProcessedAtom, error) {
-	var atoms []ProcessedAtom
-
-	// Walk the input directory
-	err := filepath.Walk(inputDir, func(path string, info os.FileInfo, err error) error {
+// extractAtomDefinitions uses the same strict parser and set validation as JIT.
+func extractAtomDefinitions(inputDir string) ([]*prompt.PromptAtom, error) {
+	parsed, migrations, err := prompt.ParsePromptAtomDirectory(inputDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(parsed) == 0 {
+		return nil, fmt.Errorf("no atoms extracted from %s", inputDir)
+	}
+	for _, migration := range migrations {
+		fmt.Printf("  WARNING: atom %s: %s\n", migration.AtomID, migration.Message)
+	}
+	atoms := make([]*prompt.PromptAtom, 0, len(parsed))
+	for _, record := range parsed {
+		rel, err := filepath.Rel(inputDir, record.SourcePath)
 		if err != nil {
-			return err
+			return nil, err
 		}
-
-		// Skip directories
-		if info.IsDir() {
-			return nil
-		}
-
-		// Only process .yaml and .yml files
-		ext := strings.ToLower(filepath.Ext(path))
-		if ext != ".yaml" && ext != ".yml" {
-			return nil
-		}
-
-		fileAtoms, parseErr := parseYAMLFile(path, inputDir)
-		if parseErr != nil {
-			fmt.Printf("  WARNING: Failed to parse %s: %v\n", filepath.Base(path), parseErr)
-			return nil
-		}
-
-		atoms = append(atoms, fileAtoms...)
-		fmt.Printf("  Parsed %s... found %d atoms\n", filepath.Base(path), len(fileAtoms))
-
-		return nil
-	})
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to walk input directory: %w", err)
+		record.Atom.SourceFile = filepath.ToSlash(rel)
+		atoms = append(atoms, record.Atom)
 	}
-
 	return atoms, nil
-}
-
-// parseYAMLFile parses a single YAML file containing atom definitions.
-func parseYAMLFile(path, baseDir string) ([]ProcessedAtom, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read file: %w", err)
-	}
-
-	// YAML files can contain multiple documents (using ---)
-	// or a single list of atoms
-	var rawAtoms []AtomDefinition
-
-	// Try parsing as a list first
-	if err := yaml.Unmarshal(data, &rawAtoms); err != nil {
-		// Try parsing as a single atom
-		var single AtomDefinition
-		if singleErr := yaml.Unmarshal(data, &single); singleErr != nil {
-			return nil, fmt.Errorf("failed to parse YAML: %w", err)
-		}
-		rawAtoms = []AtomDefinition{single}
-	}
-
-	// Process each atom
-	var processed []ProcessedAtom
-	relPath, _ := filepath.Rel(baseDir, path)
-
-	for _, atom := range rawAtoms {
-		// Skip atoms without ID
-		if atom.ID == "" {
-			continue
-		}
-
-		// Resolve content from file if specified
-		content := atom.Content
-		if atom.ContentFile != "" && content == "" {
-			contentPath := filepath.Join(filepath.Dir(path), atom.ContentFile)
-			contentData, err := os.ReadFile(contentPath)
-			if err != nil {
-				fmt.Printf("    WARNING: Failed to read content file %s: %v\n", atom.ContentFile, err)
-				continue
-			}
-			content = string(contentData)
-		}
-
-		if content == "" {
-			fmt.Printf("    WARNING: Atom %s has no content\n", atom.ID)
-			continue
-		}
-
-		// Compute token count (chars/4 approximation)
-		tokenCount := len(content) / 4
-		if tokenCount == 0 {
-			tokenCount = 1
-		}
-
-		// Compute content hash
-		hash := sha256.Sum256([]byte(content))
-		contentHash := hex.EncodeToString(hash[:])
-
-		processed = append(processed, ProcessedAtom{
-			AtomDefinition: AtomDefinition{
-				ID:               atom.ID,
-				Category:         atom.Category,
-				Subcategory:      atom.Subcategory,
-				IsMandatory:      atom.IsMandatory,
-				IsExclusive:      atom.IsExclusive,
-				DependsOn:        atom.DependsOn,
-				ConflictsWith:    atom.ConflictsWith,
-				OperationalModes: atom.OperationalModes,
-				CampaignPhases:   atom.CampaignPhases,
-				BuildLayers:      atom.BuildLayers,
-				InitPhases:       atom.InitPhases,
-				NorthstarPhases:  atom.NorthstarPhases,
-				OuroborosStages:  atom.OuroborosStages,
-				IntentVerbs:      atom.IntentVerbs,
-				ShardTypes:       atom.ShardTypes,
-				Languages:        atom.Languages,
-				Frameworks:       atom.Frameworks,
-				WorldStates:      atom.WorldStates,
-				Content:          content,
-			},
-			TokenCount:  tokenCount,
-			ContentHash: contentHash,
-			SourceFile:  relPath,
-		})
-	}
-
-	return processed, nil
-}
-
-// validateAtoms checks for duplicate IDs and validates dependencies.
-func validateAtoms(atoms []ProcessedAtom) error {
-	// Check for duplicate IDs
-	seen := make(map[string]string) // id -> source file
-	for _, atom := range atoms {
-		if existing, ok := seen[atom.ID]; ok {
-			return fmt.Errorf("duplicate atom ID %q in %s (first seen in %s)", atom.ID, atom.SourceFile, existing)
-		}
-		seen[atom.ID] = atom.SourceFile
-	}
-
-	// Validate dependencies exist
-	for _, atom := range atoms {
-		for _, dep := range atom.DependsOn {
-			if _, ok := seen[dep]; !ok {
-				return fmt.Errorf("atom %q depends on non-existent atom %q", atom.ID, dep)
-			}
-		}
-		for _, conflict := range atom.ConflictsWith {
-			if _, ok := seen[conflict]; !ok {
-				fmt.Printf("  WARNING: Atom %q conflicts with non-existent atom %q\n", atom.ID, conflict)
-			}
-		}
-	}
-
-	// Validate categories
-	validCategories := map[string]bool{
-		"identity":      true,
-		"protocol":      true,
-		"safety":        true,
-		"methodology":   true,
-		"hallucination": true,
-		"language":      true,
-		"framework":     true,
-		"domain":        true,
-		"campaign":      true,
-		"init":          true,
-		"northstar":     true,
-		"ouroboros":     true,
-		"context":       true,
-		"exemplar":      true,
-	}
-
-	for _, atom := range atoms {
-		if atom.Category == "" {
-			return fmt.Errorf("atom %q has no category", atom.ID)
-		}
-		if !validCategories[atom.Category] {
-			fmt.Printf("  WARNING: Atom %q has non-standard category %q\n", atom.ID, atom.Category)
-		}
-	}
-
-	return nil
 }
 
 // createDatabase creates the SQLite database with schema.
@@ -592,6 +411,7 @@ func createDatabase(outputPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 	store.ApplyDefaultPragmas(db, store.ProfileBulkBuild)
 
 	// Create schema that matches the runtime loader/compiler expectations.
@@ -623,6 +443,7 @@ func createDatabase(outputPath string) (*sql.DB, error) {
 			-- Embeddings
 			embedding BLOB,
 			embedding_task TEXT DEFAULT 'RETRIEVAL_DOCUMENT',
+			embedding_model TEXT,
 
 			-- Metadata
 			source_file TEXT,
@@ -669,7 +490,7 @@ func createDatabase(outputPath string) (*sql.DB, error) {
 }
 
 // generateAndStoreAtoms generates embeddings in batches and stores atoms.
-func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine, db *sql.DB, atoms []ProcessedAtom, skipEmbeddings bool) error {
+func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine, db *sql.DB, atoms []*prompt.PromptAtom, skipEmbeddings bool) error {
 	total := len(atoms)
 	processed := 0
 	ledger, err := prompt.EmbeddedImportanceLedger()
@@ -689,8 +510,8 @@ func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine
 			description, content_concise, content_min,
 			category, subcategory,
 			importance, is_mandatory, is_exclusive,
-			embedding, embedding_task, source_file
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			embedding, embedding_task, embedding_model, source_file
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("failed to prepare atom insert statement: %w", err)
@@ -699,7 +520,7 @@ func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine
 
 	// Check if vec_prompt_atoms exists
 	var vecAvailable bool
-	row := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name='vec_prompt_atoms'")
+	row := tx.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name='vec_prompt_atoms'")
 	if err := row.Scan(new(string)); err == nil {
 		vecAvailable = true
 	}
@@ -708,8 +529,7 @@ func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine
 	if vecAvailable && !skipEmbeddings {
 		vecStmt, err = tx.Prepare(`INSERT INTO vec_prompt_atoms (embedding, atom_id, category, importance) VALUES (?, ?, ?, ?)`)
 		if err != nil {
-			fmt.Printf("  WARNING: Failed to prepare vec statement: %v\n", err)
-			vecAvailable = false
+			return fmt.Errorf("prepare vec_prompt_atoms insert: %w", err)
 		} else {
 			defer vecStmt.Close()
 		}
@@ -756,6 +576,9 @@ func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine
 			if embedErr != nil {
 				return fmt.Errorf("failed to generate embeddings for batch %d: %w", i/batchSize, embedErr)
 			}
+			if len(embeddings) != len(batch) {
+				return fmt.Errorf("embedding batch %d returned %d vectors for %d atoms", i/batchSize, len(embeddings), len(batch))
+			}
 		}
 
 		var tagArgs []any
@@ -764,16 +587,20 @@ func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine
 		// Store each atom
 		for j, atom := range batch {
 			var embeddingBlob []byte
-			var embeddingTask any
+			var embeddingTask, embeddingModel any
 
-			if !skipEmbeddings && embeddings != nil && j < len(embeddings) {
+			if !skipEmbeddings {
+				if got := len(embeddings[j]); got != engine.Dimensions() || got == 0 {
+					return fmt.Errorf("atom %s embedding dimensions: got %d, want %d", atom.ID, got, engine.Dimensions())
+				}
 				embeddingBlob = encodeFloat32Slice(embeddings[j])
 				embeddingTask = taskType
+				embeddingModel = engine.Name()
 			}
 
 			_, err := insertAtomStmt.Exec(
 				atom.ID,
-				1, // version
+				atom.Version,
 				atom.Content,
 				atom.TokenCount,
 				atom.ContentHash,
@@ -787,44 +614,22 @@ func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine
 				nullableString(atom.IsExclusive),
 				embeddingBlob,
 				embeddingTask,
+				embeddingModel,
 				atom.SourceFile,
 			)
 			if err != nil {
 				return fmt.Errorf("failed to insert atom %s: %w", atom.ID, err)
 			}
 
-			// Context tags (normalized, matches runtime loader).
-			addTags := func(dim string, values []string) {
-				for _, v := range values {
-					if strings.TrimSpace(v) == "" {
-						continue
-					}
-					tagPlaceholders = append(tagPlaceholders, "(?, ?, ?)")
-					tagArgs = append(tagArgs, atom.ID, dim, v)
-				}
+			for _, tag := range atom.ContextTags() {
+				tagPlaceholders = append(tagPlaceholders, "(?, ?, ?)")
+				tagArgs = append(tagArgs, atom.ID, tag.Dimension, tag.Tag)
 			}
-
-			addTags("mode", atom.OperationalModes)
-			addTags("phase", atom.CampaignPhases)
-			addTags("layer", atom.BuildLayers)
-			addTags("init_phase", atom.InitPhases)
-			addTags("northstar_phase", atom.NorthstarPhases)
-			addTags("ouroboros_stage", atom.OuroborosStages)
-			addTags("intent", atom.IntentVerbs)
-			addTags("shard", atom.ShardTypes)
-			addTags("lang", atom.Languages)
-			addTags("framework", atom.Frameworks)
-			addTags("model", atom.Models)
-			addTags("provider", atom.Providers)
-			addTags("state", atom.WorldStates)
-			addTags("depends_on", atom.DependsOn)
-			addTags("conflicts_with", atom.ConflictsWith)
-			addTags("requires_tool", atom.RequiresTools)
 
 			// Also insert into vec_prompt_atoms if available
 			if vecAvailable && vecStmt != nil && embeddingBlob != nil {
 				if _, err := vecStmt.Exec(embeddingBlob, atom.ID, atom.Category, importanceOf(ledger, atom)); err != nil {
-					fmt.Printf("  WARNING: Failed to insert into vec_prompt_atoms: %v\n", err)
+					return fmt.Errorf("failed to insert %s into vec_prompt_atoms: %w", atom.ID, err)
 				}
 			}
 		}
@@ -859,7 +664,7 @@ func generateAndStoreAtoms(ctx context.Context, engine embedding.EmbeddingEngine
 	return nil
 }
 
-func getTextForEmbedding(atom ProcessedAtom) string {
+func getTextForEmbedding(atom *prompt.PromptAtom) string {
 	if atom.Description != "" {
 		return atom.Description
 	}
@@ -884,7 +689,7 @@ func nullableString(s string) any {
 }
 
 // printSummary prints statistics about the generated database.
-func printSummary(db *sql.DB, outputPath string) {
+func printSummary(db *sql.DB) {
 	fmt.Println()
 	fmt.Println("--- Summary ---")
 
@@ -950,8 +755,4 @@ func printSummary(db *sql.DB, outputPath string) {
 		fmt.Printf("  vec_prompt_atoms entries: %d\n", vecCount)
 	}
 
-	// File size
-	if info, err := os.Stat(outputPath); err == nil {
-		fmt.Printf("  Database size: %.2f MB\n", float64(info.Size())/(1024*1024))
-	}
 }

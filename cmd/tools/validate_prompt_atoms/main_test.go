@@ -121,3 +121,11 @@ func countSeverity(issues []issue, severity issueSeverity) int {
 	}
 	return count
 }
+
+func TestValidateAtomTreeRequiresYAMLInputs(t *testing.T) {
+	dir := t.TempDir()
+	issues, stats, err := validateAtomTree(dir, validationOptions{})
+	if err != nil || stats.Files != 0 || !hasIssue(issues, severityError, "no prompt atom YAML files") {
+		t.Fatalf("empty corpus had no validation issue: %+v, %+v, %v", issues, stats, err)
+	}
+}

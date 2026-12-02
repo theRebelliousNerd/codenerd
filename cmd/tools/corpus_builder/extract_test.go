@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -75,5 +76,47 @@ func TestGetAPIKey_FromEnv(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "env-key-123")
 	if got := getAPIKey(); got != "env-key-123" {
 		t.Errorf("getAPIKey()=%q, want env-key-123", got)
+	}
+}
+
+func TestBuildCorpusRefusesEmptyAndPartialEmbeddings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seed.db")
+	if err := os.WriteFile(path, []byte("working seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine := partialEmbeddingEngine{}
+	for _, entries := range [][]CorpusEntry{nil, {{Predicate: "fixture", TextContent: "use this", SourceFile: "fixture.mg"}}} {
+		if err := buildCorpus(t.Context(), path, engine, entries); err == nil {
+			t.Fatal("accepted an incomplete seed")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != "working seed" {
+			t.Fatalf("failed build replaced the seed: %q, %v", data, err)
+		}
+	}
+}
+
+type partialEmbeddingEngine struct{}
+
+func (partialEmbeddingEngine) Name() string                                     { return "fixture" }
+func (partialEmbeddingEngine) Dimensions() int                                  { return embeddingDimensions }
+func (partialEmbeddingEngine) Embed(context.Context, string) ([]float32, error) { return nil, nil }
+func (partialEmbeddingEngine) EmbedBatch(context.Context, []string) ([][]float32, error) {
+	return nil, nil
+}
+
+func TestExtractCorpusEntriesRejectsParseFailureInCheckout(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	path := filepath.Join(root, "internal", "core", "defaults")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The source file must take precedence over the embedded taxonomy.
+	if err := os.WriteFile(filepath.Join(path, "taxonomy.mg"), []byte("verb_synonym("), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := extractCorpusEntries(); err == nil || len(entries) > 0 {
+		t.Fatalf("parse failure yielded a partial corpus: %v, %v", entries, err)
 	}
 }

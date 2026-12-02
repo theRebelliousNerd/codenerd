@@ -34,7 +34,7 @@ func TestParseYAMLFileLoadsContent(t *testing.T) {
 		t.Fatalf("write yaml file: %v", err)
 	}
 
-	atoms, err := parseYAMLFile(yamlPath, dir)
+	atoms, err := extractAtomDefinitions(dir)
 	if err != nil {
 		t.Fatalf("parse YAML: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestParseYAMLFileLoadsContent(t *testing.T) {
 		t.Fatalf("expected 2 atoms, got %d", len(atoms))
 	}
 
-	found := map[string]ProcessedAtom{}
+	found := map[string]*prompt.PromptAtom{}
 	for _, atom := range atoms {
 		found[atom.ID] = atom
 	}
@@ -61,23 +61,6 @@ func TestParseYAMLFileLoadsContent(t *testing.T) {
 	}
 	if found["/beta"].SourceFile == "" {
 		t.Fatalf("expected source file to be set")
-	}
-}
-
-func TestValidateAtomsDetectsDuplicatesAndMissingDeps(t *testing.T) {
-	atoms := []ProcessedAtom{
-		{AtomDefinition: AtomDefinition{ID: "/alpha"}, SourceFile: "a.yaml"},
-		{AtomDefinition: AtomDefinition{ID: "/alpha"}, SourceFile: "b.yaml"},
-	}
-	if err := validateAtoms(atoms); err == nil {
-		t.Fatalf("expected duplicate ID error")
-	}
-
-	atoms = []ProcessedAtom{
-		{AtomDefinition: AtomDefinition{ID: "/alpha", DependsOn: []string{"/missing"}}, SourceFile: "a.yaml"},
-	}
-	if err := validateAtoms(atoms); err == nil {
-		t.Fatalf("expected missing dependency error")
 	}
 }
 
@@ -101,12 +84,12 @@ func TestNullableStringAndEmbeddingText(t *testing.T) {
 		t.Fatalf("expected \"ok\", got %v", val)
 	}
 
-	atom := ProcessedAtom{AtomDefinition: AtomDefinition{Description: "summary", Content: "body"}}
+	atom := &prompt.PromptAtom{Description: "summary", Content: "body"}
 	if got := getTextForEmbedding(atom); got != "summary" {
 		t.Fatalf("expected description to win, got %q", got)
 	}
 
-	atom = ProcessedAtom{AtomDefinition: AtomDefinition{Content: "body"}}
+	atom = &prompt.PromptAtom{Content: "body"}
 	if got := getTextForEmbedding(atom); got != "body" {
 		t.Fatalf("expected content fallback, got %q", got)
 	}
@@ -122,11 +105,13 @@ func TestGenerateAndStoreAtoms_PersistsPinAndToolTags(t *testing.T) {
 	}
 	defer db.Close()
 
-	atoms := []ProcessedAtom{{AtomDefinition: AtomDefinition{
-		ID: "pin/test", Category: "protocol", Content: "x",
-		ShardTypes: []string{"/coder"}, Models: []string{"/claude_opus_4"},
-		Providers: []string{"/anthropic"}, RequiresTools: []string{"read_file"},
-	}, TokenCount: 1, ContentHash: "h", SourceFile: "f.yaml"}}
+	atoms := []*prompt.PromptAtom{{
+		ID: "pin/test", Category: prompt.CategoryProtocol, Content: "x", Version: 3,
+		ShardTypes: []string{"coder"}, Models: []string{"claude_opus_4"},
+		Providers: []string{"anthropic"}, RequiresTools: []string{"read_file"},
+		SectionOf: "head", SectionOrder: 2,
+		TokenCount: 1, ContentHash: "h", SourceFile: "f.yaml",
+	}}
 	if err := generateAndStoreAtoms(context.Background(), nil, db, atoms, true); err != nil {
 		t.Fatalf("store atoms: %v", err)
 	}
@@ -147,7 +132,7 @@ func TestGenerateAndStoreAtoms_PersistsPinAndToolTags(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("rows: %v", err)
 	}
-	want := map[string]string{"shard": "/coder", "model": "/claude_opus_4", "provider": "/anthropic", "requires_tool": "read_file"}
+	want := map[string]string{"shard": "coder", "model": "claude_opus_4", "provider": "anthropic", "requires_tool": "read_file", "section_of": "head#2"}
 	for dim, tag := range want {
 		if got[dim] != tag {
 			t.Errorf("dimension %q = %q, want %q (full row set %v)", dim, got[dim], tag, got)
@@ -155,29 +140,18 @@ func TestGenerateAndStoreAtoms_PersistsPinAndToolTags(t *testing.T) {
 	}
 }
 
-func TestValidateAtomsRejectsMissingCategory(t *testing.T) {
-	atoms := []ProcessedAtom{
-		{AtomDefinition: AtomDefinition{ID: "/alpha", Category: "protocol"}, SourceFile: "a.yaml"},
-		{AtomDefinition: AtomDefinition{ID: "/beta"}, SourceFile: "b.yaml"},
-	}
-	if err := validateAtoms(atoms); err == nil {
-		t.Fatalf("expected missing category error for /beta")
-	}
-}
-
-func TestParseYAMLFileSkipsAtomsWithoutContent(t *testing.T) {
+func TestExtractAtomDefinitionsRejectsIncompleteCorpus(t *testing.T) {
 	dir := t.TempDir()
 	yamlPath := filepath.Join(dir, "atoms.yaml")
-	yamlData := []byte("- id: /empty\n  category: protocol\n- id: \"\"\n  category: protocol\n  content: \"no id\"\n- id: /ok\n  category: protocol\n  content: \"hello world\"\n")
-	if err := os.WriteFile(yamlPath, yamlData, 0644); err != nil {
-		t.Fatalf("write yaml: %v", err)
+	if _, err := extractAtomDefinitions(dir); err == nil {
+		t.Fatal("empty directory was accepted as a complete corpus")
 	}
-	atoms, err := parseYAMLFile(yamlPath, dir)
-	if err != nil {
-		t.Fatalf("parse YAML: %v", err)
+	yamlData := []byte("- id: good\n  category: protocol\n  is_mandatory: false\n  content: hello\n- id: broken\n  category: protocol\n  is_mandatory: false\n")
+	if err := os.WriteFile(yamlPath, yamlData, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if len(atoms) != 1 || atoms[0].ID != "/ok" {
-		t.Fatalf("expected only /ok, got %+v", atoms)
+	if atoms, err := extractAtomDefinitions(dir); err == nil || len(atoms) != 0 {
+		t.Fatalf("partial document accepted: %v, %v", atoms, err)
 	}
 }
 
@@ -255,8 +229,23 @@ func TestNearestByEmbeddingSkipsRelatedAndRanksBySimilarity(t *testing.T) {
 
 func TestImportanceOfReturnsNilWhenUnscored(t *testing.T) {
 	ledger := &prompt.ImportanceLedger{Atoms: map[string]prompt.ImportanceRecord{}}
-	atom := ProcessedAtom{AtomDefinition: AtomDefinition{ID: "/alpha"}, ContentHash: "hash-a"}
+	atom := &prompt.PromptAtom{ID: "/alpha", ContentHash: "hash-a"}
 	if got := importanceOf(ledger, atom); got != nil {
 		t.Fatalf("expected nil for unscored atom, got %v", got)
+	}
+}
+
+func TestBuildPromptCorpusPreservesPriorOutputOnWriteFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seed.db")
+	if err := os.WriteFile(path, []byte("working seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	atom := prompt.NewPromptAtom("test/dupe", prompt.CategoryMethodology, "guidance")
+	if err := buildPromptCorpus(t.Context(), path, nil, []*prompt.PromptAtom{atom, atom}, true); err == nil {
+		t.Fatal("duplicate row build succeeded")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "working seed" {
+		t.Fatalf("failed build changed the seed: %q, %v", data, err)
 	}
 }

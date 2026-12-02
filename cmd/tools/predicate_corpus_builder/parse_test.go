@@ -100,3 +100,58 @@ func TestParsePolicyDir_DedupAcrossFiles(t *testing.T) {
 		t.Errorf("bar/2 should be present once, got %d", names["bar"])
 	}
 }
+
+func TestBuildPredicateCorpusPreservesPriorOutputOnPopulateFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "seed.db")
+	if err := os.WriteFile(path, []byte("working seed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate keys trigger a real SQLite failure after schema creation.
+	duplicate := PredicateEntry{Name: "duplicate", Arity: 1, Type: "EDB", Category: "core", Domain: "core"}
+	if err := buildPredicateCorpus(t.Context(), path, []PredicateEntry{duplicate, duplicate}, nil, nil); err == nil {
+		t.Fatal("duplicated predicate build succeeded")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "working seed" {
+		t.Fatalf("failed build replaced the seed: %q, %v", data, err)
+	}
+}
+
+func TestCorpusParsersRefuseMalformedFilesInOtherwiseValidTree(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{
+		"schemas_a.mg": "Decl valid(X).",
+		"schemas_z.mg": "Decl broken(",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := parseSchemasDir(dir); err == nil || len(got) != 0 {
+		t.Fatalf("accepted malformed corpus: %v, %v", got, err)
+	}
+	if got, err := parsePolicyDir(dir); err == nil || len(got) != 0 {
+		t.Fatalf("accepted malformed policy: %v, %v", got, err)
+	}
+}
+
+func TestCorpusParsersUseActualMultilineAritiesAndBounds(t *testing.T) {
+	dir := t.TempDir()
+	schema := filepath.Join(dir, "schemas_fixture.mg")
+	if err := os.WriteFile(schema, []byte("Decl inventory(\nName, Count\n) bound [/string, /number].\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decls, err := parseSchemaFile(schema)
+	if err != nil || len(decls) != 1 || decls[0].Arity != 2 ||
+		decls[0].ArgumentDefs[0].Type != "string" || decls[0].ArgumentDefs[1].Type != "number" {
+		t.Fatalf("missed parsed declaration or bounds: %+v, %v", decls, err)
+	}
+	policy := filepath.Join(dir, "rules.mg")
+	if err := os.WriteFile(policy, []byte("high_count(\nName\n) :- inventory(Name, Count), Count > 10.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	derived, err := parsePolicyFile(policy)
+	if err != nil || len(derived) != 1 || derived[0].Name != "high_count" || derived[0].Arity != 1 {
+		t.Fatalf("missed parsed rule head: %+v, %v", derived, err)
+	}
+}

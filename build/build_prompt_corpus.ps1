@@ -22,34 +22,38 @@ Write-Host "  Building Prompt Corpus Database" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host ""
 
-# Set CGO flags for sqlite-vec support
-$env:CGO_CFLAGS = "-IC:/CodeProjects/codeNERD/sqlite_headers"
+# The Go builder stages, validates, and publishes the database atomically.
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$includeDir = (Join-Path $repoRoot "sqlite_headers").Replace('\', '/')
+$previousCgoFlags = $env:CGO_CFLAGS
+$output = "internal/core/defaults/prompt_corpus.db"
 
-# Build and run the prompt builder
-$buildArgs = @(
-    "run"
-    "-tags=sqlite_vec"
-    "./cmd/tools/prompt_builder"
-    "-input", "internal/prompt/atoms"
-    "-output", "internal/core/defaults/prompt_corpus.db"
-)
+Push-Location -LiteralPath $repoRoot
+try {
+    $env:CGO_CFLAGS = ('{0} -I "{1}"' -f $previousCgoFlags, $includeDir).Trim()
+    $buildArgs = @(
+        "run"
+        "-tags=sqlite_vec"
+        "./cmd/tools/prompt_builder"
+        "-input", "internal/prompt/atoms"
+        "-output", $output
+    )
+    if ($SkipEmbeddings) {
+        $buildArgs += "-skip-embeddings"
+        Write-Host "[INFO] Skipping embedding generation (testing mode)" -ForegroundColor Yellow
+    }
 
-if ($SkipEmbeddings) {
-    $buildArgs += "-skip-embeddings"
-    Write-Host "[INFO] Skipping embedding generation (testing mode)" -ForegroundColor Yellow
+    Write-Host "[INFO] Running prompt builder..." -ForegroundColor Green
+    & go @buildArgs
+    $builderExit = $LASTEXITCODE
+    if ($builderExit -ne 0) {
+        Write-Host "[ERROR] Prompt builder failed with exit code $builderExit" -ForegroundColor Red
+        exit $builderExit
+    }
+
+    Write-Host "[SUCCESS] Prompt corpus database built successfully" -ForegroundColor Green
+    Write-Host "Output: $output" -ForegroundColor Gray
+} finally {
+    $env:CGO_CFLAGS = $previousCgoFlags
+    Pop-Location
 }
-
-Write-Host "[INFO] Running prompt builder..." -ForegroundColor Green
-Write-Host "go $($buildArgs -join ' ')" -ForegroundColor Gray
-Write-Host ""
-
-& go @buildArgs
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[ERROR] Prompt builder failed with exit code $LASTEXITCODE" -ForegroundColor Red
-    exit $LASTEXITCODE
-}
-
-Write-Host ""
-Write-Host "[SUCCESS] Prompt corpus database built successfully" -ForegroundColor Green
-Write-Host "Output: internal/core/defaults/prompt_corpus.db" -ForegroundColor Gray

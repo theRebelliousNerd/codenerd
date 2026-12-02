@@ -168,6 +168,10 @@ func validateAtomTree(root string, opts validationOptions) ([]issue, validationS
 		return nil, validationStats{}, err
 	}
 
+	if stats.Files == 0 {
+		issues = append(issues, issue{Severity: severityError, File: root, Message: "no prompt atom YAML files found"})
+	}
+
 	// Cross-file validation: duplicate IDs, dependencies, conflicts.
 	idToFile := make(map[string]string, len(records))
 	for _, rec := range records {
