@@ -116,3 +116,28 @@ func TestSettle_ResponseEnrichesOnlyUnknownCategories(t *testing.T) {
 		t.Fatalf("receipt thinking %d known %b conflict %q; want reasoning enriched from the response", r.Actual.ThinkingTokens, r.UsageKnown, r.UsageConflict)
 	}
 }
+
+func TestMalformedUsageCannotReduceRecordedSpend(t *testing.T) {
+	malformed := types.UsageMetadata{InputTokens: -100, OutputTokens: 4, Known: types.UsageTokens}
+	valid := types.UsageMetadata{InputTokens: 20, OutputTokens: 5, Known: types.UsageTokens}
+	for _, tc := range []struct {
+		name     string
+		observed []types.UsageMetadata
+		response *types.UsageMetadata
+		input    int64
+		status   UsageStatus
+	}{
+		{"malformed attempt only", []types.UsageMetadata{malformed}, nil, 0, UsageUnreported},
+		{"malformed response only", nil, &malformed, 0, UsageUnreported},
+		{"invalid attempt then valid", []types.UsageMetadata{malformed, valid}, nil, 20, UsagePartial},
+		{"malformed response with valid observation", []types.UsageMetadata{valid}, &malformed, 20, UsagePartial},
+		{"usable response after invalid observation", []types.UsageMetadata{malformed}, &valid, 20, UsagePartial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt, total, cal := settleWith(t, tc.observed, tc.response)
+			if receipt.UsageStatus != tc.status || total.InputTokens != tc.input || len(cal) != 0 {
+				t.Fatalf("status %s, recorded input %d, calibration %+v", receipt.UsageStatus, total.InputTokens, cal)
+			}
+		})
+	}
+}

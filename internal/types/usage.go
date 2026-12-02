@@ -46,6 +46,12 @@ type UsageMetadata struct {
 	Partial bool `json:"partial,omitempty"`
 }
 
+// HasNegativeCounts reports an invalid normalized provider measurement.
+func (u UsageMetadata) HasNegativeCounts() bool {
+	return u.InputTokens < 0 || u.OutputTokens < 0 || u.TotalTokens < 0 ||
+		u.ThinkingTokens < 0 || u.CachedContentTokens < 0 || u.CacheWriteTokens < 0
+}
+
 // UsageFields is a set of usage categories a provider reported.
 type UsageFields uint8
 

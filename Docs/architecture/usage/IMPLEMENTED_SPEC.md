@@ -56,7 +56,7 @@ Usage never asserts facts, never queries the kernel, never routes VirtualStore a
 | `UsageEvent` bounded ring | **Implemented** | opt-in via config `usage.event_log`; listed by `nerd usage --events N` |
 | `Cost` estimation | **Implemented** | `pricing.go` price table; `UnpricedTokens` for misses |
 | By-shard-name aggregates | **Implemented** | `ByShardName` |
-| `BySession` pruning | **Implemented** | folds low-spend rows into `(pruned)` |
+| `BySession` pruning | **Implemented** | A bounded map of new reports merges with the durable session breakdown before low-spend rows are folded into `(pruned)`. All token categories and partial-report counts survive folding. |
 | Negative-token rejection | **Implemented** | logged and dropped |
 | Logging integration | **Implemented** | `logging.CategorySession` |
 | `nerd usage` CLI | **Implemented** | `cmd/nerd/cmd_usage.go` |
@@ -65,6 +65,18 @@ Usage never asserts facts, never queries the kernel, never routes VirtualStore a
 | Architecture corpus | **This document set** | 2026-08-15 update |
 
 **Overall:** Living, wired package — **not** pre-implementation. Treat as **production telemetry with full coverage of every LLM client that reports tokens**.
+
+The tracker merges local contributions with the durable snapshot while holding
+the cross-process lock. It promotes the merged snapshot to the local baseline
+after atomic replacement (`internal/usage/usage_tracker.go:537`). Session
+retention moves usage between rows, so its pending map counts new reports
+directly. The durable read only decodes the peer's aggregates. Partial reports
+with zero lower-bound counts update incomplete-report counts and the optional
+event log alongside positive-count reports.
+Recovery of an undecodable snapshot retains its exact bytes at
+`usage.json.corrupt` before writing the counts the tracker still knows. If
+another recovery copy occupies that path, the tracker leaves both copies in
+place and retains pending reports for a retry.
 
 ---
 

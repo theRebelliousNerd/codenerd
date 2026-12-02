@@ -57,7 +57,7 @@ func TestCallObserverConcurrentIncompleteAttemptsAndReports(t *testing.T) {
 		})
 	}
 	workers.Wait()
-	got, count := obs.result()
+	got, count, _ := obs.result()
 	if count != reports || got.InputTokens != 2*reports || got.OutputTokens != reports || !got.Partial {
 		t.Fatalf("concurrent uncertainty or counts lost: usage=%+v reports=%d", got, count)
 	}

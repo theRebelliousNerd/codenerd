@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,6 +66,9 @@ type tracker struct {
 	turnOrder []string
 
 	baseline AggregatedStats // aggregates as of the last successful sync with disk; see saveLocked. It is the snapshot used to compute this process's own contribution, so a concurrent writer's totals are merged rather than overwritten.
+	// Only new reports belong to this session contribution. The visible
+	// session map also folds historical rows, which is not an additive delta.
+	pendingSessions map[string]TokenCounts
 
 	// dirty means "there are mutations not yet on disk". saving means "a flush
 	// is in flight". Both are needed: the old code cleared dirty after Save
@@ -246,31 +250,40 @@ func newUsageData() UsageData {
 }
 
 // Load reads the usage data from disk.
-// Load reads the usage data from disk.
 func (t *tracker) Load() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	data, err := os.ReadFile(t.filePath)
 	if os.IsNotExist(err) {
-		t.baseline = cloneAggregates(t.data.Aggregate)
+		t.resetBaselineLocked()
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 
-	if err := json.Unmarshal(data, &t.data); err != nil {
+	loaded := newUsageData()
+	if err := json.Unmarshal(data, &loaded); err != nil {
 		// Leave the tracker on fresh aggregates rather than a half-populated
 		// struct from a partial unmarshal.
 		t.data = newUsageData()
-		t.baseline = cloneAggregates(t.data.Aggregate)
+		t.resetBaselineLocked()
 		return fmt.Errorf("parse %s: %w", t.filePath, err)
 	}
 
+	t.data = loaded
 	t.ensureMapsLocked()
-	t.baseline = cloneAggregates(t.data.Aggregate)
+	pruneSessionCounts(t.data.Aggregate.BySession)
+	t.resetBaselineLocked()
 	return nil
+}
+
+func (t *tracker) resetBaselineLocked() {
+	baseline := t.data.Aggregate
+	baseline.BySession = nil
+	t.baseline = cloneAggregates(baseline)
+	clear(t.pendingSessions)
 }
 
 // ensureMapsLocked initializes any nil aggregate map. Caller holds mu.
@@ -385,7 +398,6 @@ func contributionSince(current, baseline AggregatedStats) AggregatedStats {
 		ByModel:     make(map[string]TokenCounts, len(current.ByModel)),
 		ByShardType: make(map[string]TokenCounts, len(current.ByShardType)),
 		ByOperation: make(map[string]TokenCounts, len(current.ByOperation)),
-		BySession:   make(map[string]TokenCounts, len(current.BySession)),
 		ByShardName: make(map[string]TokenCounts, len(current.ByShardName)),
 	}
 	out.TotalProject = diff(current.TotalProject, baseline.TotalProject)
@@ -429,13 +441,6 @@ func contributionSince(current, baseline AggregatedStats) AggregatedStats {
 			out.ByOperation[k] = diff(curVal, baseVal)
 		} else {
 			out.ByOperation[k] = curVal
-		}
-	}
-	for k, curVal := range current.BySession {
-		if baseVal, ok := baseline.BySession[k]; ok {
-			out.BySession[k] = diff(curVal, baseVal)
-		} else {
-			out.BySession[k] = curVal
 		}
 	}
 	for k, curVal := range current.ByShardName {
@@ -516,7 +521,11 @@ func mergeAggregates(base, delta AggregatedStats) AggregatedStats {
 func (t *tracker) Save() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.saveLocked()
+	if err := t.saveLocked(); err != nil {
+		return err
+	}
+	t.dirty = false
+	return nil
 }
 
 // saveLocked serializes and atomically replaces usage.json. Caller holds mu.
@@ -525,107 +534,69 @@ func (t *tracker) Save() error {
 // crash or a full disk mid-write left a truncated, unparseable usage.json and
 // the whole history was gone. Writing a sibling temp file and renaming means a
 // reader sees either the old file or the new one, never a partial one.
-// saveLocked serializes and atomically replaces usage.json. Caller holds mu.
-//
-// The previous implementation used os.WriteFile, which truncates in place: a
-// crash or a full disk mid-write left a truncated, unparseable usage.json and
-// the whole history was gone. Writing a sibling temp file and renaming means a
-// reader sees either the old file or the new one, never a partial one.
 func (t *tracker) saveLocked() error {
-	// Cross-process coordination: read-merge-write under an advisory file lock.
-	// Each process keeps a full UsageData in memory and saveLocked previously
-	// wrote that whole struct, so two processes on one workspace overwrote each
-	// other (last-writer-wins). A lock alone does not fix this because each
-	// process would still write its own complete copy; the write must become
-	// read-merge-write. Every aggregate is an additive counter, so onDisk +
-	// (current - baseline) is exactly the right answer. Track a baseline
-	// snapshot so a concurrent writer's totals are merged rather than overwritten.
-	lockPath := t.filePath + ".lock"
-	var lk *filelock.Lock
-	if l, err := filelock.Acquire(lockPath); err != nil {
-		logging.Get(logging.CategorySession).Debug("usage: could not acquire cross-process lock %s: %v", lockPath, err)
-	} else {
-		lk = l
-		defer func() {
-			if err := lk.Release(); err != nil {
-				logging.Get(logging.CategorySession).Debug("usage: failed to release cross-process lock %s: %v", lockPath, err)
-			}
-		}()
-		// With the lock held, read the current on-disk aggregates.
-		// The Events ring is explicitly documented as non-exhaustive with
-		// aggregates as the durable record, so do NOT attempt to merge event
-		// rings across processes. Keep writing this process's own Events
-		// exactly as today.
-		var onDiskAgg AggregatedStats
-		haveOnDisk := false
-		parseFailed := false
-		if raw, err := os.ReadFile(t.filePath); err == nil {
-			var onDisk UsageData
-			if err := json.Unmarshal(raw, &onDisk); err != nil {
-				logging.Get(logging.CategorySession).Warn("usage: could not parse %s, writing own data without merge: %v", t.filePath, err)
-				parseFailed = true
-			} else {
-				onDiskAgg = onDisk.Aggregate
-				haveOnDisk = true
-			}
-		} else if os.IsNotExist(err) {
-			// No file yet; treat on-disk aggregates as empty. mergeAggregates
-			// handles nil maps in base.
-			haveOnDisk = true
-		} else {
-			logging.Get(logging.CategorySession).Warn("usage: could not read %s for merge, writing own data without merge: %v", t.filePath, err)
-			parseFailed = true
+	lock, err := filelock.Acquire(t.filePath + ".lock")
+	if err != nil {
+		return fmt.Errorf("lock usage file: %w", err)
+	}
+	defer func() {
+		if err := lock.Release(); err != nil {
+			logging.Get(logging.CategorySession).Debug("usage: release cross-process lock: %v", err)
 		}
-		if haveOnDisk && !parseFailed {
-			contribution := contributionSince(t.data.Aggregate, t.baseline)
-			merged := mergeAggregates(onDiskAgg, contribution)
-			t.data.Aggregate = merged
-		}
+	}()
+
+	// Only aggregates merge across processes. Each writer's bounded event
+	// ring stays advisory. Leave local counts and the baseline untouched until
+	// the candidate replaces the file, so a retry cannot re-add a peer's work.
+	snapshot := t.data
+	var onDisk struct {
+		Aggregate AggregatedStats `json:"aggregate"`
+	}
+	raw, err := os.ReadFile(t.filePath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read usage file for merge: %w", err)
+	}
+	var parseErr error
+	if err == nil {
+		parseErr = json.Unmarshal(raw, &onDisk)
+	}
+	if parseErr == nil {
+		contribution := contributionSince(t.data.Aggregate, t.baseline)
+		contribution.BySession = t.pendingSessions
+		snapshot.Aggregate = mergeAggregates(onDisk.Aggregate, contribution)
+		pruneSessionCounts(snapshot.Aggregate.BySession)
 	}
 
-	payload, err := json.MarshalIndent(t.data, "", "  ")
+	payload, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal usage data: %w", err)
 	}
+	if parseErr != nil {
+		backup := t.filePath + ".corrupt"
+		if err := preserveCorruptUsage(backup, raw); err != nil {
+			return fmt.Errorf("preserve undecodable usage file before recovery: %w", err)
+		}
+		logging.Get(logging.CategorySession).Warn("usage: could not parse %s, retained original at %s before restoring known data: %v", t.filePath, backup, parseErr)
+	}
+	if err := atomicfile.WriteFile(t.filePath, payload, 0644); err != nil {
+		return err
+	}
+	t.data = snapshot
+	t.resetBaselineLocked()
+	return nil
+}
 
-	dir := filepath.Dir(t.filePath)
-	tmp, err := os.CreateTemp(dir, ".usage-*.json")
+func preserveCorruptUsage(path string, raw []byte) error {
+	prior, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return atomicfile.WriteFile(path, raw, 0600)
+	}
 	if err != nil {
-		return fmt.Errorf("create temp usage file: %w", err)
+		return fmt.Errorf("read recovery copy %s: %w", path, err)
 	}
-	tmpName := tmp.Name()
-
-	// Any failure past this point must not leave the temp file behind.
-	cleanup := func() {
-		tmp.Close()
-		os.Remove(tmpName)
+	if !bytes.Equal(prior, raw) {
+		return fmt.Errorf("move existing recovery copy %s aside before retrying", path)
 	}
-
-	if _, err := tmp.Write(payload); err != nil {
-		cleanup()
-		return fmt.Errorf("write temp usage file: %w", err)
-	}
-	// fsync before rename: without it the rename can land while the contents
-	// are still only in the page cache, which is exactly the crash window the
-	// temp file was meant to close.
-	if err := tmp.Sync(); err != nil {
-		cleanup()
-		return fmt.Errorf("sync temp usage file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return fmt.Errorf("close temp usage file: %w", err)
-	}
-	if err := os.Chmod(tmpName, 0644); err != nil {
-		os.Remove(tmpName)
-		return fmt.Errorf("chmod temp usage file: %w", err)
-	}
-	if err := atomicfile.Replace(tmpName, t.filePath); err != nil {
-		os.Remove(tmpName)
-		return fmt.Errorf("rename usage file into place: %w", err)
-	}
-
-	t.baseline = cloneAggregates(t.data.Aggregate)
 	return nil
 }
 
@@ -636,13 +607,13 @@ func (t *tracker) saveLocked() error {
 // touch with no way to reconstruct the truth.
 func (t *tracker) Record(ctx context.Context, r Report) {
 	u := r.Usage
-	if u.InputTokens < 0 || u.OutputTokens < 0 || u.CachedContentTokens < 0 || u.CacheWriteTokens < 0 || u.ThinkingTokens < 0 {
+	if u.HasNegativeCounts() {
 		logging.Get(logging.CategorySession).Warn(
-			"usage: rejecting negative token counts for model=%q provider=%q input=%d output=%d cache_read=%d cache_write=%d reasoning=%d",
-			r.Model, r.Provider, u.InputTokens, u.OutputTokens, u.CachedContentTokens, u.CacheWriteTokens, u.ThinkingTokens)
+			"usage: rejecting negative token counts for model=%q provider=%q input=%d output=%d total=%d cache_read=%d cache_write=%d reasoning=%d",
+			r.Model, r.Provider, u.InputTokens, u.OutputTokens, u.TotalTokens, u.CachedContentTokens, u.CacheWriteTokens, u.ThinkingTokens)
 		return
 	}
-	if u.InputTokens == 0 && u.OutputTokens == 0 {
+	if u.InputTokens == 0 && u.OutputTokens == 0 && !u.Partial {
 		return
 	}
 
@@ -672,6 +643,10 @@ func (t *tracker) Record(ctx context.Context, r Report) {
 	addUsageToMap(a.ByShardName, shardName, u, cost)
 	addUsageToMap(a.ByOperation, r.Operation, u, cost)
 	addUsageToMap(a.BySession, sessionID, u, cost)
+	if t.pendingSessions == nil {
+		t.pendingSessions = make(map[string]TokenCounts)
+	}
+	addUsageToMap(t.pendingSessions, sessionID, u, cost)
 
 	if turnID := shardMetaFromContext(ctx, turnIDKey); turnID != "unknown" {
 		t.recordTurnLocked(turnID, u, cost)
@@ -681,7 +656,8 @@ func (t *tracker) Record(ctx context.Context, r Report) {
 		a.UnpricedTokens += int64(u.InputTokens + u.OutputTokens)
 	}
 
-	t.pruneSessionsLocked()
+	pruneSessionCounts(a.BySession)
+	pruneSessionCounts(t.pendingSessions)
 
 	if t.keepEvents {
 		t.appendEventLocked(UsageEvent{
@@ -718,10 +694,8 @@ func (t *tracker) appendEventLocked(ev UsageEvent) {
 	}
 }
 
-// pruneSessionsLocked folds the lowest-spend sessions into prunedSessionKey once
-// the map exceeds maxSessions. Totals are preserved. Caller holds mu.
-func (t *tracker) pruneSessionsLocked() {
-	sessions := t.data.Aggregate.BySession
+// pruneSessionCounts folds the lowest-spend sessions once the cap is exceeded.
+func pruneSessionCounts(sessions map[string]TokenCounts) {
 	if len(sessions) <= maxSessions {
 		return
 	}
@@ -749,12 +723,7 @@ func (t *tracker) pruneSessionsLocked() {
 	bucket := sessions[prunedSessionKey]
 	for i := 0; i < target && i < len(rows); i++ {
 		v := sessions[rows[i].key]
-		bucket.Input += v.Input
-		bucket.Output += v.Output
-		bucket.Total += v.Total
-		bucket.CacheRead += v.CacheRead
-		bucket.CacheWrite += v.CacheWrite
-		bucket.Cost += v.Cost
+		addTokenCounts(&bucket, v)
 		delete(sessions, rows[i].key)
 	}
 	sessions[prunedSessionKey] = bucket
@@ -810,17 +779,16 @@ func (t *tracker) Flush() error {
 }
 
 func (t *tracker) flushLocked() error {
+	if t.dirty {
+		if err := t.saveLocked(); err != nil {
+			return err
+		}
+		t.dirty = false
+	}
 	if t.autoSaveTimer != nil {
 		t.autoSaveTimer.Stop()
 		t.autoSaveTimer = nil
 	}
-	if !t.dirty {
-		return nil
-	}
-	if err := t.saveLocked(); err != nil {
-		return err
-	}
-	t.dirty = false
 	return nil
 }
 

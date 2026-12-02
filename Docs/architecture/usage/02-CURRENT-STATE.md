@@ -1,7 +1,12 @@
 # usage — Current State
 
 > Last verified: **2026-07-13**  
-> Inventory is 1:1 with `internal/usage/` on disk.
+> Inventory below reflects that verification.
+
+The current tracker commits its merge baseline after file replacement and
+retains unsaved reports through a failed save. Separate pending session
+counters keep the persisted breakdown bounded without folding previously
+saved usage a second time (`internal/usage/usage_tracker.go:537`).
 
 ## Package metrics
 

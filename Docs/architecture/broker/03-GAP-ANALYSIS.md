@@ -166,3 +166,5 @@ Implemented in `internal/broker/epoch.go:208` (Segment) and `Histogram`. `TestCa
 is unknown. Only complete bills comparable to the counted single request enter
 accuracy statistics. Report the number of comparisons and use a null metric
 when no comparison was possible. A measured zero remains numeric.
+
+Malformed negative provider counts supply no spend measurement. If another route or attempt has valid counts, the broker preserves those as a lower bound and withholds calibration. `TestMalformedUsageCannotReduceRecordedSpend` covers both receipt routes.

@@ -107,3 +107,12 @@ The local controls are `internal/campaign/recurse_mission_attempt_stop_test.go:4
 `internal/usage/attempt_scope_test.go:47`. Historical missing bills, boot before
 mission scope installation, CLI engines, independently owned paid tools and
 hard per-provider reservations remain outside this bounded result.
+
+## Durable accounting across retries and session retention
+
+| Gap ID | Status | Exit criteria |
+|---|---|---|
+| GAP-USAGE-RETRY-MERGE | Implemented. The lock is required and the baseline advances after atomic replacement. An explicit Save satisfies the pending flush. | Blocked lock, failed serialization then retry, and immediate follow-up Flush leave peer contributions counted once and avoid unnecessary replacement (`internal/usage/crossprocess_test.go:130` and `internal/usage/durability_test.go:299`). |
+| GAP-USAGE-SESSION-PRUNE-MERGE | Implemented. Per-session contributions come from new reports. Retention applies to the merged map and all categories survive folding. | Two writers each crossing the retention boundary leave the session breakdown bounded, with input, output, cached reads and writes, reasoning, incomplete reports and estimated cost reconciled to the project totals (`internal/usage/crossprocess_test.go:188`). |
+| GAP-USAGE-ZERO-PARTIAL | Implemented. An interrupted report with a zero lower bound remains a partial report in durable accounting. | The same zero-count partial report reaches the observer, the durable incomplete-report count and the optional event log (`internal/usage/report_test.go:87`). |
+| GAP-USAGE-CORRUPT-SNAPSHOT | Implemented. Recovery retains the original bytes at `usage.json.corrupt` before restoring known counts. A different existing backup blocks replacement until the operator moves it aside. | The recovery and conflict regressions check that corrupted peer bytes remain available and a retry preserves pending usage exactly once (`internal/usage/crossprocess_test.go:233`). |

@@ -139,6 +139,10 @@ type callObserver struct {
 func (o *callObserver) Observed(r usage.Report) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if r.Usage.HasNegativeCounts() {
+		o.incomplete = true
+		return
+	}
 	if o.reports == 0 {
 		o.usage = r.Usage
 	} else {
@@ -155,14 +159,14 @@ func (o *callObserver) UsageUnknown() {
 	o.incomplete = true
 }
 
-func (o *callObserver) result() (types.UsageMetadata, int) {
+func (o *callObserver) result() (types.UsageMetadata, int, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	u := o.usage
 	if o.incomplete && o.reports > 0 {
 		u.Partial = true
 	}
-	return u, o.reports
+	return u, o.reports, o.incomplete
 }
 
 var _ usage.Observer = (*callObserver)(nil)
@@ -232,7 +236,11 @@ func (c *core) settle(receipt Receipt, req *Request, obs *callObserver, reported
 		receipt.Err = callErr.Error()
 	}
 
-	observed, reports := obs.result()
+	observed, reports, incomplete := obs.result()
+	invalidResponse := reported != nil && reported.HasNegativeCounts()
+	if invalidResponse {
+		reported = nil
+	}
 	var report types.UsageMetadata
 	switch {
 	case reports > 0:
@@ -253,6 +261,10 @@ func (c *core) settle(receipt Receipt, req *Request, obs *callObserver, reported
 			report.Known |= types.UsageTokens
 		}
 		receipt.Attempts = 1
+	}
+	// A usable bill alongside a malformed or unobserved attempt is a lower bound.
+	if (reports > 0 && invalidResponse) || (receipt.Attempts > 0 && incomplete) {
+		report.Partial = true
 	}
 	// A response fallback still serves the broker's receipt, but cannot fill
 	// an enclosing observer's per-provider price ledger. Missing one call must

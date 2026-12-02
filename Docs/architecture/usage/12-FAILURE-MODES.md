@@ -11,8 +11,8 @@
 | **Symptom** | Fresh session starts at zero totals despite history |
 | **Cause** | Manual edit, crash mid-write, partial JSON |
 | **Detection** | File present but totals reset; Load would error if called alone |
-| **Mitigation today** | NewTracker ignores Load error; continues empty |
-| **Hardening** | Atomic write (temp + rename); keep `.bak`; log Load failure via `logging` |
+| **Mitigation today** | NewTracker logs the load error and continues empty. Save retains the corrupt bytes at `usage.json.corrupt` before replacing the original with known counts. A different existing recovery copy blocks replacement. |
+| **Hardening** | Repair and reconcile damaged snapshots into a verified cumulative total. |
 
 ### F2 — Debounce dirty race loses last Tracks
 
@@ -31,7 +31,7 @@
 | **Symptom** | Totals bounce or lose one path’s events |
 | **Cause** | Chat `NewTracker` and Cortex `NewTracker` both Load/Save same file without merging |
 | **Detection** | Two components each hold Tracker; concurrent Saves |
-| **Mitigation today** | Hope single-owner per process path |
+| **Mitigation today** | Shared in-process tracker plus required cross-process lock and merge. The merge baseline advances after replacement. |
 | **Hardening** | Single factory; chat receives Cortex tracker; file lock or merge-on-save |
 
 ### F4 — Silent non-metering (nil context tracker)
@@ -79,9 +79,9 @@
 | | |
 |--|--|
 | **Symptom** | In-memory Stats grow; disk stale |
-| **Cause** | Save returns error; Track’s AfterFunc ignores Save error |
+| **Cause** | A lock, merge read or filesystem error prevents replacement |
 | **Detection** | File mtime old; process still running |
-| **Mitigation today** | Error discarded by AfterFunc |
+| **Mitigation today** | Dirty contributions stay pending. Auto-save logs failures and retries, and explicit Flush reports the error. |
 | **Hardening** | Log Save errors; keep dirty true on failure; retry |
 
 ### F9 — Unbounded `BySession` growth
@@ -91,8 +91,8 @@
 | **Symptom** | Large usage.json; memory growth |
 | **Cause** | Every distinct session_id is a permanent map key |
 | **Detection** | File size growth over months of unique sessions |
-| **Mitigation today** | None |
-| **Hardening** | Cap map size; rollup old sessions; optional prune API |
+| **Mitigation today** | The tracker retains bounded visible and pending maps and caps the durable breakdown after merging. Low-spend sessions roll into one bucket. |
+| **Hardening** | An optional prune API could support operator-managed retention. |
 
 ### F10 — Negative or absurd token counts
 

@@ -4,9 +4,12 @@ import (
 	"codenerd/internal/types"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func readUsageData(t *testing.T, path string) UsageData {
@@ -124,6 +127,112 @@ func TestSave_WhenAnotherWriterAdvancedTheFile_ShouldMergeNotOverwrite(t *testin
 	}
 }
 
+func TestSave_RetryAfterSerializationFailureCountsPeerOnce(t *testing.T) {
+	tr, path := newTestTracker(t, WithEventLog())
+	ctx := WithShardContext(t.Context(), "coder", "coder", "retry")
+	tr.Record(ctx, Report{Model: "glm-4.6", Usage: types.UsageMetadata{InputTokens: 11, OutputTokens: 4}})
+	other := newUsageData()
+	addOtherWriterAggregate(&other.Aggregate)
+	writeUsageData(t, path, other)
+
+	tr.mu.Lock()
+	eventTime := tr.data.Events[0].Timestamp
+	tr.data.Events[0].Timestamp = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	tr.mu.Unlock()
+	err := tr.Flush()
+	tr.mu.Lock()
+	tr.data.Events[0].Timestamp = eventTime
+	tr.mu.Unlock()
+	if err == nil {
+		t.Fatal("invalid event timestamp should block serialization")
+	}
+	if got := readUsageData(t, path).Aggregate.TotalProject.Total; got != 150 {
+		t.Fatalf("the failed flush replaced the peer snapshot: total=%d", got)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	durable := readUsageData(t, path).Aggregate
+	if durable.TotalProject.Total != 165 || durable.ByProvider["other-provider"].Total != 150 {
+		t.Fatalf("retry double-counted the peer: total=%d, peer=%d", durable.TotalProject.Total, durable.ByProvider["other-provider"].Total)
+	}
+}
+
+func TestSave_BlockingLockPathLeavesPeerSnapshotUntouched(t *testing.T) {
+	tr, path := newTestTracker(t)
+	other := newUsageData()
+	addOtherWriterAggregate(&other.Aggregate)
+	writeUsageData(t, path, other)
+	tr.Record(t.Context(), Report{Model: "glm-4.6", Usage: types.UsageMetadata{InputTokens: 10}})
+	if err := os.Mkdir(path+".lock", 0700); err != nil {
+		t.Fatal(err)
+	}
+	flushErr := tr.Flush()
+	if err := os.Remove(path + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if flushErr == nil {
+		t.Fatal("unavailable cross-process lock did not block replacement")
+	}
+	if got := readUsageData(t, path).Aggregate.TotalProject.Total; got != 150 {
+		t.Fatalf("unlocked save replaced the peer snapshot: total=%d", got)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readUsageData(t, path).Aggregate.TotalProject.Total; got != 160 {
+		t.Fatalf("retry did not merge both contributions: total=%d", got)
+	}
+}
+
+func TestSave_SessionPruningAcrossWritersKeepsEveryCount(t *testing.T) {
+	tr, path := newTestTracker(t)
+	record := func(writer *Tracker, session string) {
+		ctx := WithShardContext(t.Context(), "coder", "coder", session)
+		writer.Record(ctx, Report{Model: "glm-4.6", Usage: types.UsageMetadata{
+			InputTokens: 10, OutputTokens: 5, CachedContentTokens: 3, CacheWriteTokens: 2, ThinkingTokens: 1, Partial: true,
+		}})
+	}
+	for i := range maxSessions {
+		record(tr, fmt.Sprintf("sess-%04d", i))
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := NewTracker(filepath.Dir(filepath.Dir(path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	record(peer, "peer")
+	if err := peer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	record(tr, "local")
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	aggregate := readUsageData(t, path).Aggregate
+	if len(aggregate.BySession) > maxSessions {
+		t.Errorf("merged session rows exceeded the retention cap: %d", len(aggregate.BySession))
+	}
+	var sum TokenCounts
+	for _, row := range aggregate.BySession {
+		addTokenCounts(&sum, row)
+	}
+	project := aggregate.TotalProject
+	if project.Total != (maxSessions+2)*15 || math.Abs(project.Cost-sum.Cost) > 1e-9 {
+		t.Fatalf("incorrect project or summed cost: project=%+v sum=%+v", project, sum)
+	}
+	project.Cost, sum.Cost = 0, 0
+	if project != sum {
+		t.Fatalf("session totals did not reconcile: project=%+v sum=%+v", project, sum)
+	}
+	if pruned := aggregate.BySession[prunedSessionKey]; pruned.Reasoning == 0 || pruned.PartialReports == 0 {
+		t.Fatalf("pruning dropped report details: %+v", pruned)
+	}
+}
+
 func TestSave_WhenFileIsUnparseable_ShouldStillWriteOwnData(t *testing.T) {
 	ws := t.TempDir()
 	tr, err := NewTracker(ws)
@@ -139,7 +248,8 @@ func TestSave_WhenFileIsUnparseable_ShouldStillWriteOwnData(t *testing.T) {
 	}
 
 	path := filepath.Join(ws, ".nerd", "usage.json")
-	if err := os.WriteFile(path, []byte("garbage { not json"), 0644); err != nil {
+	const malformed = "garbage { not json"
+	if err := os.WriteFile(path, []byte(malformed), 0644); err != nil {
 		t.Fatalf("write garbage: %v", err)
 	}
 
@@ -154,6 +264,39 @@ func TestSave_WhenFileIsUnparseable_ShouldStillWriteOwnData(t *testing.T) {
 	}
 	if got := final.Aggregate.ByProvider["zai"]; got.Total != 20 {
 		t.Fatalf("ByProvider[zai]=%d, want 20", got.Total)
+	}
+	if backup, err := os.ReadFile(path + ".corrupt"); err != nil || string(backup) != malformed {
+		t.Fatalf("recovery discarded the original data: %q, %v", backup, err)
+	}
+}
+
+func TestSave_CorruptBackupConflictPreservesBothSnapshots(t *testing.T) {
+	tr, path := newTestTracker(t)
+	const prior = "{previous unparseable snapshot"
+	const corrupt = "{current unparseable snapshot"
+	if err := os.WriteFile(path+".corrupt", []byte(prior), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(corrupt), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tr.Record(t.Context(), Report{Model: "glm-4.6", Usage: types.UsageMetadata{InputTokens: 10}})
+	if err := tr.Flush(); err == nil {
+		t.Fatal("recovery replaced a corrupt snapshot without preserving it")
+	}
+	for suffix, want := range map[string]string{"": corrupt, ".corrupt": prior} {
+		if got, err := os.ReadFile(path + suffix); err != nil || string(got) != want {
+			t.Fatalf("snapshot %q changed: %q, %v", suffix, got, err)
+		}
+	}
+	if err := os.Remove(path + ".corrupt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readUsageData(t, path).Aggregate.TotalProject.Total; got != 10 {
+		t.Fatalf("retry lost or duplicated pending counts: %d", got)
 	}
 }
 

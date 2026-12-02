@@ -603,7 +603,7 @@ func TestStabilize_CallObserver_AccumulatesReports(t *testing.T) {
 	obs := &callObserver{}
 	obs.Observed(newUsageReport(10, 5))
 	obs.Observed(newUsageReport(4, 2))
-	got, reports := obs.result()
+	got, reports, _ := obs.result()
 	if reports != 2 {
 		t.Fatalf("reports=%d, want 2", reports)
 	}
@@ -619,7 +619,7 @@ func TestStabilize_CallObserver_UnknownAloneIsNotPartial(t *testing.T) {
 	t.Parallel()
 	obs := &callObserver{}
 	obs.UsageUnknown()
-	got, reports := obs.result()
+	got, reports, _ := obs.result()
 	if reports != 0 {
 		t.Fatalf("reports=%d, want 0", reports)
 	}
@@ -627,7 +627,7 @@ func TestStabilize_CallObserver_UnknownAloneIsNotPartial(t *testing.T) {
 		t.Fatal("unknown with no reports must not mark partial result")
 	}
 	obs.Observed(newUsageReport(10, 5))
-	got, reports = obs.result()
+	got, reports, _ = obs.result()
 	if reports != 1 {
 		t.Fatalf("reports=%d, want 1", reports)
 	}

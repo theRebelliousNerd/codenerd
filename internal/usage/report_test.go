@@ -84,6 +84,27 @@ func TestRecord_PartialReportIsCountedAndVisible(t *testing.T) {
 	}
 }
 
+func TestRecord_ZeroLowerBoundRetainsIncompleteReport(t *testing.T) {
+	tracker, path := newTestTracker(t, WithEventLog())
+	observer := &recordingObserver{}
+	ctx := WithObserver(NewContext(t.Context(), tracker), observer)
+	report := Report{Model: "m", Provider: "openai", Operation: "chat", Usage: types.UsageMetadata{Partial: true}}
+	RecordFromContext(ctx, report)
+	if len(observer.reports) != 1 || observer.reports[0] != report {
+		t.Fatalf("observer received %+v, want one partial report", observer.reports)
+	}
+	if err := tracker.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	data := readUsageData(t, path)
+	if got := data.Aggregate.TotalProject; got.Total != 0 || got.PartialReports != 1 {
+		t.Fatalf("lost the partial report's uncertainty: %+v", got)
+	}
+	if len(data.Events) != 1 || !data.Events[0].Partial {
+		t.Fatalf("partial event was not retained: %+v", data.Events)
+	}
+}
+
 // A save that merges with another writer's file used to drop the cache
 // sub-counts: the per-field diff and add knew only input, output, total and
 // cost, so the first cross-process save erased cache traffic from usage.json.

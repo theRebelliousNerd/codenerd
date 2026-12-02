@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"codenerd/internal/atomicfile"
 )
@@ -295,6 +296,27 @@ func TestFlush_WhenClean_ShouldBeNoOp(t *testing.T) {
 	}
 }
 
+func TestSave_AnImmediateFlushDoesNotRewriteTheSameSnapshot(t *testing.T) {
+	tr, path := newTestTracker(t)
+	tr.Record(t.Context(), Report{Model: "gpt-4o", Usage: types.UsageMetadata{InputTokens: 10}})
+	if err := tr.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// A filesystem timestamp change makes a redundant replacement visible
+	// even when writes complete within one timestamp tick.
+	stamp := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.ModTime().Equal(stamp) {
+		t.Fatalf("Flush rewrote a snapshot already committed by Save: %v, %v", info, err)
+	}
+}
+
 // TestFlush_ShouldClearDirtyState verifies a second Flush does not rewrite.
 func TestFlush_ShouldClearDirtyState(t *testing.T) {
 	tr, _ := newTestTracker(t)
@@ -394,6 +416,7 @@ func TestTrack_ShouldRejectNegativeTokens(t *testing.T) {
 	tr.Record(ctx, Report{Model: "gpt-4o", Provider: "openai", Operation: "chat", Usage: types.UsageMetadata{InputTokens: -500, OutputTokens: 50}})
 	tr.Record(ctx, Report{Model: "gpt-4o", Provider: "openai", Operation: "chat", Usage: types.UsageMetadata{InputTokens: 100, OutputTokens: -50}})
 	tr.Record(ctx, Report{Model: "gpt-4o", Provider: "openai", Operation: "chat", Usage: types.UsageMetadata{InputTokens: -1, OutputTokens: -1}})
+	tr.Record(ctx, Report{Model: "gpt-4o", Provider: "openai", Operation: "chat", Usage: types.UsageMetadata{InputTokens: 10, OutputTokens: 5, TotalTokens: -1}})
 
 	if got := tr.Stats().TotalProject.Total; got != 150 {
 		t.Errorf("Total = %d, want 150 (negatives must be rejected)", got)
