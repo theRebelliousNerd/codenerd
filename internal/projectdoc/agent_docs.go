@@ -170,7 +170,14 @@ func nerdTwin(existing, body []byte) ([]byte, error) {
 		}
 		front = block
 	}
-	out := append(append(append([]byte(nil), front...), '\n'), body...)
+	separator := "\n"
+	if bytes.HasSuffix(front, []byte("\r\n")) {
+		separator = "\r\n"
+	}
+	out := make([]byte, 0, len(front)+len(separator)+len(body))
+	out = append(out, front...)
+	out = append(out, separator...)
+	out = append(out, body...)
 	if _, err := Parse(out); err != nil {
 		return nil, fmt.Errorf("generated nerd.md does not parse: %w", err)
 	}

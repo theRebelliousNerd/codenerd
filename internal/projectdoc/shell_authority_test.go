@@ -11,10 +11,14 @@ import (
 	"testing"
 
 	"codenerd/internal/types"
+
+	"github.com/kballard/go-shellquote"
 )
 
 func TestParseGitStep_RecognisesOnlyTheTwoSimpleSteps(t *testing.T) {
-	ws := "/work/repo"
+	ws := t.TempDir()
+	inside := filepath.ToSlash(filepath.Join(ws, "a.go"))
+	outside := filepath.ToSlash(filepath.Join(filepath.Dir(ws), "outside.go"))
 	ok := []struct {
 		name string
 		tool string
@@ -23,7 +27,7 @@ func TestParseGitStep_RecognisesOnlyTheTwoSimpleSteps(t *testing.T) {
 	}{
 		{"add", "run_command", map[string]any{"command": "git add a.go b/c.go"}, GitStep{Step: GitStepAdd, Paths: []string{"a.go", "b/c.go"}}},
 		{"add with --", "run_command", map[string]any{"command": "git add -- a.go"}, GitStep{Step: GitStepAdd, Paths: []string{"a.go"}}},
-		{"add absolute inside", "bash", map[string]any{"command": "git add /work/repo/a.go"}, GitStep{Step: GitStepAdd, Paths: []string{"a.go"}}},
+		{"add absolute inside", "bash", map[string]any{"command": shellquote.Join("git", "add", inside)}, GitStep{Step: GitStepAdd, Paths: []string{"a.go"}}},
 		{"add cleaned", "run_command", map[string]any{"command": "git add ./x/../a.go"}, GitStep{Step: GitStepAdd, Paths: []string{"a.go"}}},
 		{"add quoted name", "run_command", map[string]any{"command": `git add -- "my dir/a.go"`}, GitStep{Step: GitStepAdd, Paths: []string{"my dir/a.go"}}},
 		{"commit", "run_command", map[string]any{"command": `git commit -m "fix: x"`}, GitStep{Step: GitStepCommit}},
@@ -61,10 +65,12 @@ func TestParseGitStep_RecognisesOnlyTheTwoSimpleSteps(t *testing.T) {
 		{"add --all", "run_command", map[string]any{"command": "git add --all"}},
 		{"add -u", "run_command", map[string]any{"command": "git add -u a.go"}},
 		{"add -f", "run_command", map[string]any{"command": "git add -f a.go"}},
+		{"add backslash", "run_command", map[string]any{"command": `git add 'a\b.go'`}},
+		{"add mixed separators", "run_command", map[string]any{"command": `git add 'a/b\c.go'`}},
 		{"add glob", "run_command", map[string]any{"command": "git add *.go"}},
 		{"add pathspec magic", "run_command", map[string]any{"command": "git add ':(top)a.go'"}},
 		{"add outside", "run_command", map[string]any{"command": "git add ../x.go"}},
-		{"add absolute outside", "run_command", map[string]any{"command": "git add /etc/passwd"}},
+		{"add absolute outside", "run_command", map[string]any{"command": shellquote.Join("git", "add", outside)}},
 		{"add nothing", "run_command", map[string]any{"command": "git add"}},
 		{"commit -a", "run_command", map[string]any{"command": `git commit -a -m x`}},
 		{"commit --amend", "run_command", map[string]any{"command": `git commit --amend -m x`}},

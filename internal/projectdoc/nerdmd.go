@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -538,13 +539,25 @@ func (s *Spec) validateGenerators() error {
 			return fmt.Errorf("generators[%d] (id %q) declares no %q; a generator's writes must be named so they can be undone", i, id, "outputs")
 		}
 		for _, out := range g.Outputs {
-			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(out)))
-			if clean == "." || clean == "" || filepath.IsAbs(out) || clean == ".." || strings.HasPrefix(clean, "../") {
+			// Manifests move between hosts. Check both separators and Windows
+			// drive prefixes independently of the running host, while retaining
+			// the declared output's original spelling for the caller.
+			slash := strings.ReplaceAll(strings.TrimSpace(out), `\`, "/")
+			clean := path.Clean(slash)
+			if strings.HasPrefix(slash, "/") || generatorDrivePath(slash) || generatorDrivePath(clean) ||
+				clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 				return fmt.Errorf("generators[%d] (id %q) output %q is not a workspace-relative file", i, id, out)
 			}
 		}
 	}
 	return nil
+}
+
+// generatorDrivePath includes paths relative to a Windows drive's current
+// directory, which is not fixed by a workspace-relative manifest.
+func generatorDrivePath(name string) bool {
+	return len(name) >= 2 && name[1] == ':' &&
+		((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z'))
 }
 
 // validateGateExitCodes checks a gate's ok_exit_codes.

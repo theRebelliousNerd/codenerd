@@ -74,6 +74,16 @@ func readRel(t *testing.T, root, rel string) string {
 	return string(b)
 }
 
+func TestNerdTwinPreservesCheckedOutLineEndings(t *testing.T) {
+	const front = "---\r\nschema: nerd/v1\r\n---\r\n"
+	const body = "# Guidance\r\n\r\nKeep this text.\r\n"
+	checkedOut := front + "\r\n" + body
+	out, err := nerdTwin([]byte(checkedOut), []byte(body))
+	if err != nil || string(out) != checkedOut {
+		t.Fatalf("generated %q, want byte-identical checked-out content: %v", out, err)
+	}
+}
+
 func TestAgentDocTwins_GenerateKeepFrontmatterAndSkipMirrors(t *testing.T) {
 	root := gitWorkspace(t)
 	writeRel(t, root, "pkg/a/agents.md", "# A\r\n\r\nGuidance for a.\r\n")
