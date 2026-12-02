@@ -86,10 +86,8 @@ type SemanticMatch struct {
 // CORPUS STORE INTERFACES
 // =============================================================================
 
-// EmbeddedCorpusStore provides access to the baked-in intent corpus.
-// This store is read-only and loaded from the embedded database at startup.
-// An optional SQLite cache (cacheDB) persists embeddings between boots so
-// that static intent_definition texts are not re-embedded on every startup.
+// EmbeddedCorpusStore indexes canonical intent_definition facts queried from
+// the kernel. An optional workspace SQLite cache persists their embeddings.
 type EmbeddedCorpusStore struct {
 	mu         sync.RWMutex
 	embeddings map[string][]float32 // TextContent -> embedding vector
@@ -662,7 +660,7 @@ func (sc *SemanticClassifier) Close() error {
 // EMBEDDED CORPUS STORE IMPLEMENTATION
 // =============================================================================
 
-// NewEmbeddedCorpusStore loads the baked-in intent corpus.
+// NewEmbeddedCorpusStore creates an empty index for subsequent kernel hydration.
 func NewEmbeddedCorpusStore(dimensions int) (*EmbeddedCorpusStore, error) {
 	timer := logging.StartTimer(logging.CategoryPerception, "NewEmbeddedCorpusStore")
 	defer timer.Stop()

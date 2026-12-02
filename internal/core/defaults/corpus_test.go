@@ -65,9 +65,6 @@ func TestFileExists_PinsMissingAndPresent(t *testing.T) {
 }
 
 func TestEmbeddedCorpusFS_Readable(t *testing.T) {
-	if _, err := IntentCorpusDB.ReadDir("."); err != nil {
-		t.Fatalf("IntentCorpusDB.ReadDir failed: %v", err)
-	}
 	if _, err := PredicateCorpusDB.ReadDir("."); err != nil {
 		t.Fatalf("PredicateCorpusDB.ReadDir failed: %v", err)
 	}
@@ -90,23 +87,6 @@ func TestEmbeddedCorpusFS_Readable(t *testing.T) {
 	}
 	if !foundPlaceholder && !foundDB {
 		t.Fatalf("PromptCorpusDB embeds neither placeholder nor db, entries=%v", entries)
-	}
-	intentEntries, err := IntentCorpusDB.ReadDir(".")
-	if err != nil {
-		t.Fatalf("IntentCorpusDB.ReadDir failed: %v", err)
-	}
-	foundIntentPlaceholder := false
-	foundIntentDB := false
-	for _, e := range intentEntries {
-		switch e.Name() {
-		case "intent_corpus.db.placeholder":
-			foundIntentPlaceholder = true
-		case "intent_corpus.db":
-			foundIntentDB = true
-		}
-	}
-	if !foundIntentPlaceholder && !foundIntentDB {
-		t.Fatalf("IntentCorpusDB embeds neither placeholder nor db, entries=%v", intentEntries)
 	}
 }
 
