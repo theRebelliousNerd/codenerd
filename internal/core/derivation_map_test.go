@@ -96,10 +96,10 @@ func TestDerivationMap_ToyProgram(t *testing.T) {
 	}
 }
 
-// TestDerivationMap_DefaultCorpus builds the map over the embedded corpus
-// with the routing/world/policy ownership the manifests declare (copied here;
-// internal/core cannot import internal/shards).
-func TestDerivationMap_DefaultCorpus(t *testing.T) {
+// The routing/world/policy ownership is copied here from the manifests.
+// internal/core cannot import internal/shards.
+func derivationMapCorpusFixture(t testing.TB) (string, map[string]string, map[string]struct{}) {
+	t.Helper()
 	schemas, policy, err := DefaultCorpusText()
 	if err != nil {
 		t.Fatal(err)
@@ -114,8 +114,13 @@ func TestDerivationMap_DefaultCorpus(t *testing.T) {
 	shared := map[string]struct{}{
 		"user_intent": {}, "active_shard": {}, "current_time": {}, "executive_processed_intent": {},
 	}
+	return schemas + "\n" + policy, owners, shared
+}
+
+func TestDerivationMap_DefaultCorpus(t *testing.T) {
+	corpus, owners, shared := derivationMapCorpusFixture(t)
 	start := time.Now()
-	m, err := BuildDerivationMapWithConsumerRoutes(schemas+"\n"+policy, nil, owners, shared, nil, "cortex")
+	m, err := BuildDerivationMapWithConsumerRoutes(corpus, nil, owners, shared, nil, "cortex")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +137,16 @@ func TestDerivationMap_DefaultCorpus(t *testing.T) {
 	// internal/shards/shard_join_audit_test.go; this fixture only proves the
 	// parser and the fixpoint handle the full corpus.
 	t.Logf("corpus: %d predicates, %d split joins, %d blind negations", len(m.Presence), len(m.SplitJoins), len(m.BlindNegations))
+}
+
+func BenchmarkDerivationMap_DefaultCorpus(b *testing.B) {
+	corpus, owners, shared := derivationMapCorpusFixture(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := BuildDerivationMapWithConsumerRoutes(corpus, nil, owners, shared, nil, "cortex"); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 // A rule that fires everywhere is not therefore the same everywhere. Here

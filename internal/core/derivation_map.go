@@ -230,8 +230,11 @@ type parsedRule struct {
 	head      string
 	pos       []string
 	neg       []string
-	clause    string
+	clause    ast.Clause
 	aggregate bool
+	// The firing and read sets are frozen after their respective fixpoints.
+	fires Presence
+	reads map[string]struct{}
 }
 
 type fileChunk struct {
@@ -332,6 +335,7 @@ type derivationBuilder struct {
 	programEDB       map[string]struct{}
 	declSet          map[string]struct{}
 	rules            []parsedRule
+	rulesByHead      map[string][]int
 	derived          map[string]struct{}
 	presence         map[string]Presence
 	leafMemo         map[string]map[string]struct{}
@@ -544,7 +548,7 @@ func (b *derivationBuilder) collectUnit(file string, unit parse.SourceUnit) {
 			head:   head,
 			pos:    pos,
 			neg:    neg,
-			clause: clause.String(),
+			clause: clause,
 			// A do-transform reduces a whole relation; a let-only transform
 			// is a per-row computation.
 			aggregate: clause.Transform != nil && !clause.Transform.IsLetTransform(),
@@ -604,16 +608,22 @@ func (b *derivationBuilder) fixpoint() {
 	for changed := true; changed; {
 		changed = false
 		for _, r := range b.rules {
-			cur := AllPresence()
-			for _, p := range r.pos {
-				cur = cur.Meet(b.getPresence(p))
+			if b.presence[r.head].All {
+				continue
 			}
+			cur := positiveIntersection(b, r.pos)
 			joined := b.presence[r.head].Join(cur)
 			if !joined.Equals(b.presence[r.head]) {
 				b.presence[r.head] = joined
 				changed = true
 			}
 		}
+	}
+	b.rulesByHead = make(map[string][]int, len(b.derived))
+	for i := range b.rules {
+		r := &b.rules[i]
+		r.fires = positiveIntersection(b, r.pos)
+		b.rulesByHead[r.head] = append(b.rulesByHead[r.head], i)
 	}
 }
 
@@ -687,38 +697,46 @@ func (b *derivationBuilder) localityOf(p string) (adds, cuts map[string]struct{}
 	return adds, cuts
 }
 
-// ruleLocality is where a rule's facts differ from the uniform copy, in each
-// direction. A rule that fires in only some shards adds its facts there and
-// nowhere else. A rule that fires everywhere adds where a positive premise
-// adds or a negated one cuts, and cuts where a positive premise cuts or a
-// negated one adds.
-func (b *derivationBuilder) ruleLocality(r parsedRule) (adds, cuts map[string]struct{}) {
-	adds = make(map[string]struct{})
-	cuts = make(map[string]struct{})
-	union := func(into, from map[string]struct{}) {
-		for s := range from {
-			into[s] = struct{}{}
-		}
+// growRuleLocality adds a rule's contribution directly to the destination
+// sets. A rule that fires in only some shards adds its facts there. A rule
+// that fires everywhere adds where a positive premise adds or a negated one
+// cuts. In either case it cuts where a positive premise cuts or a negated
+// one adds. An omitted destination skips propagation in that direction.
+func (b *derivationBuilder) growRuleLocality(r parsedRule, adds, cuts map[string]struct{}) bool {
+	changed := false
+	if !r.fires.All {
+		changed = growShards(adds, r.fires.Shards)
+		adds = nil
 	}
 	for _, p := range r.pos {
 		a, c := b.localityOf(p)
-		union(adds, a)
-		union(cuts, c)
+		changed = growShards(adds, a) || changed
+		changed = growShards(cuts, c) || changed
 	}
 	for _, p := range r.neg {
 		a, c := b.localityOf(p)
-		union(adds, c)
-		union(cuts, a)
+		changed = growShards(adds, c) || changed
+		changed = growShards(cuts, a) || changed
 	}
-	if cur := positiveIntersection(b, r.pos); !cur.All {
-		adds = make(map[string]struct{}, len(cur.Shards))
-		union(adds, cur.Shards)
-	}
-	return adds, cuts
+	return changed
 }
 
-// localFixpoint computes adds and cuts for every derived predicate: the union
-// of its rules' ruleLocality, iterated to a fixpoint (recursive rules).
+func growShards(into, from map[string]struct{}) bool {
+	if into == nil {
+		return false
+	}
+	grew := false
+	for s := range from {
+		if _, ok := into[s]; !ok {
+			into[s] = struct{}{}
+			grew = true
+		}
+	}
+	return grew
+}
+
+// localFixpoint computes adds and cuts for every derived predicate, then
+// freezes the per-rule read sets used by diagnostics and query placement.
 func (b *derivationBuilder) localFixpoint() {
 	b.adds = make(map[string]map[string]struct{}, len(b.derived))
 	b.cuts = make(map[string]map[string]struct{}, len(b.derived))
@@ -726,41 +744,21 @@ func (b *derivationBuilder) localFixpoint() {
 		b.adds[p] = map[string]struct{}{}
 		b.cuts[p] = map[string]struct{}{}
 	}
-	grow := func(into, from map[string]struct{}) bool {
-		grew := false
-		for s := range from {
-			if _, ok := into[s]; !ok {
-				into[s] = struct{}{}
-				grew = true
-			}
-		}
-		return grew
-	}
 	for changed := true; changed; {
 		changed = false
 		for _, r := range b.rules {
-			adds, cuts := b.ruleLocality(r)
-			if grow(b.adds[r.head], adds) {
-				changed = true
-			}
-			if grow(b.cuts[r.head], cuts) {
-				changed = true
-			}
+			changed = b.growRuleLocality(r, b.adds[r.head], b.cuts[r.head]) || changed
 		}
 	}
-}
-
-// ruleReadShards is the smallest shard set whose facts cover everything a
-// rule derives: the shards it fires in when it fires in only some; else the
-// catch-all for the uniform copy plus every shard where its facts can be
-// added to it. A query reads a derived predicate there (queryTargets), so
-// those shards also need the rule's shared inputs (consumes).
-func (b *derivationBuilder) ruleReadShards(r parsedRule) map[string]struct{} {
-	adds, _ := b.ruleLocality(r)
-	if cur := positiveIntersection(b, r.pos); cur.All {
-		adds[b.catchAll] = struct{}{}
+	for i := range b.rules {
+		r := &b.rules[i]
+		if !r.fires.All {
+			r.reads = r.fires.Shards
+			continue
+		}
+		r.reads = map[string]struct{}{b.catchAll: {}}
+		b.growRuleLocality(*r, r.reads, nil)
 	}
-	return adds
 }
 
 func positiveIntersection(b *derivationBuilder, pos []string) Presence {
@@ -773,15 +771,17 @@ func positiveIntersection(b *derivationBuilder, pos []string) Presence {
 
 func (b *derivationBuilder) findings() (splits, blinds, incompleteNegs, partialAggs []RuleFinding) {
 	for _, r := range b.rules {
-		homes := b.homesFor(r.pos)
-		cur := positiveIntersection(b, r.pos)
-		if cur.IsEmpty() {
-			splits = append(splits, RuleFinding{File: r.file, Head: r.head, Clause: r.clause, Homes: homes})
+		if r.fires.IsEmpty() {
+			splits = append(splits, RuleFinding{File: r.file, Head: r.head, Clause: r.clause.String(), Homes: b.homesFor(r.pos)})
 			continue
 		}
-		blinds = append(blinds, b.blindsFor(r, homes, cur)...)
-		incompleteNegs = append(incompleteNegs, b.incompleteNegationsFor(r, homes, cur)...)
-		partialAggs = append(partialAggs, b.partialAggregatesFor(r, homes, cur)...)
+		if len(r.neg) == 0 && !r.aggregate {
+			continue
+		}
+		homes := b.homesFor(r.pos)
+		blinds = append(blinds, b.blindsFor(r, homes, r.fires)...)
+		incompleteNegs = append(incompleteNegs, b.incompleteNegationsFor(r, homes, r.fires)...)
+		partialAggs = append(partialAggs, b.partialAggregatesFor(r, homes)...)
 	}
 	return splits, blinds, incompleteNegs, partialAggs
 }
@@ -836,6 +836,9 @@ func (b *derivationBuilder) completeFixpoint() {
 		changed = false
 		for _, r := range b.rules {
 			cur := b.complete[r.head]
+			if cur.IsEmpty() {
+				continue
+			}
 			for _, q := range r.pos {
 				cur = cur.Meet(b.completeOf(q))
 			}
@@ -852,12 +855,12 @@ func (b *derivationBuilder) completeFixpoint() {
 // derive a part of, or a base predicate with program facts everywhere and
 // runtime rows in its owner alone. The shards a query
 // reads are the catch-all (for the copy every shard derives alike) and every
-// shard where the rule adds facts (ruleReadShards): a shard outside them may
+// shard where the rule adds facts: a shard outside them may
 // over-derive, but nothing looks there. A negated base fact owned elsewhere is
 // BlindNegations' job and is not repeated here.
 func (b *derivationBuilder) incompleteNegationsFor(r parsedRule, homes map[string]Presence, cur Presence) []RuleFinding {
 	var out []RuleFinding
-	reads := Presence{Shards: b.ruleReadShards(r)}
+	reads := Presence{Shards: r.reads}
 	for _, np := range r.neg {
 		if pr := b.getPresence(np); !pr.All && (cur.All || !cur.SubsetOf(pr)) {
 			continue // already a blind negation
@@ -865,7 +868,7 @@ func (b *derivationBuilder) incompleteNegationsFor(r parsedRule, homes map[strin
 		if reads.SubsetOf(b.completeOf(np)) {
 			continue
 		}
-		out = append(out, RuleFinding{File: r.file, Head: r.head, Clause: r.clause, Homes: homes, Negated: np})
+		out = append(out, RuleFinding{File: r.file, Head: r.head, Clause: r.clause.String(), Homes: homes, Negated: np})
 	}
 	return out
 }
@@ -873,20 +876,20 @@ func (b *derivationBuilder) incompleteNegationsFor(r parsedRule, homes map[strin
 // partialAggregatesFor reports a do-transform whose input a shard where its
 // head is read holds only part of: that shard counts or sums only the rows it
 // has, so the answer depends on which shard a query reaches.
-func (b *derivationBuilder) partialAggregatesFor(r parsedRule, homes map[string]Presence, cur Presence) []RuleFinding {
+func (b *derivationBuilder) partialAggregatesFor(r parsedRule, homes map[string]Presence) []RuleFinding {
 	if !r.aggregate {
 		return nil
 	}
 	var out []RuleFinding
 	seen := map[string]bool{}
-	reads := Presence{Shards: b.ruleReadShards(r)}
+	reads := Presence{Shards: r.reads}
 	for _, p := range r.pos {
 		if seen[p] {
 			continue
 		}
 		seen[p] = true
 		if !reads.SubsetOf(b.completeOf(p)) {
-			out = append(out, RuleFinding{File: r.file, Head: r.head, Clause: r.clause, Homes: homes, Incomplete: p})
+			out = append(out, RuleFinding{File: r.file, Head: r.head, Clause: r.clause.String(), Homes: homes, Incomplete: p})
 		}
 	}
 	return out
@@ -910,7 +913,7 @@ func (b *derivationBuilder) blindsFor(r parsedRule, homes map[string]Presence, c
 			continue
 		}
 		if cur.All || !cur.SubsetOf(pr) {
-			out = append(out, RuleFinding{File: r.file, Head: r.head, Clause: r.clause, Homes: homes, Negated: np})
+			out = append(out, RuleFinding{File: r.file, Head: r.head, Clause: r.clause.String(), Homes: homes, Negated: np})
 		}
 	}
 	return out
@@ -927,12 +930,12 @@ func (b *derivationBuilder) consumes() map[string]map[string]struct{} {
 		out[s] = make(map[string]struct{})
 	}
 	for _, r := range b.rules {
-		b.consumeRule(out, allShards, r)
+		b.consumeRule(out, r)
 	}
 	return out
 }
 
-func (b *derivationBuilder) consumeRule(out map[string]map[string]struct{}, allShards map[string]struct{}, r parsedRule) {
+func (b *derivationBuilder) consumeRule(out map[string]map[string]struct{}, r parsedRule) {
 	sharedInRule := b.sharedInRule(r)
 	if len(sharedInRule) == 0 {
 		return
@@ -947,11 +950,10 @@ func (b *derivationBuilder) consumeRule(out map[string]map[string]struct{}, allS
 			m[q] = struct{}{}
 		}
 	}
-	cur := positiveIntersection(b, r.pos)
-	if !cur.All {
+	if !r.fires.All {
 		// The rule fires only in these shards: each needs every shared
 		// input of the whole derivation chain.
-		for s := range cur.Shards {
+		for s := range r.fires.Shards {
 			add(s, sharedInRule)
 		}
 		return
@@ -961,8 +963,7 @@ func (b *derivationBuilder) consumeRule(out map[string]map[string]struct{}, allS
 	// A shard read for its local additions needs only what those additions
 	// join with (sharedForLocal), not the inputs of the uniform copy the
 	// catch-all already derives.
-	adds, _ := b.ruleLocality(r)
-	for s := range adds {
+	for s := range r.reads {
 		if s != b.catchAll {
 			add(s, b.sharedForLocal(r, s))
 		}
@@ -1038,10 +1039,8 @@ func (b *derivationBuilder) sharedLeaves(p string, out map[string]struct{}, stac
 	}
 	stack[p] = struct{}{}
 	local := make(map[string]struct{})
-	for _, r := range b.rules {
-		if r.head != p {
-			continue
-		}
+	for _, i := range b.rulesByHead[p] {
+		r := &b.rules[i]
 		for _, q := range r.pos {
 			b.sharedLeaves(q, local, stack)
 		}
@@ -1097,7 +1096,7 @@ func buildDerivationMap(policyText string, programFacts, starved map[string]stru
 	for _, r := range b.rules {
 		summaries = append(summaries, RuleSummary{
 			File: r.file, Head: r.head, Pos: r.pos, Neg: r.neg,
-			Fires: positiveIntersection(b, r.pos),
+			Fires: r.fires,
 		})
 	}
 	local := make(map[string]Presence, len(b.adds))
@@ -1123,7 +1122,7 @@ func buildDerivationMap(policyText string, programFacts, starved map[string]stru
 
 // queryTargets computes, per derived predicate, the smallest shard set a
 // query must visit to see every fact: the union over its rules of
-// ruleReadShards. A rule that fires everywhere contributes the catch-all for
+// their read sets. A rule that fires everywhere contributes the catch-all for
 // the copy every shard derives alike, and a shard beyond it only when a
 // premise's facts are local there. Presence answers "where can it exist";
 // QueryTargets answers "where must I look". delegate_task is why the catch-all
@@ -1134,7 +1133,7 @@ func buildDerivationMap(policyText string, programFacts, starved map[string]stru
 func (b *derivationBuilder) queryTargets() map[string]Presence {
 	out := make(map[string]Presence, len(b.derived))
 	for _, r := range b.rules {
-		contrib := Presence{Shards: b.ruleReadShards(r)}
+		contrib := Presence{Shards: r.reads}
 		if prev, ok := out[r.head]; ok {
 			out[r.head] = unionShards(prev.Shards, contrib.Shards)
 		} else {

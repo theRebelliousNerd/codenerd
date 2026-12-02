@@ -357,3 +357,24 @@ limits enforcer and the chat footer use it in place of `runtime.ReadMemStats`.
 
 `Fact.String` (`internal/types/types.go:141`) writes one buffer; its text is
 unchanged (`internal/types/fact_string_equiv_test.go`).
+
+## GAP-CORE-DERIVATION-MAP-STATIC-WORK
+
+After the presence fixpoint, every rule's firing set is stable. Locality,
+read targets, findings, and shared-input analysis may reuse that set.
+Compute the final read set once per rule, examine only rules with the
+requested head while tracing shared leaves, and render clause diagnostics
+only for actual findings. Preserve the exact derivation map and diagnostics
+for the embedded corpus and the existing shard analysis fixtures.
+
+The presence and locality passes keep the firing and read sets, and shared
+leaf discovery visits rule indexes for one head. Findings render the original
+AST only when a rule contributes a result (`internal/core/derivation_map.go:607`,
+`:705`, `:740`, `:772`, `:1023`). A byte-for-byte comparison of serialized
+maps matched for the ordinary corpus and an audit with a consumer replica.
+At two benchmark CPUs, the full-corpus benchmark allocated about 101.7 MB
+per build, down from 123.4 MB. Alternating eight-build runs at one benchmark
+CPU averaged 2.27 process CPU seconds, down from 2.64. Wall time varied
+under load.
+The existing two-second regression gate passed eight consecutive runs without
+a threshold change (`internal/core/derivation_map_test.go:119`, `:142`).
