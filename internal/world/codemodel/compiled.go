@@ -12,6 +12,7 @@ import (
 	"github.com/smacker/go-tree-sitter/cpp"
 	"github.com/smacker/go-tree-sitter/csharp"
 	"github.com/smacker/go-tree-sitter/java"
+	"github.com/smacker/go-tree-sitter/kotlin"
 	"github.com/smacker/go-tree-sitter/php"
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
@@ -55,6 +56,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return php.GetLanguage(), phpDeclarations
 	case LangSwift:
 		return swift.GetLanguage(), swiftDeclarations
+	case LangKotlin:
+		return kotlin.GetLanguage(), kotlinDeclarations
 	}
 	return nil, nil
 }
@@ -79,8 +82,11 @@ func parseCompiled(path, src string) *File {
 	defer tree.Close()
 	root := tree.RootNode()
 	f.Parsed = !root.HasError()
-	if f.Language == LangJava {
+	switch f.Language {
+	case LangJava:
 		f.Package = javaPackage(root, bytes)
+	case LangKotlin:
+		f.Package = kotlinPackage(root, bytes)
 	}
 	scan := compiledScan{file: f, source: bytes, classify: classify}
 	scan.walk(root, "")
