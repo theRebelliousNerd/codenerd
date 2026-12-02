@@ -28,7 +28,8 @@ knowledge-fill gate (internal/kbfill): each column a row should carry and does
 not, each table that should hold rows and is empty, and knowledge that is only
 templated placeholders. For each KB it also prints its knowledge by source and
 every knowledge source's last outcome that did not acquire (failed, empty,
-unavailable), so a source that did not deliver is visible. The same audit runs
+unavailable). Existing knowledge can survive a later unsuccessful attempt.
+Each database's report uses one read snapshot. The same audit runs
 over the embedded corpora in the repository's tests, against a baseline that
 may only shrink. Exits 1 when any gap is found.`,
 	Args: cobra.NoArgs,
@@ -81,24 +82,32 @@ func auditShardKBs(ctx context.Context, workspace string) (map[string]kbReport, 
 }
 
 func auditShardKB(ctx context.Context, db *sql.DB) (kbReport, error) {
-	gaps, err := kbfill.Audit(ctx, db, kbfill.ShardAgentKB)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return kbReport{}, fmt.Errorf("begin knowledge report: %w", err)
+	}
+	defer tx.Rollback()
+	gaps, err := kbfill.Audit(ctx, tx, kbfill.ShardAgentKB)
 	if err != nil {
 		return kbReport{}, err
 	}
-	bySource, err := atomsBySource(ctx, db)
+	bySource, err := atomsBySource(ctx, tx)
 	if err != nil {
 		return kbReport{}, err
 	}
-	outcomes, err := knowledge.Outcomes(ctx, db)
+	outcomes, err := knowledge.Outcomes(ctx, tx)
 	if err != nil {
 		return kbReport{}, fmt.Errorf("read acquisition outcomes: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return kbReport{}, fmt.Errorf("finish knowledge report: %w", err)
 	}
 	return kbReport{Gaps: gaps, AtomsBySource: bySource, Outcomes: outcomes}, nil
 }
 
 // atomsBySource counts a KB's knowledge rows by source family.
-func atomsBySource(ctx context.Context, db *sql.DB) (map[string]int, error) {
-	rows, err := db.QueryContext(ctx, `SELECT concept, content, COALESCE(source, '') FROM knowledge_atoms`)
+func atomsBySource(ctx context.Context, tx *sql.Tx) (map[string]int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT concept, content, COALESCE(source, '') FROM knowledge_atoms`)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
 			return map[string]int{}, nil

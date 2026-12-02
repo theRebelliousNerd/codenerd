@@ -136,7 +136,7 @@ func currentGaps(t *testing.T) []kbfill.Gap {
 		{"../core/defaults/intent_corpus.db", kbfill.IntentCorpus},
 		{buildShardAgentKB(t), kbfill.ShardAgentKB},
 	} {
-		found, err := kbfill.Audit(ctx, openReadOnly(t, target.path), target.spec)
+		found, err := auditInTransaction(ctx, openReadOnly(t, target.path), target.spec)
 		if err != nil {
 			t.Fatalf("audit %s: %v", target.spec.Name, err)
 		}
@@ -218,7 +218,7 @@ func TestAuditNamesAPlaceholderOnlyKB(t *testing.T) {
 		}
 	}
 	_ = kb.Close()
-	gaps, err := kbfill.Audit(context.Background(), openReadOnly(t, path), kbfill.ShardAgentKB)
+	gaps, err := auditInTransaction(context.Background(), openReadOnly(t, path), kbfill.ShardAgentKB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestAuditNamesEachKindOfGap(t *testing.T) {
 		"must_fill":    {},
 		"may_be_empty": {MayBeEmpty: "nothing writes it yet"},
 	}}
-	gaps, err := kbfill.Audit(context.Background(), db, spec)
+	gaps, err := auditInTransaction(context.Background(), db, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,4 +270,20 @@ func TestAuditNamesEachKindOfGap(t *testing.T) {
 	if strings.Join(keys, "|") != strings.Join(want, "|") {
 		t.Errorf("gaps = %v, want %v", keys, want)
 	}
+}
+
+func auditInTransaction(ctx context.Context, db *sql.DB, spec kbfill.Spec) ([]kbfill.Gap, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	gaps, err := kbfill.Audit(ctx, tx, spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return gaps, nil
 }

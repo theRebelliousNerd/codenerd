@@ -115,26 +115,9 @@ func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// Audit reports every gap in one read snapshot of db under spec, sorted by key.
-func Audit(ctx context.Context, db *sql.DB, spec Spec) ([]Gap, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, fmt.Errorf("begin knowledge audit: %w", err)
-	}
-	defer tx.Rollback()
-	gaps, err := AuditSnapshot(ctx, tx, spec)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("finish knowledge audit: %w", err)
-	}
-	return gaps, nil
-}
-
-// AuditSnapshot reports gaps inside the caller's existing read transaction.
-// Use it when other queries must describe the same SQLite revision.
-func AuditSnapshot(ctx context.Context, tx *sql.Tx, spec Spec) ([]Gap, error) {
+// Audit reports every gap, sorted by key, inside the caller's existing read
+// transaction. Other queries in that transaction describe the same SQLite revision.
+func Audit(ctx context.Context, tx *sql.Tx, spec Spec) ([]Gap, error) {
 	tables, err := auditedTables(ctx, tx)
 	if err != nil {
 		return nil, err

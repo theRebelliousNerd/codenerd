@@ -29,7 +29,7 @@ func TestAuditUsesSQLiteTableAndValueKinds(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	gaps, err := kbfill.Audit(t.Context(), db, kbfill.Spec{Name: "fixture"})
+	gaps, err := auditInTransaction(t.Context(), db, kbfill.Spec{Name: "fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func BenchmarkAuditRepresentativeKB(b *testing.B) {
 	spec := kbfill.Spec{Name: "benchmark"}
 	b.ReportAllocs()
 	for b.Loop() {
-		gaps, err := kbfill.Audit(b.Context(), db, spec)
+		gaps, err := auditInTransaction(b.Context(), db, spec)
 		if err != nil || len(gaps) != 0 {
 			b.Fatalf("audit = %v, %v", gaps, err)
 		}
@@ -107,14 +107,14 @@ func TestAuditUsesOneSQLiteRevision(t *testing.T) {
 	spec := kbfill.Spec{Name: "revision", Tables: map[string]kbfill.Table{
 		"a_trigger": {Filler: "commit_replacement(body)"},
 	}}
-	gaps, err := kbfill.Audit(t.Context(), reader, spec)
+	gaps, err := auditInTransaction(t.Context(), reader, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !updated || len(gaps) != 1 || gaps[0].Key() != "revision z_target.body never_written" {
 		t.Fatalf("audit during replacement = %v, replacement committed = %t", gaps, updated)
 	}
-	gaps, err = kbfill.Audit(t.Context(), reader, spec)
+	gaps, err = auditInTransaction(t.Context(), reader, spec)
 	if err != nil || len(gaps) != 0 {
 		t.Fatalf("audit after replacement = %v, %v", gaps, err)
 	}

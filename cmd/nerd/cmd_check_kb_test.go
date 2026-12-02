@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"codenerd/internal/kbfill"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 // check-kb names the unfilled fields of every shard-agent KB in the
@@ -87,5 +91,76 @@ func TestCheckKBReportsKnowledgeBySourceAndSourceOutcomes(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("check-kb output lacks %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestCheckKBReportUsesOneSQLiteRevision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	dsn := "file:" + filepath.ToSlash(path) + "?_journal_mode=WAL"
+	open := func(name string, checkpoint func(string) (string, error)) *sql.DB {
+		t.Helper()
+		driverName := "check-kb-" + name + ":" + path
+		sql.Register(driverName, &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+			return conn.RegisterFunc("audit_checkpoint", checkpoint, true)
+		}})
+		db, err := sql.Open(driverName, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+
+	writer := open("writer", func(body string) (string, error) { return body, nil })
+	if _, err := writer.Exec(`
+		CREATE TABLE a_checkpoint (body TEXT, generation TEXT GENERATED ALWAYS AS (audit_checkpoint(body)) VIRTUAL);
+		INSERT INTO a_checkpoint (body) VALUES ('checkpoint');
+		CREATE TABLE knowledge_atoms (concept TEXT, content TEXT, source TEXT);
+		INSERT INTO knowledge_atoms VALUES ('c', 'known content', '');
+		CREATE TABLE knowledge_acquisitions (source TEXT, subject TEXT, status TEXT, atoms INTEGER, detail TEXT);
+		INSERT INTO knowledge_acquisitions VALUES ('godoc', 'c', 'unavailable', 0, 'offline');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	committed := false
+	reader := open("reader", func(body string) (string, error) {
+		if !committed {
+			tx, err := writer.BeginTx(t.Context(), nil)
+			if err != nil {
+				return "", err
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(t.Context(), `UPDATE knowledge_atoms SET source = 'godoc/c@std';
+				UPDATE knowledge_acquisitions SET status = 'acquired', atoms = 1, detail = '';`); err != nil {
+				return "", err
+			}
+			if err := tx.Commit(); err != nil {
+				return "", err
+			}
+			committed = true
+		}
+		return body, nil
+	})
+	hasSourceGap := func(report kbReport) bool {
+		for _, gap := range report.Gaps {
+			if gap.Table == "knowledge_atoms" && gap.Column == "source" && gap.Kind == kbfill.GapNeverWritten {
+				return true
+			}
+		}
+		return false
+	}
+	report, err := auditShardKB(t.Context(), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !committed || !hasSourceGap(report) || report.AtomsBySource["(none)"] != 1 || len(report.Outcomes) != 1 || report.Outcomes[0].Status != "unavailable" {
+		t.Fatalf("report during update = %+v, update committed = %t", report, committed)
+	}
+	report, err = auditShardKB(t.Context(), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasSourceGap(report) || report.AtomsBySource["godoc"] != 1 || len(report.Outcomes) != 1 || report.Outcomes[0].Status != "acquired" {
+		t.Fatalf("report after update = %+v", report)
 	}
 }
