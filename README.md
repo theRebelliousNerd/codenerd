@@ -377,7 +377,7 @@ compilation: which atoms went in, and how long each stage took.
 
 ### 🌳 4 · CodeDOM: code is structure, not strings
 
-The model reads and edits code **structurally** (`internal/tools/codedom/`):
+The model reads and edits code **structurally** (`internal/tools/codedom/`). C, C++, C#, Java, and Rust support declaration lookup, exact source reads, and world-model indexing. [Language coverage and resolution limits](Docs/architecture/world/LANGUAGE-COVERAGE.md)
 
 ```
   internal/auth/user.go

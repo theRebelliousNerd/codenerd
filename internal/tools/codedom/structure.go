@@ -207,7 +207,7 @@ func FindSymbolTool() *tools.Tool {
 	return &tools.Tool{
 		Name:          "find_symbol",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral, tools.CategoryResearch},
-		Description: "Find declarations anywhere in the workspace -- Go, Python, TypeScript and JavaScript functions, methods, classes, components and hooks, and Mangle predicates -- with file, line span, kind, ref, rev, signature and doc line. " +
+		Description: "Find declarations across Go, Python, TypeScript/TSX, JavaScript/JSX, C, C++, C#, Java, Rust and Mangle. Results include source file, line span, declaration kind, ref and revision. " +
 			"Ask for one or several names at once (name: \"A|B|C\"), a regular expression over the name (pattern), and narrow by kind and path. Use this instead of grep to locate code.",
 		Category: tools.CategoryCode,
 		Priority: 95,
@@ -218,7 +218,7 @@ func FindSymbolTool() *tools.Tool {
 			Properties: map[string]tools.Property{
 				"name":    {Type: "string", Description: symbolQueryHelp + " Several names separated by | are looked up together."},
 				"pattern": {Type: "string", Description: "Regular expression over the declared name, e.g. ^Test(Parse|Load) or Provider$"},
-				"kind":    {Type: "string", Description: "Optional filter: function, method, hook, component, class, struct, interface, type, enum, namespace, const, var, decl, rule, fact"},
+				"kind":    {Type: "string", Description: "Optional filter: function, method, hook, component, class, struct, interface, type, enum, namespace, field, variant, const, var, decl, rule, fact"},
 				"path":    {Type: "string", Description: "Optional workspace-relative directory (searched recursively) or file to search within"},
 				"cursor":  {Type: "string", Description: cursorHelp},
 			},
