@@ -2,8 +2,6 @@ package autopoiesis
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -224,14 +222,13 @@ func (tc *ToolCompiler) Compile(ctx context.Context, tool *GeneratedTool) (*Comp
 	}
 
 	// Hash
-	binaryContent, err := os.ReadFile(outputPath)
+	binaryHash, err := hashGeneratedBinary(outputPath)
 	if err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("failed to read binary: %v", err))
 		return result, fmt.Errorf("failed to read compiled binary: %w", err)
 	}
 
-	hash := sha256.Sum256(binaryContent)
-	result.Hash = hex.EncodeToString(hash[:])
+	result.Hash = binaryHash
 	result.OutputPath = outputPath
 	result.Success = true
 	result.CompileTime = time.Since(start)

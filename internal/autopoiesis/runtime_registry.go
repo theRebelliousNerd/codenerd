@@ -3,8 +3,6 @@ package autopoiesis
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -264,11 +262,7 @@ func (r *RuntimeRegistry) Restore(toolsDir, compiledDir string) {
 		binaryPath := filepath.Join(compiledDir, entry.Name())
 
 		// Calculate hash
-		hash := ""
-		if content, err := os.ReadFile(binaryPath); err == nil {
-			h := sha256.Sum256(content)
-			hash = hex.EncodeToString(h[:])
-		}
+		hash, _ := hashGeneratedBinary(binaryPath)
 
 		registeredAt := time.Now()
 		if info, err := entry.Info(); err == nil {
@@ -339,12 +333,11 @@ func (rt *RuntimeTool) Execute(ctx context.Context, input string) (string, error
 	}
 	// The legacy wrapper still accepts arbitrary input strings.
 	if identity.BinaryHash == "" {
-		data, err := os.ReadFile(identity.BinaryPath)
+		digest, err := hashGeneratedBinary(identity.BinaryPath)
 		if err != nil {
 			return "", err
 		}
-		digest := sha256.Sum256(data)
-		identity.BinaryHash = hex.EncodeToString(digest[:])
+		identity.BinaryHash = digest
 	}
 	receipt := executeGeneratedBinary(ctx, identity, input)
 	if receipt.BackendError == nil {
@@ -396,12 +389,11 @@ func verifyGeneratedBinary(identity types.GeneratedToolIdentity) error {
 	if identity.Protocol != types.GeneratedStdinV1 && identity.Protocol != types.LegacyArgvV1 {
 		return fmt.Errorf("unknown tool protocol %q", identity.Protocol)
 	}
-	data, err := os.ReadFile(identity.BinaryPath)
+	digest, err := hashGeneratedBinary(identity.BinaryPath)
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256(data)
-	if identity.BinaryHash != hex.EncodeToString(digest[:]) {
+	if identity.BinaryHash != digest {
 		return fmt.Errorf("registered binary digest changed")
 	}
 	return nil

@@ -2,6 +2,8 @@ package autopoiesis
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"testing"
 )
@@ -62,7 +64,12 @@ func Execute(ctx context.Context, input string) (string, error) {
 	if res.OutputPath == "" || res.Hash == "" {
 		t.Errorf("expected output path and hash, got %+v", res)
 	}
-	if _, err := os.Stat(res.OutputPath); err != nil {
-		t.Errorf("compiled binary not found at %s: %v", res.OutputPath, err)
+	artifact, err := os.ReadFile(res.OutputPath)
+	if err != nil {
+		t.Fatalf("read compiled binary %s: %v", res.OutputPath, err)
+	}
+	digest := sha256.Sum256(artifact)
+	if want := hex.EncodeToString(digest[:]); res.Hash != want {
+		t.Errorf("compiled binary hash = %s, want %s", res.Hash, want)
 	}
 }

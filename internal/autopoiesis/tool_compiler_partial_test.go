@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"testing"
 )
@@ -47,7 +48,11 @@ func Execute(ctx context.Context, input string) (string, error) {
 		cmd.Stdin = bytes.NewReader(in)
 		var stdout bytes.Buffer
 		cmd.Stdout = &stdout
-		_ = cmd.Run()
+		runErr := cmd.Run()
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) {
+			t.Fatalf("expected an observed nonzero process exit for %q, got %v (stdout: %q)", input, runErr, stdout.String())
+		}
 		var env struct {
 			Output json.RawMessage `json:"output"`
 			Error  string          `json:"error"`
@@ -55,7 +60,7 @@ func Execute(ctx context.Context, input string) (string, error) {
 		if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
 			t.Fatalf("envelope %q: %v", stdout.String(), err)
 		}
-		return env.Output, env.Error, cmd.ProcessState.ExitCode()
+		return env.Output, env.Error, exitErr.ExitCode()
 	}
 
 	out, errText, code := run("text")
