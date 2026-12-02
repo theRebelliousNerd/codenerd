@@ -3,12 +3,13 @@ package kbfill_test
 import (
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"codenerd/internal/kbfill"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
 
 func TestAuditUsesSQLiteTableAndValueKinds(t *testing.T) {
@@ -66,5 +67,55 @@ func BenchmarkAuditRepresentativeKB(b *testing.B) {
 		if err != nil || len(gaps) != 0 {
 			b.Fatalf("audit = %v, %v", gaps, err)
 		}
+	}
+}
+
+func TestAuditUsesOneSQLiteRevision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.db")
+	dsn := "file:" + filepath.ToSlash(path) + "?_journal_mode=WAL"
+	writer, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.Exec(`
+		CREATE TABLE a_trigger (body TEXT);
+		INSERT INTO a_trigger VALUES ('initial');
+		CREATE TABLE z_target (body TEXT);
+		INSERT INTO z_target VALUES ('');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var updated bool
+	driverName := "kbfill-witness:" + path
+	sql.Register(driverName, &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+		return conn.RegisterFunc("commit_replacement", func(_ string) (int, error) {
+			if !updated {
+				if _, err := writer.Exec("UPDATE z_target SET body = 'committed'"); err != nil {
+					return 0, err
+				}
+				updated = true
+			}
+			return 0, nil
+		}, false)
+	}})
+	reader, err := sql.Open(driverName, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	spec := kbfill.Spec{Name: "revision", Tables: map[string]kbfill.Table{
+		"a_trigger": {Filler: "commit_replacement(body)"},
+	}}
+	gaps, err := kbfill.Audit(t.Context(), reader, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated || len(gaps) != 1 || gaps[0].Key() != "revision z_target.body never_written" {
+		t.Fatalf("audit during replacement = %v, replacement committed = %t", gaps, updated)
+	}
+	gaps, err = kbfill.Audit(t.Context(), reader, spec)
+	if err != nil || len(gaps) != 0 {
+		t.Fatalf("audit after replacement = %v, %v", gaps, err)
 	}
 }

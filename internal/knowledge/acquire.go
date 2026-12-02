@@ -377,8 +377,12 @@ func ensureAcquisitionsTable(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
+type queryContext interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // tableColumnSet names a table's columns; an absent table has none.
-func tableColumnSet(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+func tableColumnSet(ctx context.Context, db queryContext, table string) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return nil, fmt.Errorf("columns of %s: %w", table, err)
@@ -396,7 +400,8 @@ func tableColumnSet(ctx context.Context, db *sql.DB, table string) (map[string]b
 }
 
 // Outcomes reads a KB's recorded acquisition outcomes, by source then subject.
-func Outcomes(ctx context.Context, db *sql.DB) ([]Outcome, error) {
+// Pass a read transaction to include outcomes in a larger report's snapshot.
+func Outcomes(ctx context.Context, db queryContext) ([]Outcome, error) {
 	cols, err := tableColumnSet(ctx, db, "knowledge_acquisitions")
 	if err != nil {
 		return nil, err

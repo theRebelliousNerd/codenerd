@@ -115,16 +115,34 @@ func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-// Audit reports every gap in db under spec, sorted by key.
+// Audit reports every gap in one read snapshot of db under spec, sorted by key.
 func Audit(ctx context.Context, db *sql.DB, spec Spec) ([]Gap, error) {
-	tables, err := auditedTables(ctx, db)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin knowledge audit: %w", err)
+	}
+	defer tx.Rollback()
+	gaps, err := AuditSnapshot(ctx, tx, spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("finish knowledge audit: %w", err)
+	}
+	return gaps, nil
+}
+
+// AuditSnapshot reports gaps inside the caller's existing read transaction.
+// Use it when other queries must describe the same SQLite revision.
+func AuditSnapshot(ctx context.Context, tx *sql.Tx, spec Spec) ([]Gap, error) {
+	tables, err := auditedTables(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
 	var gaps []Gap
 	for _, name := range tables {
 		table, listed := spec.Tables[name]
-		cols, err := tableColumns(ctx, db, name)
+		cols, err := tableColumns(ctx, tx, name)
 		if err != nil {
 			return nil, err
 		}
@@ -159,7 +177,7 @@ func Audit(ctx context.Context, db *sql.DB, spec Spec) ([]Gap, error) {
 				args = append(args, &countsByColumn[i].empty)
 			}
 			query := "SELECT " + strings.Join(aggregates, ", ") + " FROM main." + quoteIdent(name)
-			if err := db.QueryRowContext(ctx, query).Scan(args...); err != nil {
+			if err := tx.QueryRowContext(ctx, query).Scan(args...); err != nil {
 				return nil, fmt.Errorf("audit %s: %w", name, err)
 			}
 			if rows == 0 {
@@ -208,8 +226,8 @@ func Audit(ctx context.Context, db *sql.DB, spec Spec) ([]Gap, error) {
 // auditedTables lists the ordinary tables of db: not SQLite's own, not a
 // virtual table (the sqlite-vec indexes), not a virtual table's shadow
 // tables.
-func auditedTables(ctx context.Context, db *sql.DB) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name`)
+func auditedTables(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("list tables: %w", err)
 	}
@@ -225,8 +243,8 @@ func auditedTables(ctx context.Context, db *sql.DB) ([]string, error) {
 	return names, rows.Err()
 }
 
-func tableColumns(ctx context.Context, db *sql.DB, table string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, "SELECT name FROM pragma_table_xinfo(?, 'main') WHERE hidden != 1", table)
+func tableColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT name FROM pragma_table_xinfo(?, 'main') WHERE hidden != 1", table)
 	if err != nil {
 		return nil, fmt.Errorf("columns of %s: %w", table, err)
 	}
