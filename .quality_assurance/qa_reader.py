@@ -10,31 +10,19 @@ Examples:
 import sys
 import os
 import glob
-import re
+from pathlib import Path
 
-# Fix Windows console encoding for emoji/unicode in QA docs
-sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+from _frontmatter import boolean, scalar_fields, split_frontmatter
 
 QA_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def parse_frontmatter(content):
-    """Extract YAML frontmatter as a dict."""
-    if not content.startswith("---"):
-        return {}, content
-    end = content.index("---", 3)
-    raw = content[3:end].strip()
-    body = content[end + 3:].lstrip("\n")
-    meta = {}
-    for line in raw.split("\n"):
-        if ":" in line:
-            k, v = line.split(":", 1)
-            v = v.strip()
-            if v == "true":
-                v = True
-            elif v == "false":
-                v = False
-            meta[k.strip()] = v
+    """Read the QA scalar metadata and preserve the Markdown body."""
+    lines, body = split_frontmatter(content)
+    meta = scalar_fields(lines)
+    if "remediated" in meta:
+        meta["remediated"] = boolean(meta["remediated"]) is True
     return meta, body
 
 
@@ -46,7 +34,7 @@ def main():
     files = sorted(glob.glob(os.path.join(QA_DIR, "**", "*.md"), recursive=True))
     all_files = []
     for fpath in files:
-        if "remediation" in fpath:
+        if "remediation" in Path(fpath).relative_to(QA_DIR).parts[:-1]:
             continue
         fname = os.path.basename(fpath)
         if fname in ("JOURNAL.md",):
@@ -124,4 +112,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # Windows consoles can otherwise fail when the journal contains Unicode.
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     main()

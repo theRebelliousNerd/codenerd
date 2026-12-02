@@ -1,7 +1,9 @@
 """Add YAML frontmatter to all QA boundary analysis files."""
 import os
 import glob
-from datetime import datetime
+from pathlib import Path
+
+from _frontmatter import atomic_write_text
 
 QA_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -29,17 +31,19 @@ updated = 0
 skipped = 0
 
 for fpath in files:
-    if "remediation" in fpath:
+    if "remediation" in Path(fpath).relative_to(QA_DIR).parts[:-1]:
         continue
     fname = os.path.basename(fpath)
     if fname == "JOURNAL.md" or fname == "add_frontmatter.py":
         continue
 
-    with open(fpath, "r", encoding="utf-8") as f:
+    with open(fpath, "r", encoding="utf-8", newline="") as f:
         content = f.read()
 
     # Skip if already has frontmatter
-    if content.startswith("---"):
+    prefix = "\ufeff" if content.startswith("\ufeff") else ""
+    body = content[len(prefix):]
+    if body.partition("\n")[0].rstrip() == "---":
         skipped += 1
         continue
 
@@ -53,8 +57,9 @@ for fpath in files:
         frontmatter += f"remediated_date: {remediated_date}\n"
     frontmatter += "---\n"
 
-    with open(fpath, "w", encoding="utf-8") as f:
-        f.write(frontmatter + content)
+    if body.partition("\n")[0].endswith("\r"):
+        frontmatter = frontmatter.replace("\n", "\r\n")
+    atomic_write_text(Path(fpath), prefix + frontmatter + body)
 
     updated += 1
     status = "REMEDIATED" if is_remediated else "pending"

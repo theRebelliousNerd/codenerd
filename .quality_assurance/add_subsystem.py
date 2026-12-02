@@ -2,6 +2,9 @@
 import os
 import re
 import glob
+from pathlib import Path
+
+from _frontmatter import atomic_write_text, scalar_fields, split_frontmatter
 
 QA_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -74,26 +77,28 @@ KEYWORD_MAP = {
 
 files = sorted(glob.glob(os.path.join(QA_DIR, "**", "*.md"), recursive=True))
 updated = 0
+keywords = sorted(KEYWORD_MAP, key=len, reverse=True)
 
 for fpath in files:
-    if "remediation" in fpath:
+    if "remediation" in Path(fpath).relative_to(QA_DIR).parts[:-1]:
         continue
     fname = os.path.basename(fpath)
     if fname in ("JOURNAL.md", "add_frontmatter.py", "add_subsystem.py"):
         continue
 
-    with open(fpath, "r", encoding="utf-8") as f:
+    with open(fpath, "r", encoding="utf-8", newline="") as f:
         content = f.read()
+    lines, body = split_frontmatter(content)
 
-    # Skip if already has subsystem
-    if "subsystem:" in content[:200]:
+    # This migration adds one field to existing frontmatter.
+    if lines is None or "subsystem" in scalar_fields(lines):
         continue
 
     # Determine subsystem from filename
     fname_lower = fname.lower()
     subsystem = None
     # Try longest keyword match first
-    for keyword in sorted(KEYWORD_MAP.keys(), key=len, reverse=True):
+    for keyword in keywords:
         if keyword in fname_lower:
             subsystem = KEYWORD_MAP[keyword]
             break
@@ -107,18 +112,10 @@ for fpath in files:
     if not subsystem:
         subsystem = "unknown"
 
-    # Insert subsystem into existing frontmatter
-    if content.startswith("---"):
-        # Find closing ---
-        end = content.index("---", 3)
-        front = content[3:end].rstrip()
-        rest = content[end:]
-        new_content = f"---\n{front}\nsubsystem: {subsystem}\n{rest}"
-    else:
-        new_content = content
-
-    with open(fpath, "w", encoding="utf-8") as f:
-        f.write(new_content)
+    newline = "\r\n" if content.partition("\n")[0].endswith("\r") else "\n"
+    prefix = "\ufeff" if content.startswith("\ufeff") else ""
+    new_content = f"{prefix}---{newline}{''.join(lines)}subsystem: {subsystem}{newline}---{newline}{body}"
+    atomic_write_text(Path(fpath), new_content)
 
     updated += 1
     print(f"  [{subsystem:15s}] {fname}")

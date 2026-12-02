@@ -1,5 +1,9 @@
 """Add YAML frontmatter to QA docs remediated in the 2026-05-28 session."""
 import os
+import sys
+from pathlib import Path
+
+from _frontmatter import atomic_write_text, split_frontmatter
 
 QA_DIR = os.path.dirname(os.path.abspath(__file__))
 REMEDIATED_DATE = "2026-05-28"
@@ -26,29 +30,38 @@ REMEDIATED = {
 }
 
 updated = 0
+failed = 0
 for rel, subsystem in REMEDIATED.items():
-    fpath = os.path.join(QA_DIR, rel)
-    if not os.path.exists(fpath):
+    path = Path(QA_DIR, rel)
+    if not path.is_file():
         print(f"  [MISSING] {rel}")
         continue
-    with open(fpath, "r", encoding="utf-8") as f:
-        content = f.read()
-    if content.startswith("---"):
-        # Already has frontmatter — replace
-        end = content.index("---", 3)
-        body = content[end + 3:].lstrip("\n")
-    else:
-        body = content
-    frontmatter = (
-        "---\n\n"
-        "remediated: true\n"
-        f"remediated_date: {REMEDIATED_DATE}\n"
-        f"subsystem: {subsystem}\n"
-        "---\n"
-    )
-    with open(fpath, "w", encoding="utf-8") as f:
-        f.write(frontmatter + body)
-    updated += 1
-    print(f"  [REMEDIATED] {rel}")
+    with path.open(encoding="utf-8", newline="") as source:
+        content = source.read()
+    lines, body = split_frontmatter(content)
+    prefix = "\ufeff" if content.startswith("\ufeff") else ""
+    if lines is None:
+        if content[len(prefix):].partition("\n")[0].rstrip() == "---":
+            print(f"  [UNCLOSED FRONTMATTER] {rel}", file=sys.stderr)
+            failed += 1
+            continue
+        body = body[len(prefix):]
+    newline = "\r\n" if content.partition("\n")[0].endswith("\r") else "\n"
+    owned = {"remediated", "remediated_date", "subsystem"}
+    retained = [line for line in (lines or []) if line.partition(":")[0].rstrip() not in owned]
+    updated_content = "".join([
+        f"{prefix}---{newline}",
+        *retained,
+        f"remediated: true{newline}",
+        f"remediated_date: {REMEDIATED_DATE}{newline}",
+        f"subsystem: {subsystem}{newline}",
+        f"---{newline}",
+        body,
+    ])
+    if updated_content != content:
+        atomic_write_text(path, updated_content)
+        updated += 1
+        print(f"  [REMEDIATED] {rel}")
 
 print(f"\nDone: {updated} files updated.")
+raise SystemExit(int(failed > 0))
