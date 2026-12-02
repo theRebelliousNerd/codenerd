@@ -975,6 +975,7 @@ type bootContext struct {
 	browserMgr            *browser.SessionManager
 	researchBrowser       *research.BrowserRuntime
 	scanner               *world.Scanner
+	rebuildWorldCache     bool
 	tracker               *usage.Tracker
 	projectDoc            *projectdoc.Document   // nerd.md, nil when absent or invalid
 	projectModuleDocs     []*projectdoc.Document // module nerd.md bodies retained for per-turn guidance injection, root excluded
@@ -1456,7 +1457,11 @@ func initKernel(bctx *bootContext) error {
 
 	loadedWorld := false
 	if bctx.localDB != nil {
-		if cached, err := bctx.localDB.LoadAllWorldFacts("fast"); err == nil && len(cached) > 0 {
+		cached, err := bctx.localDB.LoadAllWorldFacts("fast")
+		if errors.Is(err, store.ErrCorruptWorldCache) {
+			bctx.rebuildWorldCache = true
+			logging.Get(logging.CategoryBoot).Warn("rejecting cached world generation; source rebuild scheduled: %v", err)
+		} else if err == nil && len(cached) > 0 {
 			facts := make([]core.Fact, 0, len(cached))
 			for _, cf := range cached {
 				facts = append(facts, core.Fact{Predicate: cf.Predicate, Args: cf.Args})
@@ -1469,7 +1474,7 @@ func initKernel(bctx *bootContext) error {
 			}
 		}
 	}
-	if !loadedWorld {
+	if !loadedWorld && !bctx.rebuildWorldCache {
 		scanPath := filepath.Join(bctx.workspace, ".nerd", "mangle", "scan.mg")
 		if _, statErr := os.Stat(scanPath); statErr == nil {
 			if loadErr := bctx.kernel.LoadFactsFromFile(scanPath); loadErr != nil {
@@ -1502,7 +1507,10 @@ func refreshWorldModelAtBoot(bctx *bootContext) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := bctx.scanner.Refresh(ctx, bctx.workspace, bctx.localDB, bctx.kernel, world.IncrementalOptions{SkipWhenUnchanged: true})
+	res, err := bctx.scanner.Refresh(ctx, bctx.workspace, bctx.localDB, bctx.kernel, world.IncrementalOptions{
+		SkipWhenUnchanged: true,
+		Rebuild:           bctx.rebuildWorldCache,
+	})
 	if err != nil {
 		logging.Get(logging.CategoryBoot).Warn("world model refresh at boot failed: %v", err)
 		return

@@ -175,7 +175,19 @@ func parsedTarget(ctx context.Context, path, ref string) (*resolvedElement, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := requireStructuralEdits(re.model.Language); err != nil {
+		return nil, err
+	}
 	return re, nil
+}
+
+// requireStructuralEdits keeps read-only declaration models out of every
+// structural mutator, including idempotent/no-op outcomes.
+func requireStructuralEdits(lang string) error {
+	if codemodel.IsCompiledLang(lang) {
+		return fmt.Errorf("structural edits are unavailable for %s declaration models", lang)
+	}
+	return nil
 }
 
 // checkRevision refuses malformed preconditions with format guidance, and
@@ -632,6 +644,9 @@ func executeInsertElementOnce(ctx context.Context, args map[string]any) (string,
 		model, ok := codemodel.Parse(lf.rel, string(lf.data))
 		if !ok {
 			return "", fmt.Errorf("%s is not a file CodeDOM parses (Go, Mangle, Python, TypeScript, JavaScript or Markdown)", lf.rel)
+		}
+		if err := requireStructuralEdits(model.Language); err != nil {
+			return "", err
 		}
 		if position == "inside" {
 			return "", fmt.Errorf("position inside needs a section as the anchor, not end")

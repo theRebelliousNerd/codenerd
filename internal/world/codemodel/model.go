@@ -49,6 +49,8 @@ const (
 	KindClass     Kind = "class"
 	KindEnum      Kind = "enum"
 	KindNamespace Kind = "namespace"
+	KindField     Kind = "field"
+	KindVariant   Kind = "variant"
 
 	KindDecl  Kind = "decl"
 	KindRule  Kind = "rule"
@@ -73,6 +75,11 @@ const (
 	LangTSX        = "tsx"
 	LangJavaScript = "javascript"
 	LangMarkdown   = "markdown"
+	LangC          = "c"
+	LangCPP        = "cpp"
+	LangCSharp     = "csharp"
+	LangJava       = "java"
+	LangRust       = "rust"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -80,6 +87,16 @@ const (
 func IsScriptLang(lang string) bool {
 	switch lang {
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
+		return true
+	}
+	return false
+}
+
+// IsCompiledLang reports a tree-sitter language with declaration evidence
+// but without CodeDOM binding and structural-edit support.
+func IsCompiledLang(lang string) bool {
+	switch lang {
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust:
 		return true
 	}
 	return false
@@ -267,7 +284,11 @@ type SyntaxError struct {
 // file with none. Markdown has an element model but is not a code language:
 // ask IsMarkdownPath, or Parse, which accepts it.
 func LanguageOf(path string) string {
-	switch strings.ToLower(filepath.Ext(path)) {
+	ext := filepath.Ext(path)
+	if ext == ".C" || ext == ".H" {
+		return LangCPP
+	}
+	switch strings.ToLower(ext) {
 	case ".go":
 		return LangGo
 	case ".mg", ".dl", ".mangle":
@@ -280,6 +301,16 @@ func LanguageOf(path string) string {
 		return LangTSX
 	case ".js", ".mjs", ".cjs", ".jsx":
 		return LangJavaScript
+	case ".c", ".h":
+		return LangC
+	case ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++":
+		return LangCPP
+	case ".cs":
+		return LangCSharp
+	case ".java":
+		return LangJava
+	case ".rs":
+		return LangRust
 	}
 	return ""
 }
@@ -308,6 +339,8 @@ func Parse(path, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return ParseScript(path, src), true
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust:
+		return parseCompiled(path, src), true
 	}
 	return nil, false
 }
@@ -327,6 +360,8 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src), true
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust:
+		return parseCompiled(path, src), true
 	}
 	return nil, false
 }
@@ -372,6 +407,16 @@ func (f *File) NumberedLines(lo, hi int) string {
 	if text == "" && lo > hi {
 		return ""
 	}
+	return numberedText(text, lo, hi)
+}
+
+// NumberedElement renders just the declaration's span, including on lines
+// where another declaration begins or ends beside it.
+func (f *File) NumberedElement(e *Element) string {
+	return numberedText(f.Text(e), e.StartLine, e.EndLine)
+}
+
+func numberedText(text string, lo, hi int) string {
 	width := len(fmt.Sprint(hi))
 	var sb strings.Builder
 	for i, line := range strings.Split(text, "\n") {
@@ -447,6 +492,16 @@ func (f *File) Lookup(query string) []*Element {
 	}
 	if f.Language == LangMarkdown {
 		return f.lookupMarkdown(query)
+	}
+	if IsCompiledLang(f.Language) {
+		var matches []*Element
+		for i := range f.Elements {
+			e := &f.Elements[i]
+			if e.Name == query || compiledKeyBase(e.Key) == query {
+				matches = append(matches, e)
+			}
+		}
+		return matches
 	}
 	recv, name, qualified := splitReceiverQuery(query)
 	var out []*Element

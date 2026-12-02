@@ -69,6 +69,11 @@ func executeRepoint(ctx context.Context, args map[string]any) (string, error) {
 	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" {
 		return "", fmt.Errorf("from and to are required")
 	}
+	if file, _, ok := splitFileRef(from); ok {
+		if err := requireStructuralEdits(codemodel.LanguageOf(file)); err != nil {
+			return "", err
+		}
+	}
 	provider := optionalStructureProvider()
 	if provider == nil {
 		return "", fmt.Errorf("repoint needs the structure index, and none is registered in this process")
@@ -79,6 +84,9 @@ func executeRepoint(ctx context.Context, args map[string]any) (string, error) {
 	}
 	if len(fromSyms) != 1 {
 		return "", fmt.Errorf("from %q must name one element", from)
+	}
+	if err := requireStructuralEdits(codemodel.LanguageOf(fromSyms[0].File)); err != nil {
+		return "", err
 	}
 	if codemodel.IsScriptPath(fromSyms[0].File) {
 		return executeScriptRepoint(ctx, fromSyms[0], to, paths)

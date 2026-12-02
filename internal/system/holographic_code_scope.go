@@ -9,7 +9,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 )
@@ -58,8 +57,7 @@ func (h *HolographicCodeScope) Open(path string) error {
 	if err := h.scope.Open(path); err != nil {
 		return err
 	}
-	h.ensureDeepFacts(context.Background(), h.scope.GetInScopeFiles())
-	return nil
+	return h.ensureDeepFacts(context.Background(), h.scope.GetInScopeFiles())
 }
 
 // Refresh re-parses all in-scope files and ensures deep facts.
@@ -67,8 +65,7 @@ func (h *HolographicCodeScope) Refresh() error {
 	if err := h.scope.Refresh(); err != nil {
 		return err
 	}
-	h.ensureDeepFacts(context.Background(), h.scope.GetInScopeFiles())
-	return nil
+	return h.ensureDeepFacts(context.Background(), h.scope.GetInScopeFiles())
 }
 
 // Close clears the current scope.
@@ -108,9 +105,9 @@ func (h *HolographicCodeScope) RefreshWithRetry(maxRetries int) error {
 	return lastErr
 }
 
-func (h *HolographicCodeScope) ensureDeepFacts(ctx context.Context, paths []string) {
+func (h *HolographicCodeScope) ensureDeepFacts(ctx context.Context, paths []string) error {
 	if h.kernel == nil || len(paths) == 0 {
-		return
+		return nil
 	}
 
 	if h.localDB != nil {
@@ -119,15 +116,12 @@ func (h *HolographicCodeScope) ensureDeepFacts(ctx context.Context, paths []stri
 			if err != nil {
 				logging.Get(logging.CategoryWorld).Warn("Deep scan failed: %v", err)
 			}
-			return
+			return err
 		}
-		if len(res.RetractFacts) > 0 {
-			_ = h.kernel.RetractExactFactsBatch(res.RetractFacts)
+		if err := world.ApplyDeepResult(h.kernel, h.localDB, res); err != nil {
+			return fmt.Errorf("publish deep facts: %w", err)
 		}
-		if len(res.NewFacts) > 0 {
-			_ = h.kernel.LoadFacts(res.NewFacts)
-		}
-		return
+		return nil
 	}
 
 	// No LocalStore available (still keep deep facts consistent within this
@@ -138,7 +132,7 @@ func (h *HolographicCodeScope) ensureDeepFacts(ctx context.Context, paths []stri
 	defer h.mu.Unlock()
 
 	for _, fsPath := range paths {
-		if filepath.Ext(fsPath) != ".go" {
+		if !world.IsDeepMappablePath(fsPath) {
 			continue
 		}
 		info, err := os.Stat(fsPath)
@@ -174,4 +168,5 @@ func (h *HolographicCodeScope) ensureDeepFacts(ctx context.Context, paths []stri
 			facts:       newFacts,
 		}
 	}
+	return nil
 }

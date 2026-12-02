@@ -140,6 +140,12 @@ type aliasUse struct {
 // ParseScript parses a Python, TypeScript, TSX or JavaScript file. Imports
 // are resolved as if the source lived at path.
 func ParseScript(path, src string) *File {
+	lang := LanguageOf(path)
+	if !IsScriptLang(lang) {
+		err := fmt.Errorf("%s is not a supported script path", path)
+		return &File{Path: path, Language: lang, Source: Normalize(src), Err: err,
+			Errors: []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}}
+	}
 	return parseScriptAt(path, path, "", src)
 }
 

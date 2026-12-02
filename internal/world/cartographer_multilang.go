@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -32,14 +33,17 @@ import (
 // so nothing can slice a function body out of a file, and it records no call
 // edges at all.
 
-// deepMappableExt reports whether the Cartographer can deep-map a file, i.e.
-// whether MapFile will produce code_defines/code_calls for it.
+// IsDeepMappablePath reports whether the Cartographer can map the file.
+func IsDeepMappablePath(path string) bool {
+	return deepMappableExt(filepath.Ext(path))
+}
+
 func deepMappableExt(ext string) bool {
 	switch strings.ToLower(ext) {
 	case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs":
 		return true
 	}
-	return false
+	return compiledWorldLanguage("source" + ext)
 }
 
 // tsParserSet lazily holds one tree-sitter parser per language. Parsers are not
@@ -93,6 +97,10 @@ func (c *Cartographer) mapNonGoFile(fsPath, factPath, lang string) ([]core.Fact,
 	if err != nil {
 		return nil, err
 	}
+	return c.mapNonGoSnapshot(fsPath, factPath, lang, content)
+}
+
+func (c *Cartographer) mapNonGoSnapshot(fsPath, factPath, lang string, content []byte) ([]core.Fact, error) {
 	parser := c.parsers.get(lang)
 	if parser == nil {
 		return nil, nil
@@ -113,6 +121,9 @@ func (c *Cartographer) mapNonGoFile(fsPath, factPath, lang string) ([]core.Fact,
 	m.walk(tree.RootNode(), "")
 
 	facts := m.facts
+	if lang == "rust" && compiledWorldLanguage(factPath) {
+		facts = append(facts, compiledDeepFacts(factPath, content)...)
+	}
 	// Data flow is an enhancement: a failure there must not lose the symbols.
 	if c.dataFlowExtractor != nil {
 		if dataFlow, dfErr := c.dataFlowExtractor.ExtractDataFlowForLanguage(fsPath, lang); dfErr == nil {

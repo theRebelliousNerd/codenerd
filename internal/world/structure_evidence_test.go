@@ -14,14 +14,13 @@ import (
 // The structure-evidence audit's witnesses at the index
 // (Docs/audits/structure-coverage-and-refactor-preconditions.md, S1, S2, S4).
 
-// failReads makes structReadFile fail for paths ending in suffix while the
-// test runs.
-func failReads(t *testing.T, suffix string) *int {
+// failReads fails one source observer for paths ending in suffix.
+func failReads(t *testing.T, reader *func(string) ([]byte, error), suffix string) *int {
 	t.Helper()
 	var mu sync.Mutex
 	hits := new(int)
-	orig := structReadFile
-	structReadFile = func(name string) ([]byte, error) {
+	orig := *reader
+	*reader = func(name string) ([]byte, error) {
 		if strings.HasSuffix(filepath.ToSlash(name), suffix) {
 			mu.Lock()
 			*hits++
@@ -30,7 +29,7 @@ func failReads(t *testing.T, suffix string) *int {
 		}
 		return orig(name)
 	}
-	t.Cleanup(func() { structReadFile = orig })
+	t.Cleanup(func() { *reader = orig })
 	return hits
 }
 
@@ -103,8 +102,7 @@ func TestStructureEvidence_UnreadableFileKeepsItsLastObservation(t *testing.T) {
 	}
 }
 
-// S1: the hash pass succeeds, then the parse read of the changed file fails.
-// Before, the entry was deleted as if the file were gone.
+// S1: a known path cannot be read during refresh. Its last observation survives.
 func TestStructureEvidence_ParseReadFailureIsNotDisappearance(t *testing.T) {
 	root, idx := newStructFixture(t)
 	ctx := context.Background()
@@ -112,7 +110,7 @@ func TestStructureEvidence_ParseReadFailureIsNotDisappearance(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeStructFile(t, root, "lib/lib.go", "package lib\n\n// Build makes an engine.\nfunc Build() int { return 2 }\n")
-	failReads(t, "lib/lib.go")
+	failReads(t, &structRefreshReadFile, "lib/lib.go")
 	syms, stats, err := idx.FindSymbol(ctx, SymbolFilter{Names: []string{"Build"}})
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +131,7 @@ func TestStructureEvidence_UsesReportsUnreadableAndUnparsableCandidates(t *testi
 	if _, err := idx.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}
-	hits := failReads(t, "app/app.go")
+	hits := failReads(t, &structReadFile, "app/app.go")
 	_, uses, stats, err := idx.Uses(ctx, "lib.Build")
 	if err != nil {
 		t.Fatal(err)
@@ -241,5 +239,69 @@ func TestStructureEvidence_UsesNamesSecretPathExclusionAsADeficit(t *testing.T) 
 	}
 	if strings.Contains(stats.Deficits[0].Reason, "hidden.go") || strings.Contains(stats.Deficits[0].Reason, ".env") {
 		t.Fatalf("the deficit must not name the secret path: %q", stats.Deficits[0].Reason)
+	}
+}
+
+func TestStructureRefresh_CancellationKeepsPreviousGeneration(t *testing.T) {
+	root := t.TempDir()
+	path := writeStructFile(t, root, "p.go", "package fixture\nfunc Old() {}\n")
+	removed := writeStructFile(t, root, "gone.go", "package fixture\nfunc Gone() {}\n")
+	idx := NewStructureIndex(root)
+	before, err := idx.Refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(removed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("package fixture\nfunc New() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	orig := structRefreshReadFile
+	structRefreshReadFile = func(name string) ([]byte, error) {
+		body, err := orig(name)
+		if name == path {
+			cancel()
+		}
+		return body, err
+	}
+	t.Cleanup(func() { structRefreshReadFile = orig })
+	if _, err := idx.Refresh(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled refresh returned %v", err)
+	}
+	if idx.generation != before.Generation || idx.files["gone.go"] == nil || idx.files["p.go"].symbols[0].Key != "Old" {
+		t.Fatalf("canceled refresh published generation %d (want %d): %v", idx.generation, before.Generation, idx.files)
+	}
+	after, err := idx.Refresh(context.Background())
+	if err != nil || after.Generation <= before.Generation || idx.files["gone.go"] != nil || idx.files["p.go"].symbols[0].Key != "New" {
+		t.Fatalf("next complete refresh did not publish the new tree: %+v, %v", after, err)
+	}
+}
+
+func TestStructureFindTextWithholdsHitsFromChangedSource(t *testing.T) {
+	root := t.TempDir()
+	path := writeStructFile(t, root, "p.go", "package fixture\nfunc Old() string { return \"needle\" }\n")
+	idx := NewStructureIndex(root)
+	const changed = "package fixture\nfunc New() string { return \"needle\" }\n"
+	orig := structReadFile
+	structReadFile = func(name string) ([]byte, error) {
+		if name == path {
+			return []byte(changed), nil
+		}
+		return orig(name)
+	}
+	t.Cleanup(func() { structReadFile = orig })
+	hits, stats, err := idx.FindText(context.Background(), "needle", "strings", "p.go")
+	if err != nil || len(hits) != 0 || !hasDeficit(stats, "p.go") {
+		t.Fatalf("mixed-generation text became evidence: hits=%+v deficits=%+v err=%v", hits, stats.Deficits, err)
+	}
+	if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hits, stats, err = idx.FindText(context.Background(), "needle", "strings", "p.go")
+	if err != nil || len(hits) != 1 || hits[0].Ref != "./New" || len(stats.Deficits) != 0 {
+		t.Fatalf("current generation text not found: hits=%+v deficits=%+v err=%v", hits, stats.Deficits, err)
 	}
 }

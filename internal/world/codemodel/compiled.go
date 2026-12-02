@@ -1,0 +1,254 @@
+package codemodel
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	sitter "github.com/smacker/go-tree-sitter"
+	cgrammar "github.com/smacker/go-tree-sitter/c"
+	"github.com/smacker/go-tree-sitter/cpp"
+	"github.com/smacker/go-tree-sitter/csharp"
+	"github.com/smacker/go-tree-sitter/java"
+	"github.com/smacker/go-tree-sitter/rust"
+)
+
+// A dialect describes a declaration node without resolving names. Descend
+// admits its member body as a new owner scope. An empty kind with Descend
+// admits a scope without claiming that the owner is a new declaration.
+type compiledDecl struct {
+	name      *sitter.Node
+	kind      Kind
+	body      *sitter.Node
+	span      *sitter.Node
+	qualifier string
+	descend   bool
+	exported  bool
+}
+
+type compiledClassifier func(*sitter.Node, []byte) []compiledDecl
+
+func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
+	switch lang {
+	case LangC:
+		return cgrammar.GetLanguage(), cCompiledDecls
+	case LangCPP:
+		return cpp.GetLanguage(), cppCompiledDecls
+	case LangCSharp:
+		return csharp.GetLanguage(), csharpCompiledDecls
+	case LangJava:
+		return java.GetLanguage(), javaCompiledDecls
+	case LangRust:
+		return rust.GetLanguage(), rustCompiledDecls
+	}
+	return nil, nil
+}
+
+func parseCompiled(path, src string) *File {
+	src = Normalize(src)
+	f := &File{Path: path, Language: LanguageOf(path), Source: src}
+	grammar, classify := compiledGrammar(f.Language)
+	parser := sitter.NewParser()
+	defer parser.Close()
+	parser.SetLanguage(grammar)
+	bytes := []byte(src)
+	tree, err := parser.ParseCtx(context.Background(), nil, bytes)
+	if err != nil || tree == nil {
+		if err == nil {
+			err = fmt.Errorf("parser returned no tree")
+		}
+		f.Err = err
+		f.Errors = []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}
+		return f
+	}
+	defer tree.Close()
+	root := tree.RootNode()
+	f.Parsed = !root.HasError()
+	if f.Language == LangJava {
+		f.Package = javaPackage(root, bytes)
+	}
+	scan := compiledScan{file: f, source: bytes, classify: classify}
+	scan.walk(root, "")
+	if !f.Parsed {
+		scan.errors(root)
+		if len(f.Errors) == 0 {
+			f.Errors = append(f.Errors, SyntaxError{Line: 1, Column: 1, Msg: "unrecognized syntax"})
+		}
+		f.Err = fmt.Errorf("syntax error at %d:%d: %s", f.Errors[0].Line, f.Errors[0].Column, f.Errors[0].Msg)
+	}
+	sort.SliceStable(f.Elements, func(i, j int) bool {
+		if f.Elements[i].Start != f.Elements[j].Start {
+			return f.Elements[i].Start < f.Elements[j].Start
+		}
+		return f.Elements[i].NameStart < f.Elements[j].NameStart
+	})
+	counts := make(map[string]int)
+	for _, e := range f.Elements {
+		counts[e.Key]++
+	}
+	ordinals := make(map[string]int)
+	for i := range f.Elements {
+		e := &f.Elements[i]
+		if counts[e.Key] > 1 {
+			ordinals[e.Key]++
+			e.Key += "#" + strconv.Itoa(ordinals[e.Key])
+		}
+	}
+	return f
+}
+
+func compiledKeyBase(key string) string {
+	if i := strings.LastIndexByte(key, '#'); i >= 0 {
+		if _, err := strconv.Atoi(key[i+1:]); err == nil {
+			return key[:i]
+		}
+	}
+	return key
+}
+
+type compiledScan struct {
+	file     *File
+	source   []byte
+	classify compiledClassifier
+}
+
+func compiledOwner(owner, name string) string {
+	if owner == "" {
+		return name
+	}
+	return owner + "." + name
+}
+
+func (s *compiledScan) walk(n *sitter.Node, owner string) {
+	decls := s.classify(n, s.source)
+	if len(decls) == 0 {
+		switch n.Type() {
+		case "source_file", "translation_unit", "compilation_unit", "program", "declaration_list",
+			"field_declaration_list", "class_body", "interface_body", "enum_body", "enum_variant_list", "enumerator_list",
+			"enum_body_declarations", "annotation_type_body", "record_body",
+			"template_declaration", "linkage_specification", "export_declaration",
+			"preproc_if", "preproc_ifdef", "preproc_else", "preproc_elif", "preproc_elifdef",
+			"foreign_mod_item":
+			s.walkChildren(n, owner)
+		}
+		return
+	}
+	for _, d := range decls {
+		if d.name == nil {
+			if d.descend && d.body != nil {
+				scope := owner
+				if d.qualifier != "" {
+					scope = compiledOwner(owner, d.qualifier)
+				}
+				s.walkChildren(d.body, scope)
+			}
+			continue
+		}
+		if d.name.IsMissing() || d.name.HasError() {
+			continue
+		}
+		name := d.name.Content(s.source)
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		parent := owner
+		if d.qualifier != "" {
+			parent = d.qualifier
+		}
+		keyName := strings.ReplaceAll(name, "::", ".")
+		if d.kind == KindNamespace {
+			keyName = compiledNamespaceKey(name)
+		}
+		key := compiledOwner(parent, keyName)
+		if d.kind != "" && !n.HasError() {
+			s.add(n, d, name, key, parent)
+		}
+		if d.descend && d.body != nil {
+			s.walk(d.body, key)
+		}
+	}
+}
+
+func (s *compiledScan) walkChildren(n *sitter.Node, owner string) {
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		child := n.NamedChild(i)
+		s.walk(child, owner)
+		if child.Type() == "file_scoped_namespace_declaration" && !child.HasError() {
+			if name := child.ChildByFieldName("name"); name != nil {
+				owner = compiledNamespaceKey(name.Content(s.source))
+			}
+		}
+	}
+}
+
+func compiledNamespaceKey(name string) string {
+	parts := strings.Split(strings.ReplaceAll(name, "::", "."), ".")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return strings.Join(parts, ".")
+}
+
+func (s *compiledScan) add(n *sitter.Node, d compiledDecl, name, key, owner string) {
+	if d.span != nil {
+		n = d.span
+	}
+	start, end := int(n.StartByte()), int(n.EndByte())
+	sigEnd := end
+	if d.body != nil && d.body.StartByte() > n.StartByte() {
+		sigEnd = int(d.body.StartByte())
+	}
+	f := s.file
+	f.Elements = append(f.Elements, Element{
+		Key: key, Name: name, Receiver: owner, Kind: d.kind,
+		Start: start, End: end, UnitStart: start, UnitEnd: end,
+		NameStart: int(d.name.StartByte()), NameEnd: int(d.name.EndByte()),
+		StartLine: f.LineOf(start), EndLine: f.LineOf(max(start, end-1)),
+		DeclLine:  f.LineOf(int(d.name.StartByte())),
+		Signature: strings.Join(strings.Fields(f.Source[start:sigEnd]), " "),
+		Revision:  Revision(f.Source[start:end]), Exported: d.exported,
+	})
+}
+
+func (s *compiledScan) errors(n *sitter.Node) {
+	if n.IsError() || n.IsMissing() {
+		start, end := int(n.StartByte()), int(n.EndByte())
+		p := n.StartPoint()
+		msg := "unrecognized syntax"
+		if n.IsMissing() {
+			msg = "missing " + n.Type()
+		}
+		s.file.Errors = append(s.file.Errors, SyntaxError{Line: int(p.Row) + 1, Column: int(p.Column) + 1, Msg: msg})
+		s.file.Elements = append(s.file.Elements, Element{
+			Key: "syntax_error@" + strconv.Itoa(start), Kind: KindSyntaxError,
+			Start: start, End: end, UnitStart: start, UnitEnd: end,
+			StartLine: int(p.Row) + 1, DeclLine: int(p.Row) + 1, EndLine: s.file.LineOf(max(start, end-1)),
+			Err: msg, Revision: Revision(s.file.Source[start:end]),
+		})
+		return
+	}
+	if n.HasError() {
+		for i := 0; i < int(n.ChildCount()); i++ {
+			s.errors(n.Child(i))
+		}
+	}
+}
+
+// compiledHasModifier reads a grammar-owned modifier node, never the method
+// body or a comment which happens to name a keyword.
+func compiledHasModifier(n *sitter.Node, modifier string) bool {
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		child := n.NamedChild(i)
+		if child.Type() != "modifiers" && child.Type() != "visibility_modifier" {
+			continue
+		}
+		for j := 0; j < int(child.ChildCount()); j++ {
+			if child.Child(j).Type() == modifier {
+				return true
+			}
+		}
+	}
+	return false
+}

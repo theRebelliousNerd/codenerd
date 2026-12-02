@@ -114,3 +114,11 @@ Cortex cache identity must bind all normalized effective configuration that chan
 | GAP-SYSTEM-CACHE-EFFECTIVE-CONFIG | Complete effective boot configuration identity | `newCortexIdentity` hashes canonical validated `UserConfig` and credential values; `getOrBootCortexWithConfig` passes that same snapshot into boot (`internal/system/factory.go:102-142`, `:287-382`). | Required contract above | P1 | Implemented; focused tests passed; aggregate verification pending | Existing package interfaces | Two same-workspace calls with changed execution policy or configured provider key boot twice; equivalent normalized inputs reuse; identity serialization and diagnostics contain no credentials. |
 
 **Verified current:** provider-key, Context7-environment, execution-policy, canonical-config reuse/secret-redaction, and invalid-config regressions pass (`internal/system/factory_effective_identity_test.go:14`, `:40`, `:67`, `:93`, `:145`). The full `internal/system` suite and `internal/shards/system` suite pass. Race and broader aggregate verification remain pending; canonicalization conservatively distinguishes some equivalent explicit-versus-default representations.
+
+### GAP-SYSTEM-CORRUPT-WORLD-BOOT
+
+A corrupt SQLite world generation does not qualify either warm hydration or a
+legacy scan-file fallback. Boot schedules a full source-backed world rebuild
+instead of accepting an unchanged file manifest. The boot refresh route
+(`internal/system/factory.go:1499`) is covered by a corrupt SQLite generation
+and unchanged source manifest (`internal/system/factory_world_refresh_test.go:77`).

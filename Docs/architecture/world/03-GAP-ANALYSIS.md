@@ -261,3 +261,79 @@ system package passed. Preserve existing world source freshness; fixture scan
 timings are recorded in orient's
 [`GAP-ORIENT-23`](../orient/03-GAP-ANALYSIS.md) evidence and do not qualify
 large-repository cost.
+
+| Gap | Former behavior | Required exit | State |
+|---|---|---|---|
+| GAP-WORLD-STRUCTURE-READ-IDENTITY | Refresh hashed and parsed separate reads, and could publish after cancellation. Module directives were extracted by line prefix. | Cold, changed, and warm refresh show one read, one read, and no trusted re-reads respectively. Canceled generation retains prior evidence. Module blocks and quoted paths resolve to one import identity. | Closed with package verification |
+| GAP-WORLD-STRUCTURE-REFERENCE-IDENTITY | Go call matching treated a matching import suffix and same-directory external test packages as exact. Deletion-only refresh left duplicate qualifiers on surviving elements. | Caller/callee fixtures isolate a local module import from a same-suffix external import and same-directory external tests. Deletion-only refresh restores the unique ref without reparsing. | Closed with package verification |
+| GAP-WORLD-STRUCTURE-TEXT-GENERATION | FindText could label fresh lines with prior declarations. Ref updates mutated snapshots already in use by parallel queries. | A changed query read leaves a coverage deficit without mismatched refs. A held old file record retains its qualified refs after a later refresh. | Closed with package verification |
+
+### GAP-WORLD-CORRUPT-CACHE-REBUILD
+
+When boot rejects the cached world generation, the scanner must rebuild from
+the current source census even when the file manifest shows no changes.
+Publish a complete replacement fast cache after a successful scan. Invalid
+per-file caches cannot qualify a deep reuse or declaration comparison.
+If refreshing a live kernel finds corrupt prior fast facts needed for retraction,
+replace the fast generation using the same full source census.
+The complete write uses the fast snapshot replacement route
+(`internal/world/persist.go:33`), witnessed from the boot entry point
+(`internal/system/factory_world_refresh_test.go:77`).
+
+### GAP-WORLD-CORRUPT-DEEP-RETRACTIONS
+
+An on-demand deep scan that encounters corrupt prior identities must withhold
+previously loaded Cartographer facts that lack support in the repaired cache.
+The recovery may use exact live EDB rows and surviving typed cache rows. It
+must not admit an unaffected cached fact that was absent from the kernel or
+infer file ownership from a caller symbol alone.
+
+The on-demand publication path applies a single kernel transaction
+(`internal/world/deep_scan.go:211`). Its recovery compares typed live EDB
+against current support (`:237`). Ordinary refresh also uses the same repair
+for corrupted prior sibling rows (`internal/world/refresh.go:101`). The live
+Holographic regression exercises a replaced call, an unaffected loaded call,
+and an unrelated cache-only row (`internal/system/deep_corruption_recovery_test.go:12`).
+## C-family declaration coverage (GAP-WORLD-C-FAMILY-DECLARATIONS)
+
+The shared declaration model must expose source spans for C and C++ definitions,
+prototypes, typedefs, fields and named types, and C# namespaces, types and members.
+Overloads remain separate declarations. A function-pointer variable is a variable,
+and declarations in nested namespaces or types retain their lexical owners.
+Header interpretation is explicit and source-based. Surviving declarations in
+malformed files remain visible beside syntax diagnostics when the grammar locates
+them reliably. These declarations carry no compiler configuration, semantic
+binding, reference-resolution or mutation authority.
+
+The C and C++ classifiers distinguish callable declarators from function
+pointers and retain lexical owners for relative qualified spellings
+(`internal/world/codemodel/compiled_c_family.go:19`, `:132`, `:187`).
+C# keeps the declaration, owner and signature for named namespace, type and
+member syntax (`internal/world/codemodel/compiled_csharp.go:5`). The public
+model tests cover headers, overloads, exact source spans and parser recovery
+(`internal/world/codemodel/compiled_c_family_test.go:8`, `:51`, `:96`, `:119`,
+`:166`). The registered read tools list both overloads, refuse an ambiguous
+name, and return only the ordinal declaration requested
+(`internal/tools/codedom/compiled_c_overloads_test.go:8`).
+
+
+### GAP-WORLD-COMPILED-DECLARATIONS
+
+The fast world scanner and StructureIndex must project C, C++, C#, Java and
+Rust declarations from the shared CodeDOM element model. Fast source hashes
+and declaration payloads must describe the same observed bytes. An unchanged
+manifest from before this capability must be upgraded once. Deep mapping for
+new supported languages publishes declaration ranges from the same model,
+with canonical per-file identity. Declaration evidence does not qualify
+unresolved imports, calls, uses, or token classifications. Preserve previously supported Rust call
+and data-flow behavior as separate extraction.
+| GAP-WORLD-COMPILED-DECLARATION-COVERAGE | Native language outlines depended on line regexes or fell through an unrelated parser. | Standard CodeDOM readers show scoped declarations with exact spans and ambiguous overloads; unsupported structural edits fail without writing. | Closed with focused verification |
+
+The fast/deep projections are in `internal/world/compiled_symbols.go:22` and
+`:48`. Fast refresh retires deep observations after edits or deletions
+(`:81`) in the same database transaction as the new fast generation
+(`internal/store/local_world.go:243`). The production scanner witness runs through SQLite persistence,
+manifest migration, store reopen, byte edits, and removal for the shared
+language model (`internal/world/compiled_world_integration_test.go:16`).
+The chat deep-scan route accepts compiled file topology and publishes the
+C++ declaration witness (`cmd/nerd/chat/compiled_world_scan_test.go:16`).

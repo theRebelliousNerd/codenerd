@@ -6,6 +6,7 @@ import (
 	"codenerd/internal/tools"
 	"codenerd/internal/types"
 	"codenerd/internal/workspace"
+	"codenerd/internal/world/codemodel"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -351,8 +352,20 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			// "Hash-Thrashing" Fix: Use Cache
 			var hash string
 			var cacheHit bool
-			cachedHash, hit := cache.Get(path, info)
-			if hit {
+			compiledLanguage := compiledWorldLanguage(path)
+			compiled := compiledLanguage && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
+			var compiledSource []byte
+			if compiled {
+				content, err := os.ReadFile(path)
+				if err != nil {
+					recordFailure(path, err)
+					return
+				}
+				bodyReads++
+				compiledSource = content
+				hash = hashObservedBytes(content)
+				cache.Update(path, info, hash)
+			} else if cachedHash, hit := cache.Get(path, info); hit {
 				hash = cachedHash
 				cacheHit = true
 				logging.WorldDebug("Cache hit for file: %s", filepath.Base(path))
@@ -364,7 +377,6 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 				}
 				hash = h
 				cache.Update(path, info, hash)
-				cacheHit = false
 				logging.WorldDebug("Cache miss, hashed file: %s", filepath.Base(path))
 			}
 
@@ -457,7 +469,9 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 				}
 			}
 			// Extract symbols for every supported member file, including tests.
-			if s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes {
+			if compiled {
+				additionalFacts = append(additionalFacts, compiledFastFacts(canonical, compiledSource)...)
+			} else if s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes {
 				// Borrow a parser from the pool
 				parser := s.parserPool.Get().(*TreeSitterParser)
 				defer s.parserPool.Put(parser) // Return it when done
@@ -520,6 +534,9 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 
 			if isTest {
 				cache.markTestSymbols(path)
+			}
+			if compiledLanguage {
+				cache.markCompiledSymbols(path, compiled)
 			}
 			shadow.record(decision, info.Size(), !cacheHit, bodyReads)
 			// OPTIMIZATION: Send to channel instead of locking mutex
@@ -599,6 +616,9 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 
 // detectLanguage determines the programming language from file extension and path.
 func detectLanguage(ext, path string) string {
+	if lang := codemodel.LanguageOf("source" + ext); codemodel.IsCompiledLang(lang) {
+		return lang
+	}
 	ext = strings.ToLower(ext)
 
 	langMap := map[string]string{
@@ -611,48 +631,42 @@ func detectLanguage(ext, path string) string {
 		".ts":     "typescript",
 		".tsx":    "typescript",
 		".jsx":    "javascript",
-		".rs":     "rust",
-		".java":   "java",
-		".kt":     "kotlin",
-		".rb":     "ruby",
-		".php":    "php",
-		".c":      "c",
-		".cpp":    "cpp",
-		".cc":     "cpp",
-		".h":      "c",
-		".hpp":    "cpp",
-		".cs":     "csharp",
-		".swift":  "swift",
-		".scala":  "scala",
-		".clj":    "clojure",
-		".ex":     "elixir",
-		".exs":    "elixir",
-		".erl":    "erlang",
-		".hs":     "haskell",
-		".ml":     "ocaml",
-		".lua":    "lua",
-		".r":      "r",
-		".sql":    "sql",
-		".sh":     "shell",
-		".bash":   "shell",
-		".zsh":    "shell",
-		".ps1":    "powershell",
-		".yaml":   "yaml",
-		".yml":    "yaml",
-		".json":   "json",
-		".xml":    "xml",
-		".html":   "html",
-		".css":    "css",
-		".scss":   "scss",
-		".sass":   "sass",
-		".less":   "less",
-		".md":     "markdown",
-		".rst":    "rst",
-		".txt":    "text",
-		".toml":   "toml",
-		".ini":    "ini",
-		".cfg":    "config",
-		".conf":   "config",
+
+		".kt":  "kotlin",
+		".rb":  "ruby",
+		".php": "php",
+
+		".swift": "swift",
+		".scala": "scala",
+		".clj":   "clojure",
+		".ex":    "elixir",
+		".exs":   "elixir",
+		".erl":   "erlang",
+		".hs":    "haskell",
+		".ml":    "ocaml",
+		".lua":   "lua",
+		".r":     "r",
+		".sql":   "sql",
+		".sh":    "shell",
+		".bash":  "shell",
+		".zsh":   "shell",
+		".ps1":   "powershell",
+		".yaml":  "yaml",
+		".yml":   "yaml",
+		".json":  "json",
+		".xml":   "xml",
+		".html":  "html",
+		".css":   "css",
+		".scss":  "scss",
+		".sass":  "sass",
+		".less":  "less",
+		".md":    "markdown",
+		".rst":   "rst",
+		".txt":   "text",
+		".toml":  "toml",
+		".ini":   "ini",
+		".cfg":   "config",
+		".conf":  "config",
 	}
 
 	if lang, ok := langMap[ext]; ok {

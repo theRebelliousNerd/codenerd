@@ -137,3 +137,37 @@ NewFileScope → Open(path) → InScope+Elements populated → Refresh?* → Clo
 | Deep workers | `EnsureDeepFacts` workers arg / HolographicCodeScope |
 | Impact caps | `maxPrioritizedCallers=10`, `maxCallerBodyLines=50` |
 | Package parse cap | `maxPackageFilesToParse=100` in holographic |
+
+### Structure refresh evidence
+
+The structure index fingerprints and parses one read of each source whose
+stored content stamp cannot be trusted. A read failure preserves the previous
+observation with a scoped deficit. A canceled refresh joins admitted parse
+workers and leaves the prior generation in place. Module identity comes from
+Go's module grammar and its cached fingerprint names the same bytes parsed.
+
+A Go call is an exact structural match only when its lexical package matches
+or its qualifier names the declaration's complete module import path. A
+module-free workspace may report a suffix-based candidate as by-name.
+Deletion of one declaration in a duplicate set recomputes the surviving
+references.
+
+Source-backed text hits use the indexed raw content digest before attaching
+an enclosing reference. A file that moved after indexing contributes a
+coverage deficit. Reference reassignment publishes a new file record for any
+already indexed file that has active readers, preserving its prior refs for
+the readers' source generation.
+
+### Compiled-language declaration evidence
+
+CodeDOM reads Rust, Java, C, C++, and C# declarations with their respective
+tree-sitter grammars. Qualified declaration keys come from syntactic scopes.
+The model carries exact normalized source spans and unique per-file keys,
+including overloads, while a base name with multiple matches stays ambiguous.
+The C grammar handles .c and .h. C++ uses the exact uppercase .C and .H spellings and .cc, .cpp, .cxx, .c++,
+.hh, .hpp, .hxx and .h++. Lowercase .h does not retry another language.
+
+This capability initially provides declarations and localized syntax deficits.
+An absent binding graph establishes no call, use, or import absence. Compiled
+languages stay out of the script-rename and semantic edit paths until their
+resolvers and edit preconditions are implemented.

@@ -82,7 +82,7 @@ Two critical surfaces dominate this package and must be understood together:
 | FS full scan | **Implemented** | Concurrent, cached hashes, ignore lists |
 | FS incremental scan | **Implemented** | FileCache + LocalStore per-file facts |
 | Fast AST (scan) | **Implemented** | Go/Py/RS/JS/TS/Mangle; size-gated |
-| Deep Cartographer | **Partial** | `MapFile` deep path is **Go-only**; multi-lang data flow exists but Cartographer entry only deep-maps `.go` |
+| Deep Cartographer | **Partial** | Go, Python, JavaScript, TypeScript and Rust have existing deep paths. C, C++, C#, Java and Rust expose shared CodeDOM declaration ranges. The new declaration evidence does not resolve native call or dependency targets (`internal/world/compiled_symbols.go:48`). |
 | CodeDOM polyglot | **Implemented** | Factory registers go/py/ts/rs/mangle |
 | FileScope 1-hop | **Implemented** | Go import graph strongest; other langs get sibling 0-hop |
 | Holographic provider | **Implemented** | Rich for Go; basic for other langs |
@@ -435,6 +435,18 @@ Multi-lang extractors: `dataflow_python.go`, `dataflow_javascript.go`, `dataflow
 
 ### 5.5 CodeDOM: CodeElement + ParserFactory
 
+C and C++ declaration views use `.h` for the C grammar and `.hpp`, `.hh`,
+`.hxx`, and `.h++` for the C++ grammar. The dialect keeps prototypes,
+definitions, variables, named types, and lexical namespace and type owners.
+C# covers block and file-scoped namespaces, types, methods, and member
+declarations. Overloads have distinct file-scoped addresses. These
+views provide declaration evidence only. The model uses no preprocessor
+configuration, project build, or semantic name resolution for these files
+(`internal/world/codemodel/model.go:300`,
+`internal/world/codemodel/compiled.go:53`,
+`internal/world/codemodel/compiled_c_family.go:19`,
+`internal/world/codemodel/compiled_csharp.go:5`).
+
 **Interface** (`parser_interface.go`):
 
 ```go
@@ -720,7 +732,7 @@ Metrics are log-based (file counts, cache hits/misses, fact counts, durations) â
 
 See `03-GAP-ANALYSIS.md` for full matrix. Headline gaps:
 
-1. Cartographer deep `MapFile` Go-only despite multi-lang dataflow code.
+1. Compiled-language declaration ranges share CodeDOM. General compiled-language call, reference and dependency resolution remain unavailable.
 2. Incremental path identity absolute vs full-scan relative.
 3. `WorldPredicates` incomplete vs all emitted predicates.
 4. LSP multi-language (gopls) not built.
@@ -896,3 +908,27 @@ it grew with files times package size. `TestImportUnits_JoinEqualsTheStoredProdu
 product the earlier resolver emitted. A fact cache written before the change is
 restaged once on the next scan (`importRefreshPaths`,
 `internal/world/incremental_imports.go:71`).
+
+### Structure snapshots
+
+CodeDOM text hits require raw content identity with the indexed bytes.
+A moving source is recorded as a deficit
+(`internal/world/structure_queries.go:119`,
+`internal/world/structure_evidence_test.go:283`). Ref reassignment preserves
+records retained by earlier readers
+(`internal/world/structure_index.go:162`). Within the root Go module, an
+imported call uses the complete import path. Same-directory calls also
+discriminate package names and test declarations (`:717`).
+
+### Compiled language declaration model
+
+The common compiled reader emits syntax-declared owners, file-scoped keys,
+overload discriminators, normalized spans and revisions for C, C++, C#, Java
+and Rust (`internal/world/codemodel/compiled.go:49`). Line-ending equality,
+lowercase .h syntax deficits, and uppercase .C/.H dispatch are tested
+(`internal/world/codemodel/compiled_java_rust_test.go:45`, `:115`).
+CodeDOM renders a declaration's own bytes and rejects structural mutation
+through the new read-only models
+(`internal/world/codemodel/model.go:415`,
+`internal/tools/codedom/element_edit.go:186`,
+`internal/tools/codedom/compiled_edit_capability_test.go:9`).

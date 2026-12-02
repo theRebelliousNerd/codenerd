@@ -100,7 +100,7 @@
 | System A | System B | Overlap |
 |----------|----------|---------|
 | Boot and post-write refresh | Chat explicit refresh | Same Scanner.Refresh; ingestor retired |
-| Fast tree-sitter symbols | Cartographer deep graph | Different predicates, same files |
+| Fast symbols and source fingerprints | Cartographer deep ranges | Compiled declarations use the same CodeDOM element model. Fast facts stamp the observed source bytes, and edits retire prior deep ranges until an explicit deep scan. |
 | FileScope elements | Holographic package parse | Both parse Go package files |
 
 These are intentional layers more than bugs, but operators must know which path ran.
@@ -117,3 +117,14 @@ These are intentional layers more than bugs, but operators must know which path 
 | Holographic | Go-strong; impact depends on kernel facts |
 | LSP | Mangle only |
 | Tests | Broad unit coverage; integration uneven |
+
+### Structure evidence refresh
+
+The shared CodeDOM index stages content observations and commits only after
+admitted readers complete and cancellation has been checked. Each read
+supplies both its digest and its parse
+(`internal/world/structure_refresh.go:184`, `:317`). Go module identity uses a
+grammar parse of the measured bytes (`:434`). Tests pin cancellation,
+deletion-only references, and exact import identities
+(`internal/world/structure_evidence_test.go:245`,
+`internal/world/structure_index_test.go:524`, `:560`).

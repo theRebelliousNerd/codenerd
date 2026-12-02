@@ -1,17 +1,23 @@
 package world
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"codeberg.org/TauCeti/mangle-go/factstore"
+
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
 	"codenerd/internal/store"
 	"codenerd/internal/tools"
 	"codenerd/internal/types"
-	"context"
-	"os"
-	"path/filepath"
-	"runtime"
-	"sync"
-	"time"
 )
 
 // DeepResult describes a deep (Cartographer) scan.
@@ -20,6 +26,7 @@ type DeepResult struct {
 	RetractFacts []core.Fact
 	FilesParsed  int
 	Duration     time.Duration
+	corruptPrior bool
 }
 
 // EnsureDeepFactsInRoot ensures deep world facts for paths under root.
@@ -57,6 +64,7 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 	loadFacts := make([]core.Fact, 0)
 	retractFacts := make([]core.Fact, 0)
 	parsed := 0
+	corruptPrior := false
 
 	for _, p := range paths {
 		if !deepMappableExt(filepath.Ext(p)) {
@@ -79,6 +87,11 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			cachedFp := ""
 			if db != nil {
 				oldInputs, oldFp, loadErr := db.LoadWorldFactsForFile(canonical, "deep")
+				if errors.Is(loadErr, store.ErrCorruptWorldCache) {
+					mu.Lock()
+					corruptPrior = true
+					mu.Unlock()
+				}
 				if loadErr == nil && len(oldInputs) > 0 {
 					cachedFp = oldFp
 					cachedFacts = make([]core.Fact, 0, len(oldInputs))
@@ -92,7 +105,15 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				}
 			}
 
-			stored, _ := parseContentFingerprint(cachedFp)
+			compiled := compiledWorldLanguage(canonical)
+			const compiledStamp = "codemodel1|"
+			stampText := cachedFp
+			if compiled && strings.HasPrefix(cachedFp, compiledStamp) {
+				stampText = strings.TrimPrefix(cachedFp, compiledStamp)
+			} else if compiled {
+				stampText = ""
+			}
+			stored, _ := parseContentFingerprint(stampText)
 			hash, changed, hashErr := resolveContent(fsPath, cur, stored, time.Now().UnixNano())
 			if hashErr != nil {
 				// Could not read the bytes. Put the previous rows back so the
@@ -105,6 +126,9 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				return
 			}
 			fp := formatContentFingerprint(cur, hash)
+			if compiled {
+				fp = compiledStamp + fp
+			}
 			if len(cachedFacts) > 0 && !changed {
 				// Bytes match. A moved mtime still reuses the parse; write the
 				// new stamp so the next call can trust it without hashing.
@@ -125,8 +149,31 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			// fact with the canonical identity.
 			c := NewCartographer()
 			defer c.Close()
-			deepFacts, parseErr := c.MapFileAs(fsPath, canonical)
-			if parseErr != nil || len(deepFacts) == 0 {
+			var deepFacts []core.Fact
+			var parseErr error
+			if compiled {
+				var content []byte
+				content, parseErr = os.ReadFile(fsPath)
+				if parseErr == nil {
+					fp = compiledStamp + formatContentFingerprint(cur, hashObservedBytes(content))
+					if strings.EqualFold(filepath.Ext(fsPath), ".rs") {
+						deepFacts, parseErr = c.mapNonGoSnapshot(fsPath, canonical, "rust", content)
+					} else {
+						deepFacts = compiledDeepFacts(canonical, content)
+					}
+				}
+			} else {
+				deepFacts, parseErr = c.MapFileAs(fsPath, canonical)
+			}
+			if parseErr != nil {
+				if compiled && len(cachedFacts) > 0 {
+					mu.Lock()
+					loadFacts = append(loadFacts, cachedFacts...)
+					mu.Unlock()
+				}
+				return
+			}
+			if !compiled && len(deepFacts) == 0 {
 				return
 			}
 
@@ -155,5 +202,91 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 		RetractFacts: retractFacts,
 		FilesParsed:  parsed,
 		Duration:     time.Since(start),
+		corruptPrior: corruptPrior,
 	}, nil
+}
+
+// ApplyDeepResult publishes retractions and measurements as one kernel change
+// when the kernel supports transactions.
+func ApplyDeepResult(kernel types.Kernel, db *store.LocalStore, result *DeepResult) error {
+	if err := recoverDeepRetractions(kernel, db, result); err != nil {
+		return err
+	}
+	if len(result.RetractFacts) == 0 && len(result.NewFacts) == 0 {
+		return nil
+	}
+	if transactor, ok := types.TransactorOf(kernel); ok {
+		tx := transactor.Transaction()
+		for _, fact := range result.RetractFacts {
+			tx.RetractExactFact(fact)
+		}
+		for _, fact := range result.NewFacts {
+			tx.Assert(fact)
+		}
+		return tx.Commit()
+	}
+	if err := kernel.RetractExactFactsBatch(result.RetractFacts); err != nil {
+		return err
+	}
+	return kernel.LoadFacts(result.NewFacts)
+}
+
+// recoverDeepRetractions expands the retraction set after corrupt prior rows
+// could not identify their exact live atoms. Surviving cache rows corroborate
+// existing Cartographer facts only, and are never loaded by this repair.
+func recoverDeepRetractions(kernel types.Kernel, db *store.LocalStore, result *DeepResult) error {
+	if !result.corruptPrior {
+		return nil
+	}
+
+	cached, err := db.LoadAllWorldFacts("deep")
+	if err != nil {
+		logging.WorldWarn("deep scan recovery cannot verify remaining cached facts: %v", err)
+	}
+	supported := factstore.NewSimpleInMemoryStore()
+	for _, fact := range cached {
+		if !cartographerFact(fact.Predicate) {
+			continue
+		}
+		if atom, err := (types.Fact{Predicate: fact.Predicate, Args: fact.Args}).ToAtom(); err == nil {
+			supported.Add(atom)
+		}
+	}
+	for _, fact := range result.NewFacts {
+		if !cartographerFact(fact.Predicate) {
+			continue
+		}
+		if atom, err := fact.ToAtom(); err == nil {
+			supported.Add(atom)
+		}
+	}
+	live, err := deepRecoveryEDB(kernel)
+	if err != nil {
+		return err
+	}
+	for fact := range live.GetFactsSnapshotSeq() {
+		if !cartographerFact(fact.Predicate) {
+			continue
+		}
+		atom, err := fact.ToAtom()
+		if err != nil || !supported.Contains(atom) {
+			result.RetractFacts = append(result.RetractFacts, fact)
+		}
+	}
+	return nil
+}
+
+func cartographerFact(predicate string) bool {
+	return predicate == "code_defines" || predicate == "code_calls"
+}
+
+func deepRecoveryEDB(kernel types.Kernel) (*core.RealKernel, error) {
+	switch kernel := kernel.(type) {
+	case *core.RealKernel:
+		return kernel, nil
+	case *core.CortexKernel:
+		return kernel.ShadowKernel()
+	default:
+		return nil, fmt.Errorf("deep scan recovery cannot read exact stored facts from %T", kernel)
+	}
 }

@@ -25,9 +25,11 @@ import (
 type IncrementalOptions struct {
 	// SkipWhenUnchanged returns Unchanged=true when no deltas detected.
 	SkipWhenUnchanged bool
-	walkDir           func(string, fs.WalkDirFunc) error
-	fullScan          fullScanOptions
-	runDeltaFile      func(string, func())
+	// Rebuild replaces the previous fast fact generation after a complete source scan.
+	Rebuild      bool
+	walkDir      func(string, fs.WalkDirFunc) error
+	fullScan     fullScanOptions
+	runDeltaFile func(string, func())
 }
 
 // IncrementalResult describes an incremental fast scan.
@@ -37,18 +39,19 @@ type IncrementalResult struct {
 	// means the configured publisher acknowledged this changed result; an
 	// unchanged scan has no new publication. Inspect RefreshStats after an
 	// error to distinguish a pending publication from an unapplied result.
-	WorldApplied   bool
-	Published      bool
-	Full           bool
-	Unchanged      bool
-	NewFacts       []core.Fact
-	RetractFacts   []core.Fact
-	ChangedFiles   []string
-	NewFiles       []string
-	DeletedFiles   []string
-	FileCount      int
-	DirectoryCount int
-	Duration       time.Duration
+	WorldApplied     bool
+	Published        bool
+	deepCacheCorrupt bool
+	Full             bool
+	Unchanged        bool
+	NewFacts         []core.Fact
+	RetractFacts     []core.Fact
+	ChangedFiles     []string
+	NewFiles         []string
+	DeletedFiles     []string
+	FileCount        int
+	DirectoryCount   int
+	Duration         time.Duration
 	// Cache is the delta pass's change-detection effectiveness: a hit is a
 	// file whose stored stamp was trusted without reading it, a miss one the
 	// pass had to hash (or had never seen). Zero on full and unchanged scans.
@@ -211,7 +214,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	}
 
 	var prepared *preparedDirectoryScan
-	if len(prevEntries) == 0 {
+	if opts.Rebuild || len(prevEntries) == 0 {
 		var fullErr error
 		prepared, fullErr = s.prepareDirectoryScan(ctx, root, opts.fullScan)
 		if fullErr != nil {
@@ -275,7 +278,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		if err := refreshOrientationForScan(ctx, root, res); err != nil {
 			return nil, err
 		}
-		retireLegacyRows()
+		if !opts.Rebuild {
+			retireLegacyRows()
+		}
 
 		// project_language / entry_point are emitted by ScanDirectory itself
 		// now. They used to be appended here, which meant `nerd scan` (which
@@ -286,7 +291,10 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			// as if they were openable: it only worked when the process
 			// happened to be chdir'd into the workspace, and silently persisted
 			// nothing otherwise.
-			if err := PersistFastSnapshotToDBInRoot(db, root, res.NewFacts); err != nil {
+			if err := persistFastSnapshot(db, root, res.NewFacts, opts.Rebuild); err != nil {
+				if opts.Rebuild {
+					return nil, err
+				}
 				logging.WorldWarn("ScanWorkspaceIncremental: failed to persist full world snapshot: %v", err)
 			}
 		}
@@ -306,6 +314,12 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		if !ok {
 			cache.misses.Add(1)
 			newFiles = append(newFiles, path)
+			continue
+		}
+		wantCompiled := compiledWorldLanguage(path) && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
+		if wantCompiled != prev.CompiledSymbols {
+			cache.misses.Add(1)
+			changed = append(changed, path)
 			continue
 		}
 		if isTestFile(path) && !prev.TestSymbols {
@@ -466,6 +480,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	if db != nil {
 		for _, p := range retractPaths {
 			oldInputs, _, err := db.LoadWorldFactsForFile(canonicalScanPath(root, p), "fast")
+			if errors.Is(err, store.ErrCorruptWorldCache) {
+				return nil, err
+			}
 			if err != nil || len(oldInputs) == 0 {
 				continue
 			}
@@ -518,8 +535,18 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 				recordFailure(path, err)
 				return
 			}
-			// Compute new hash (cache miss by definition)
-			hash, err := calculateHash(path)
+			compiled := compiledWorldLanguage(path) && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
+			var compiledSource []byte
+			var hash string
+			var err error
+			if compiled {
+				compiledSource, err = os.ReadFile(path)
+				if err == nil {
+					hash = hashObservedBytes(compiledSource)
+				}
+			} else {
+				hash, err = calculateHash(path)
+			}
 			if err != nil {
 				recordFailure(path, err)
 				return
@@ -591,7 +618,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 					return
 				}
 			}
-			if s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes {
+			if compiled {
+				additional = append(additional, compiledFastFacts(canonical, compiledSource)...)
+			} else if s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes {
 				parser := s.parserPool.Get().(*TreeSitterParser)
 				defer s.parserPool.Put(parser)
 
@@ -652,6 +681,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			if isTest {
 				cache.markTestSymbols(path)
 			}
+			if compiled {
+				cache.markCompiledSymbols(path, true)
+			}
 
 			mu.Lock()
 			newFacts = append(newFacts, ft)
@@ -700,6 +732,12 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	if deepErr != nil {
 		return nil, deepErr
 	}
+	retired, stale, corruptDeep, err := staleCompiledDepths(db, root, prevEntries, changed, deleted, updates)
+	if err != nil {
+		return nil, err
+	}
+	retractFacts = append(retractFacts, stale...)
+
 	newFacts = append(newFacts, deepRows.fresh...)
 	retractFacts = append(retractFacts, deepRows.old...)
 	globals := s.deriveSnapshotGlobals(root, currentFiles, newFacts)
@@ -708,15 +746,16 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		return nil, err
 	}
 	res := &IncrementalResult{
-		NewFacts:        newFacts,
-		RetractFacts:    retractFacts,
-		ChangedFiles:    changed,
-		NewFiles:        newFiles,
-		DeletedFiles:    deleted,
-		FileCount:       fileCount,
-		DirectoryCount:  dirCount,
-		ProjectLanguage: globals.projectLanguage,
-		TreatmentFacts:  treatment.coverageFacts(),
+		deepCacheCorrupt: deepRows.corruptPrior || corruptDeep,
+		NewFacts:         newFacts,
+		RetractFacts:     retractFacts,
+		ChangedFiles:     changed,
+		NewFiles:         newFiles,
+		DeletedFiles:     deleted,
+		FileCount:        fileCount,
+		DirectoryCount:   dirCount,
+		ProjectLanguage:  globals.projectLanguage,
+		TreatmentFacts:   treatment.coverageFacts(),
 	}
 	if err := refreshOrientationForScan(ctx, root, res); err != nil {
 		return nil, err
@@ -725,7 +764,10 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	retireLegacyRows()
 
 	if db != nil {
-		if err := db.UpdateWorldFilesAndFacts("fast", updates); err != nil {
+		if err := db.UpdateFastWorldFactsRetiringDeep(updates, retired); err != nil {
+			if len(retired) > 0 {
+				return nil, err
+			}
 			logging.WorldWarn("ScanWorkspaceIncremental: failed to batch update files and facts: %v", err)
 		}
 	}
@@ -737,6 +779,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	// deep rows and assert the fresh map, per file, the same owner-keyed
 	// replacement the fast loop above uses.
 	if db != nil {
+
 		for _, update := range deepRows.updates {
 			if err := db.ReplaceWorldFactsForFile(update.Meta.Path, "deep", update.Meta.Fingerprint, update.Facts); err != nil {
 				logging.WorldWarn("sibling call rows: store %s: %v", update.Meta.Path, err)
@@ -1130,9 +1173,10 @@ func declKeyEqual(a, b map[string]struct{}) bool {
 }
 
 type stagedSiblingCallRows struct {
-	fresh   []core.Fact
-	old     []core.Fact
-	updates []store.FileUpdates
+	fresh        []core.Fact
+	old          []core.Fact
+	updates      []store.FileUpdates
+	corruptPrior bool
 }
 
 func prepareSiblingCallRows(ctx context.Context, root string, database *store.LocalStore, current map[string]os.FileInfo, siblings []string) (*stagedSiblingCallRows, error) {
@@ -1154,7 +1198,9 @@ func prepareSiblingCallRows(ctx context.Context, root string, database *store.Lo
 		var prior []core.Fact
 		if database != nil {
 			inputs, _, err := database.LoadWorldFactsForFile(canonical, "deep")
-			if err != nil {
+			if errors.Is(err, store.ErrCorruptWorldCache) {
+				staged.corruptPrior = true
+			} else if err != nil {
 				logging.WorldWarn("sibling call rows: load %s: %v", canonical, err)
 				continue
 			}

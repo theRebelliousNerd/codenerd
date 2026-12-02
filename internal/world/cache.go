@@ -16,10 +16,12 @@ import (
 type CacheEntry struct {
 	// TestSymbols records the scanner's test-symbol coverage. Legacy manifests
 	// lack it; their unchanged tests need one delta parse after ingestor retirement.
-	TestSymbols bool   `json:"test_symbols,omitempty"`
-	Hash        string `json:"hash"`
-	ModTime     int64  `json:"mod_time"`
-	Size        int64  `json:"size"`
+	TestSymbols bool `json:"test_symbols,omitempty"`
+	// CompiledSymbols records the shared CodeDOM extraction coverage.
+	CompiledSymbols bool   `json:"compiled_symbols,omitempty"`
+	Hash            string `json:"hash"`
+	ModTime         int64  `json:"mod_time"`
+	Size            int64  `json:"size"`
 	// Gen is the content generation observed with Hash (NTFS ChangeTime,
 	// inode ctime elsewhere). GenOK false is a legacy entry, or a generation
 	// that could not be read: the next lookup hashes instead of trusting
@@ -291,6 +293,7 @@ func (c *FileCache) storeStamp(path string, info os.FileInfo, hash string, gen i
 	defer c.mu.Unlock()
 	if prev, ok := c.Entries[path]; ok {
 		next.TestSymbols = prev.TestSymbols
+		next.CompiledSymbols = prev.CompiledSymbols
 		if prev.Hash != hash || prev == next {
 			return
 		}
@@ -308,6 +311,17 @@ func (c *FileCache) markTestSymbols(path string) {
 	entry.TestSymbols = true
 	c.Entries[path] = entry
 	c.Dirty = true
+}
+
+func (c *FileCache) markCompiledSymbols(path string, covered bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.Entries[path]
+	if entry.CompiledSymbols != covered {
+		entry.CompiledSymbols = covered
+		c.Entries[path] = entry
+		c.Dirty = true
+	}
 }
 
 // Stats reports lookup effectiveness.

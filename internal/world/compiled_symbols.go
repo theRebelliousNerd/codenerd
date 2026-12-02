@@ -1,0 +1,116 @@
+package world
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+
+	"codenerd/internal/core"
+	"codenerd/internal/store"
+	"codenerd/internal/world/codemodel"
+)
+
+// compiledWorldLanguage is the fast and structure declaration projection.
+func compiledWorldLanguage(path string) bool {
+	return codemodel.IsCompiledLang(codemodel.LanguageOf(path))
+}
+
+func compiledSymbolID(canonical string, element *codemodel.Element) string {
+	return canonical + ":" + element.Key
+}
+
+func compiledFastFacts(canonical string, content []byte) []core.Fact {
+	model, ok := codemodel.Parse(canonical, string(content))
+	if !ok || model == nil {
+		return nil
+	}
+	var facts []core.Fact
+	for i := range model.Elements {
+		e := &model.Elements[i]
+		if !compiledDeclaration(e) {
+			continue
+		}
+		visibility := core.MangleAtom("/unknown")
+		if e.Exported {
+			visibility = core.MangleAtom("/public")
+		}
+		facts = append(facts, core.Fact{
+			Predicate: "symbol_graph",
+			Args: []any{
+				compiledSymbolID(canonical, e), core.MangleAtom("/" + string(e.Kind)),
+				visibility, canonical, e.Signature,
+			},
+		})
+	}
+	return facts
+}
+
+func compiledDeepFacts(canonical string, content []byte) []core.Fact {
+	model, ok := codemodel.Parse(canonical, string(content))
+	if !ok || model == nil {
+		return nil
+	}
+	var facts []core.Fact
+	for i := range model.Elements {
+		e := &model.Elements[i]
+		if !compiledDeclaration(e) {
+			continue
+		}
+		facts = append(facts, core.Fact{
+			Predicate: "code_defines",
+			Args: []any{
+				canonical, compiledSymbolID(canonical, e), core.MangleAtom("/" + string(e.Kind)),
+				int64(e.StartLine), int64(e.EndLine),
+			},
+		})
+	}
+	return facts
+}
+
+func compiledDeclaration(e *codemodel.Element) bool {
+	return e.Kind != codemodel.KindHeader && e.Kind != codemodel.KindSyntaxError && e.Name != ""
+}
+
+func hashObservedBytes(content []byte) string {
+	hash := sha256.Sum256(content)
+	return hex.EncodeToString(hash[:])
+}
+
+// staleCompiledDepths retires prior deep ranges on byte changes or removal.
+// Fast refresh does not claim that the replacement was examined deeply.
+func staleCompiledDepths(db *store.LocalStore, root string, prior map[string]CacheEntry, changed, deleted []string, updates []store.FileUpdates) ([]string, []core.Fact, bool, error) {
+	if db == nil || (len(changed) == 0 && len(deleted) == 0) {
+		return nil, nil, false, nil
+	}
+	hashes := make(map[string]string)
+	for _, update := range updates {
+		if compiledWorldLanguage(update.Meta.Path) {
+			hashes[update.Meta.Path] = update.Meta.Hash
+		}
+	}
+	var paths []string
+	var facts []core.Fact
+	corrupt := false
+	for _, path := range append(append([]string(nil), changed...), deleted...) {
+		if !compiledWorldLanguage(path) {
+			continue
+		}
+		canonical := canonicalScanPath(root, path)
+		if fresh := hashes[canonical]; fresh != "" && prior[path].Hash == fresh {
+			continue
+		}
+		old, _, err := db.LoadWorldFactsForFile(canonical, "deep")
+		if errors.Is(err, store.ErrCorruptWorldCache) {
+			corrupt = true
+		} else if err != nil {
+			return nil, nil, false, err
+		} else if len(old) == 0 {
+			continue
+		}
+		paths = append(paths, canonical)
+		for _, input := range old {
+			facts = append(facts, core.Fact{Predicate: input.Predicate, Args: input.Args})
+		}
+	}
+	return paths, facts, corrupt, nil
+}

@@ -359,7 +359,7 @@ func (m Model) runDocRefresh(force bool) tea.Cmd {
 	}
 }
 
-// ensureDeepWorldFacts hydrates deep Cartographer facts for Go files.
+// ensureDeepWorldFacts hydrates deep Cartographer facts for supported files.
 // This is on-demand only (e.g., `/scan --deep`).
 func (m *Model) ensureDeepWorldFacts() error {
 	if m.kernel == nil || m.scanner == nil {
@@ -371,7 +371,7 @@ func (m *Model) ensureDeepWorldFacts() error {
 func (m *Model) ensureDeepWorldFactsLocked() error {
 
 	fileFacts, _ := m.kernel.Query("file_topology")
-	goFiles := make([]string, 0)
+	files := make([]string, 0)
 	for _, f := range fileFacts {
 		if len(f.Args) < 3 {
 			continue
@@ -380,15 +380,11 @@ func (m *Model) ensureDeepWorldFactsLocked() error {
 		if !ok {
 			continue
 		}
-		// Query readback renders a Mangle /name as a plain string, never a
-		// core.MangleAtom — so this type assertion was always false and the
-		// filter matched nothing. /scan --deep reported zero Go files in a Go
-		// repository. types.ExtractString accepts both forms.
-		if types.ExtractString(f.Args[2]) == "/go" {
-			goFiles = append(goFiles, path)
+		if world.IsDeepMappablePath(path) {
+			files = append(files, path)
 		}
 	}
-	if len(goFiles) == 0 {
+	if len(files) == 0 {
 		return nil
 	}
 
@@ -397,18 +393,13 @@ func (m *Model) ensureDeepWorldFactsLocked() error {
 		deepWorkers = m.Config.GetWorldConfig().DeepWorkers
 	}
 
-	res, err := world.EnsureDeepFactsInRoot(context.Background(), m.workspace, goFiles, m.localDB, deepWorkers)
-	if err != nil || res == nil || len(res.NewFacts) == 0 {
+	res, err := world.EnsureDeepFactsInRoot(context.Background(), m.workspace, files, m.localDB, deepWorkers)
+	if err != nil || res == nil {
 		return err
 	}
 
-	if len(res.RetractFacts) > 0 {
-		if err := m.kernel.RetractExactFactsBatch(res.RetractFacts); err != nil {
-			logging.Kernel("[helpers] failed to retract facts batch: %v", err)
-		}
-	}
-	if loadErr := m.kernel.LoadFacts(res.NewFacts); loadErr != nil {
-		return loadErr
+	if err := world.ApplyDeepResult(m.kernel, m.localDB, res); err != nil {
+		return err
 	}
 
 	if m.virtualStore != nil {

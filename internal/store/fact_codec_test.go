@@ -356,3 +356,33 @@ func TestWorldSnapshotReplacementRejectsMixedGenerationsAndPreservesDeepFacts(t 
 		}
 	}
 }
+
+func TestFastWorldReplacementRollsBackDeepRetirement(t *testing.T) {
+	s, err := NewLocalStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, depth := range []string{"fast", "deep"} {
+		if err := s.ReplaceWorldFactsForFile("native.c", depth, "old", []WorldFactInput{{Predicate: "old"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`CREATE TRIGGER fail_fast BEFORE INSERT ON world_facts
+		WHEN new.predicate = 'rejected' BEGIN SELECT RAISE(ABORT, 'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err = s.UpdateFastWorldFactsRetiringDeep([]FileUpdates{{
+		Meta:  WorldFileMeta{Path: "native.c", Fingerprint: "new"},
+		Facts: []WorldFactInput{{Predicate: "rejected"}},
+	}}, []string{"native.c"})
+	if err == nil {
+		t.Fatal("expected the fast write to fail")
+	}
+	for _, depth := range []string{"fast", "deep"} {
+		rows, stamp, err := s.LoadWorldFactsForFile("native.c", depth)
+		if err != nil || len(rows) != 1 || rows[0].Predicate != "old" || stamp != "old" {
+			t.Errorf("%s generation after rollback = %v, %s, %v", depth, rows, stamp, err)
+		}
+	}
+}

@@ -1,0 +1,49 @@
+package codedom
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestCompiledDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "class Demo { int value() { return 1; } }\n"
+	ctx, path := writeElementFixture(t, "Demo.java", source)
+	ref := path + ":Demo.value"
+	const unavailable = "structural edits are unavailable for java"
+	cases := []struct {
+		name    string
+		execute func(context.Context, map[string]any) (string, error)
+		args    map[string]any
+	}{
+		{"edit", executeEditElement, map[string]any{"path": path, "ref": ref, "old": "return 1;", "new": "return 2;"}},
+		{"noop edit", executeEditElement, map[string]any{"path": path, "ref": ref, "old": "return 1;", "new": "return 1;"}},
+		{"replace", executeReplaceElement, map[string]any{"path": path, "ref": ref, "source": "int value() { return 2; }"}},
+		{"insert", executeInsertElement, map[string]any{"path": path, "anchor": "end", "source": "class Other {}"}},
+		{"delete", executeDeleteElement, map[string]any{"path": path, "ref": ref}},
+		{"create", executeCreateFile, map[string]any{"path": "New.java", "source": "class New {}"}},
+		{"repoint", executeRepoint, map[string]any{"from": ref, "to": path + ":Demo.other"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := tc.execute(ctx, tc.args); err == nil || !strings.Contains(err.Error(), unavailable) {
+				t.Fatalf("operation missed capability gate: result %q, error %v", got, err)
+			}
+		})
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("read-only declaration changed: %v, %v", file, err)
+	}
+	if _, err := loadFile(ctx, "New.java"); err == nil {
+		t.Fatal("create_file wrote an unsupported file")
+	}
+}
+
+func TestCompiledLookupPreservesAnOwnerMatchingTheDirectory(t *testing.T) {
+	ctx, path := writeElementFixture(t, "service/demo.rs", "mod service { fn handle() -> usize { 21 } fn sibling() {} }\n")
+	answer, err := executeGetElement(ctx, map[string]any{"path": path, "ref": "service.handle"})
+	if err != nil || !strings.Contains(answer, "fn handle() -> usize { 21 }") || strings.Contains(answer, "sibling") {
+		t.Fatalf("qualified declaration lookup = %q, %v", answer, err)
+	}
+}

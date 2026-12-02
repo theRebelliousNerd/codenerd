@@ -65,6 +65,13 @@ func (c *Cartographer) MapFileAs(fsPath, factPath string) ([]core.Fact, error) {
 	if ext == ".go" {
 		return c.mapGoFile(fsPath, factPath)
 	}
+	if compiledWorldLanguage(factPath) && ext != ".rs" {
+		content, err := os.ReadFile(fsPath)
+		if err != nil {
+			return nil, err
+		}
+		return compiledDeepFacts(factPath, content), nil
+	}
 	if lang := DetectLanguage(fsPath); lang != "" && deepMappableExt(ext) {
 		return c.mapNonGoFile(fsPath, factPath, lang)
 	}

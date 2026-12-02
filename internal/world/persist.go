@@ -27,7 +27,11 @@ func PersistFastSnapshotToDB(db *store.LocalStore, facts []core.Fact) error {
 // PersistFastSnapshotToDBInRoot is PersistFastSnapshotToDB with an explicit
 // workspace root used to resolve canonical fact paths to real files.
 func PersistFastSnapshotToDBInRoot(db *store.LocalStore, root string, facts []core.Fact) error {
-	if db == nil || len(facts) == 0 {
+	return persistFastSnapshot(db, root, facts, false)
+}
+
+func persistFastSnapshot(db *store.LocalStore, root string, facts []core.Fact, replace bool) error {
+	if db == nil || (len(facts) == 0 && !replace) {
 		return nil
 	}
 	root = workspaceRootOrCwd(root)
@@ -81,7 +85,11 @@ func PersistFastSnapshotToDBInRoot(db *store.LocalStore, root string, facts []co
 		}
 		updates = append(updates, store.FileUpdates{Meta: meta, Facts: inputs})
 	}
-	if err := db.UpdateWorldFilesAndFacts("fast", updates); err != nil {
+	write := db.UpdateWorldFilesAndFacts
+	if replace {
+		write = db.ReplaceWorldFactsSnapshot
+	}
+	if err := write("fast", updates); err != nil {
 		logging.WorldWarn("PersistFastSnapshotToDB: failed to write %d files: %v", len(updates), err)
 		return fmt.Errorf("persist fast world snapshot (%d files): %w", len(updates), err)
 	}

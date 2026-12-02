@@ -520,3 +520,73 @@ func TestStructureProviderObservationScan(t *testing.T) {
 		t.Errorf("an outline reported the index as its scan: %+v", outline)
 	}
 }
+
+func TestStructureIndexDeletionRestoresUnqualifiedRef(t *testing.T) {
+	root := t.TempDir()
+	writeStructFile(t, root, "lib/foo.go", "package lib\nfunc Same() {}\n")
+	twin := writeStructFile(t, root, "lib/other.go", "package lib\nfunc Same() {}\n")
+	idx := NewStructureIndex(root)
+	ctx := context.Background()
+	filter := SymbolFilter{Names: []string{"Same"}}
+	before, _, err := idx.FindSymbol(ctx, filter)
+	if err != nil || len(before) != 2 || before[0].Ref == "lib.Same" {
+		t.Fatalf("duplicate refs = %v, %v", before, err)
+	}
+	old := idx.files["lib/foo.go"]
+	oldRef := old.symbols[0].Ref
+	if err := os.Remove(twin); err != nil {
+		t.Fatal(err)
+	}
+	after, stats, err := idx.FindSymbol(ctx, filter)
+	if err != nil || len(after) != 1 || after[0].Ref != "lib.Same" || stats.Reparsed != 0 {
+		t.Fatalf("deletion-only refresh = %v, stats %+v, %v", after, stats, err)
+	}
+	if old.symbols[0].Ref != oldRef || oldRef == after[0].Ref {
+		t.Fatalf("outstanding reader's ref changed from %q to %q", oldRef, old.symbols[0].Ref)
+	}
+}
+
+func TestStructureIndexParsesModuleBlockBeforeResolvingImporters(t *testing.T) {
+	root := t.TempDir()
+	writeStructFile(t, root, "go.mod", "module (\n\t\"example.com/fixture\"\n)\n\ngo 1.24\n")
+	writeStructFile(t, root, "app/client.go", "package app\nimport _ \"example.com/fixture/lib\"\n")
+	writeStructFile(t, root, "lib/lib.go", "package lib\n")
+	path, importers, _, err := NewStructureIndex(root).Importers(context.Background(), "lib")
+	if err != nil || path != "example.com/fixture/lib" || len(importers) != 1 {
+		t.Fatalf("structured import resolution = %q, %v, %v", path, importers, err)
+	}
+}
+
+func TestStructureIndexGoCallsUseCompletePackageIdentity(t *testing.T) {
+	root := t.TempDir()
+	writeStructFile(t, root, "go.mod", "module example.com/local\n")
+	writeStructFile(t, root, "root.go", "package root\nfunc Build() {}\n")
+	writeStructFile(t, root, "lib/local.go", "package lib\nfunc Build() {}\n")
+	writeStructFile(t, root, "lib/external_test.go", "package lib_test\nfunc Build() {}\nfunc ExternalTest() { Build() }\n")
+	writeStructFile(t, root, "app/main.go", `package app
+import (
+	local "example.com/local/lib"
+	remote "example.com/external/lib"
+	root "example.com/local"
+)
+func Run() {
+	local.Build()
+	remote.Build()
+	root.Build()
+}
+`)
+	idx := NewStructureIndex(root)
+	ctx := context.Background()
+	_, callers, _, err := idx.Callers(ctx, "lib/local.go:Build")
+	if err != nil || len(callers) != 1 || callers[0].Line != 8 || callers[0].Match != "exact" {
+		t.Fatalf("local.Build callers = %+v, %v", callers, err)
+	}
+	_, rootCallers, _, err := idx.Callers(ctx, "root.go:Build")
+	if err != nil || len(rootCallers) != 1 || rootCallers[0].Line != 10 || rootCallers[0].Match != "exact" {
+		t.Fatalf("module root Build callers = %+v, %v", rootCallers, err)
+	}
+	_, callees, _, err := idx.Callees(ctx, "app.Run")
+	if err != nil || len(callees) != 3 || len(callees[0].Candidates) != 1 || len(callees[1].Candidates) != 0 || len(callees[2].Candidates) != 1 {
+		t.Fatalf("app.Run callees = %+v, %v", callees, err)
+	}
+}

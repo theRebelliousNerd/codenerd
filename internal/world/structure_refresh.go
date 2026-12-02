@@ -20,6 +20,8 @@ import (
 	"codenerd/internal/types"
 	"codenerd/internal/workspace"
 	"codenerd/internal/world/codemodel"
+
+	"golang.org/x/mod/modfile"
 )
 
 // =============================================================================
@@ -100,9 +102,8 @@ func pathWithin(path, dir string) bool {
 	return dir == "" || dir == "." || path == dir || strings.HasPrefix(path, dir+"/")
 }
 
-// structReadFile is the read seam of every source read the index makes after
-// the content hash: the parse of a changed file, and the reads behind Uses
-// and FindText. Tests replace it to fail one path deterministically.
+// Refresh and later query reads observe independent filesystem revisions.
+var structRefreshReadFile = os.ReadFile
 var structReadFile = os.ReadFile
 
 // contentDigest is the content identity the index and the edit tools share:
@@ -182,10 +183,13 @@ func (s *StructureIndex) Refresh(ctx context.Context) (StructureStats, error) {
 
 func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, error) {
 	started := time.Now()
-	type candidate struct{ fsPath, modelPath, canonical, fingerprint, hash string }
+	type candidate struct {
+		fsPath, modelPath, canonical string
+		stamp                        contentStamp
+		previousHash                 string
+	}
 	var stale []candidate
 	seen := make(map[string]struct{}, len(s.files))
-	fingerprintUpdates := make(map[string]string)
 	deficits := make(deficitSet)
 	secretFiles := make(map[string]int)
 	var generations dirGenSnapshot
@@ -296,34 +300,97 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 			}
 		}
 		current := stampFromInfo(fsPath, info, generations.of(filepath.Dir(fsPath)))
-		hash, changed, hashErr := resolveContent(fsPath, current, previous, now)
-		if hashErr != nil {
-			if !errors.Is(hashErr, fs.ErrNotExist) {
-				deficits.add(canonical, "read failed: "+ioReason(hashErr))
-			}
-			return nil
-		}
 		seen[canonical] = struct{}{}
-		fp := formatContentFingerprint(current, hash)
-		if exists && !changed {
-			// Metadata-only changes such as a touch need to update the stored
-			// content stamp so a later refresh can take the warm path, but they
-			// do not require reparsing the source.
-			if prev.fingerprint != fp {
-				fingerprintUpdates[canonical] = fp
-			}
+		if previous.trusts(current, now) {
 			return nil
 		}
-		stale = append(stale, candidate{fsPath: fsPath, modelPath: path, canonical: canonical, fingerprint: fp, hash: hash})
+		stale = append(stale, candidate{fsPath: fsPath, modelPath: path, canonical: canonical, stamp: current, previousHash: previous.hash})
 		return nil
 	})
 	if err != nil {
 		return StructureStats{}, err
 	}
-	for canonical, fingerprint := range fingerprintUpdates {
-		if f, ok := s.files[canonical]; ok {
-			f.fingerprint = fingerprint
+
+	type observation struct {
+		file        *structFile
+		fingerprint string
+		err         error
+	}
+	observations := make([]observation, len(stale))
+	jobs := make(chan int)
+	workers := min(len(stale), max(min(runtime.NumCPU(), 16), 2))
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				c := stale[i]
+				out := &observations[i]
+				data, err := structRefreshReadFile(c.fsPath)
+				if err != nil {
+					out.err = err
+					continue
+				}
+				hash := contentDigest(data)
+				out.fingerprint = formatContentFingerprint(c.stamp, hash)
+				if hash != c.previousHash {
+					out.file = parseStructSource(data, c.modelPath, c.canonical, out.fingerprint)
+					out.file.size = len(data)
+					out.file.sourcePath = c.fsPath
+				}
+			}
+		})
+	}
+send:
+	for i := range stale {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break send
 		}
+	}
+	close(jobs)
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return StructureStats{}, err
+	}
+	module, moduleFP := s.observeModule(&generations, now, deficits)
+	if err := ctx.Err(); err != nil {
+		return StructureStats{}, err
+	}
+
+	reparsed := make(map[string]bool)
+	for i, c := range stale {
+		out := observations[i]
+		if out.err != nil {
+			if errors.Is(out.err, fs.ErrNotExist) {
+				delete(seen, c.canonical)
+			} else {
+				deficits.add(c.canonical, "read failed: "+ioReason(out.err))
+			}
+			continue
+		}
+		prev := s.files[c.canonical]
+		if out.file == nil {
+			// The bytes were identical, so retain the parse on a metadata move.
+			if prev.fingerprint != out.fingerprint {
+				updated := *prev
+				updated.fingerprint = out.fingerprint
+				s.files[c.canonical] = &updated
+			}
+			continue
+		}
+		if !out.file.parsed && prev != nil {
+			if prev.parsed {
+				out.file.lastGood = prev.symbols
+			} else {
+				out.file.lastGood = prev.lastGood
+			}
+		}
+		s.files[c.canonical] = out.file
+		reparsed[c.canonical] = true
 	}
 	removed := 0
 	for canonical := range s.files {
@@ -333,76 +400,20 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		delete(s.files, canonical)
 		removed++
 	}
-	moduleChanged := s.refreshModuleLocked(&generations, now)
-
-	reparsed := 0
-	if len(stale) > 0 {
-		parsed := make([]*structFile, len(stale))
-		readErrs := make([]error, len(stale))
-		workers := max(min(runtime.NumCPU(), 16), 2)
-		sem := make(chan struct{}, workers)
-		var wg sync.WaitGroup
-		for i, c := range stale {
-			wg.Go(func() {
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				data, err := structReadFile(c.fsPath)
-				if err != nil {
-					readErrs[i] = err
-					return
-				}
-				fp := c.fingerprint
-				if contentDigest(data) != c.hash {
-					// The file changed between its hash and this read. Index
-					// the bytes read, with no stamp, so the next refresh
-					// observes it again instead of trusting a stamp of other
-					// bytes.
-					fp = ""
-				}
-				parsed[i] = parseStructSource(data, c.modelPath, c.canonical, fp)
-				parsed[i].size = len(data)
-			})
-		}
-		wg.Wait()
-		for i, c := range stale {
-			if err := readErrs[i]; err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
-					if _, ok := s.files[c.canonical]; ok {
-						delete(s.files, c.canonical)
-						removed++
-					}
-					continue
-				}
-				// The hash read succeeded and this one did not. What was
-				// indexed before stays, as the last observation.
-				deficits.add(c.canonical, "read failed: "+ioReason(err))
-				continue
-			}
-			next := parsed[i]
-			next.sourcePath = c.fsPath
-			if !next.parsed {
-				if prev, ok := s.files[c.canonical]; ok {
-					if prev.parsed {
-						next.lastGood = prev.symbols
-					} else {
-						next.lastGood = prev.lastGood
-					}
-				}
-			}
-			s.files[c.canonical] = next
-			reparsed++
-		}
-		s.assignRefsLocked()
+	if len(reparsed) > 0 || removed > 0 {
+		s.assignRefsLocked(reparsed)
 	}
+	moduleChanged := module != s.module
+	s.module, s.moduleFP = module, moduleFP
 
 	observed := deficits.list()
-	if reparsed > 0 || removed > 0 || moduleChanged || !sameDeficits(observed, s.deficits) {
+	if len(reparsed) > 0 || removed > 0 || moduleChanged || !sameDeficits(observed, s.deficits) {
 		s.generation++
 	}
 	s.deficits = observed
 	s.secretFiles = secretFiles
 
-	stats := StructureStats{Files: len(s.files), Reparsed: reparsed, RefreshTook: time.Since(started), Generation: s.generation, Deficits: observed}
+	stats := StructureStats{Files: len(s.files), Reparsed: len(reparsed), RefreshTook: time.Since(started), Generation: s.generation, Deficits: observed}
 	for _, f := range s.files {
 		stats.Symbols += len(f.symbols)
 		stats.Calls += len(f.calls)
@@ -412,48 +423,46 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		}
 	}
 	stats.RefreshTookS = stats.RefreshTook.Round(time.Millisecond).String()
-	if reparsed > 0 || removed > 0 || len(observed) > 0 {
+	if len(reparsed) > 0 || removed > 0 || len(observed) > 0 {
 		logging.World("structure index refreshed: files=%d symbols=%d calls=%d reparsed=%d removed=%d deficits=%d generation=%d in %v",
 			stats.Files, stats.Symbols, stats.Calls, stats.Reparsed, removed, len(observed), stats.Generation, stats.RefreshTook)
 	}
 	return stats, nil
 }
 
-// refreshModuleLocked reads the module path from go.mod when it changed, and
-// reports whether the module path moved.
-func (s *StructureIndex) refreshModuleLocked(generations *dirGenSnapshot, now int64) bool {
-	before := s.module
-	path := filepath.Join(s.root, "go.mod")
+// observeModule couples module identity to the bytes hashed for its stamp.
+func (s *StructureIndex) observeModule(generations *dirGenSnapshot, now int64, deficits deficitSet) (string, string) {
+	const name = "go.mod"
+	path := filepath.Join(s.root, name)
 	info, err := os.Stat(path)
 	if err != nil {
-		s.module, s.moduleFP = "", ""
-		return before != ""
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", ""
+		}
+		deficits.add(name, "stat failed: "+ioReason(err))
+		return s.module, s.moduleFP
 	}
 	current := stampFromInfo(path, info, generations.of(filepath.Dir(path)))
-	var previous contentStamp
-	previous, _ = parseContentFingerprint(s.moduleFP)
-	hash, changed, err := resolveContent(path, current, previous, now)
+	previous, _ := parseContentFingerprint(s.moduleFP)
+	if previous.trusts(current, now) {
+		return s.module, s.moduleFP
+	}
+	data, err := structRefreshReadFile(path)
 	if err != nil {
-		// Keep the last known module path when a transient read failure prevents
-		// checking whether go.mod changed.
-		return false
-	}
-	fp := formatContentFingerprint(current, hash)
-	if !changed {
-		s.moduleFP = fp
-		return false
-	}
-	s.module = ""
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return before != ""
-	}
-	s.moduleFP = fp
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-			s.module = strings.Trim(strings.TrimSpace(rest), `"`)
-			break
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", ""
 		}
+		deficits.add(name, "read failed: "+ioReason(err))
+		return s.module, s.moduleFP
 	}
-	return s.module != before
+	hash := contentDigest(data)
+	fp := formatContentFingerprint(current, hash)
+	if previous.hash == hash {
+		return s.module, fp
+	}
+	parsed, err := modfile.ParseLax(name, data, nil)
+	if err != nil || parsed.Module == nil {
+		return "", fp
+	}
+	return parsed.Module.Mod.Path, fp
 }

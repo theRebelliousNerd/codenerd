@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -158,7 +159,7 @@ func NewStructureIndex(root string) *StructureIndex {
 // TypeScript or JavaScript ref is its directory and key; two files of one
 // directory declaring the same key (build tag twins, an init per file) get
 // the file name as a discriminator. Mangle stays file-and-key.
-func (s *StructureIndex) assignRefsLocked() {
+func (s *StructureIndex) assignRefsLocked(newFiles map[string]bool) {
 	counts := make(map[string]int)
 	for _, f := range s.files {
 		if !dirRefs(f.lang) {
@@ -169,13 +170,42 @@ func (s *StructureIndex) assignRefsLocked() {
 		}
 	}
 	for canonical, f := range s.files {
-		for i := range f.symbols {
-			f.symbols[i].Ref = refFor(f, canonical, f.symbols[i].Key, counts[f.dir+"\x00"+f.symbols[i].Key] > 1)
+		isNew := newFiles[canonical]
+		symbols, symbolsChanged := setStructureRefs(f.symbols, isNew, func(sym StructSymbol) string {
+			return refFor(f, canonical, sym.Key, counts[f.dir+"\x00"+sym.Key] > 1)
+		})
+		lastGood, lastGoodChanged := setStructureRefs(f.lastGood, false, func(sym StructSymbol) string {
+			return refFor(f, canonical, sym.Key, true)
+		})
+		if isNew {
+			f.symbols, f.lastGood = symbols, lastGood
+			continue
 		}
-		for i := range f.lastGood {
-			f.lastGood[i].Ref = refFor(f, canonical, f.lastGood[i].Key, true)
+		if symbolsChanged || lastGoodChanged {
+			fresh := *f
+			fresh.symbols, fresh.lastGood = symbols, lastGood
+			s.files[canonical] = &fresh
 		}
 	}
+}
+
+// Once a file enters the index, unlocked source queries may retain its symbols.
+// Copy an affected slice before assigning refs unless this refresh just parsed it.
+func setStructureRefs(symbols []StructSymbol, writable bool, ref func(StructSymbol) string) ([]StructSymbol, bool) {
+	changed := false
+	for i := range symbols {
+		wanted := ref(symbols[i])
+		if symbols[i].Ref == wanted {
+			continue
+		}
+		if !writable {
+			symbols = slices.Clone(symbols)
+			writable = true
+		}
+		symbols[i].Ref = wanted
+		changed = true
+	}
+	return symbols, changed
 }
 
 func refFor(f *structFile, canonical, key string, ambiguous bool) string {
@@ -223,6 +253,28 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 	f.contentFP = codemodel.Fingerprint(f.lang, string(data))
 	if codemodel.IsScriptLang(f.lang) {
 		indexScriptFile(f, modelPath, canonical, string(data))
+		return f
+	}
+	if compiledWorldLanguage(canonical) {
+		model, ok := codemodel.Parse(canonical, string(data))
+		if !ok || model == nil {
+			f.errors = append(f.errors, "no element model for "+canonical)
+			return f
+		}
+		f.pkg = model.Package
+		f.parsed = model.Parsed
+		for _, se := range model.Errors {
+			f.errors = append(f.errors, fmt.Sprintf("line %d:%d: %s", se.Line, se.Column, se.Msg))
+		}
+		for i := range model.Elements {
+			e := &model.Elements[i]
+			if e.Kind == codemodel.KindHeader {
+				continue
+			}
+			sym := symbolFromElement(e, model.Text(e), canonical, f.pkg, f.dir, f.lang)
+			sym.ID = compiledSymbolID(canonical, e)
+			f.symbols = append(f.symbols, sym)
+		}
 		return f
 	}
 	if f.lang == codemodel.LangMangle {
@@ -529,9 +581,8 @@ func (s *StructureIndex) target(path string) string {
 	return target
 }
 
-// Outline returns every declaration in a file, or in the Go, Python,
-// TypeScript and JavaScript files directly inside a directory, in file and
-// line order.
+// Outline returns declarations in a file or supported source files directly
+// inside a directory, in file and line order.
 func (s *StructureIndex) Outline(ctx context.Context, path string) ([]StructSymbol, StructureStats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -542,7 +593,7 @@ func (s *StructureIndex) Outline(ctx context.Context, path string) ([]StructSymb
 	target := s.target(path)
 	var out []StructSymbol
 	for canonical, f := range s.files {
-		if filepath.ToSlash(canonical) == target || (dirRefs(f.lang) && strings.Trim(f.dir, "/.") == target) {
+		if filepath.ToSlash(canonical) == target || ((dirRefs(f.lang) || codemodel.IsCompiledLang(f.lang)) && strings.Trim(f.dir, "/.") == target) {
 			out = append(out, f.symbols...)
 		}
 	}
@@ -625,6 +676,7 @@ func (s *StructureIndex) Callers(ctx context.Context, query string) ([]StructSym
 	if len(targets) == 0 {
 		return nil, nil, stats, nil
 	}
+	noteCompiledEdgeDeficits(&stats, targets)
 	return targets, s.callersOfLocked(targets), stats, nil
 }
 
@@ -632,7 +684,9 @@ func (s *StructureIndex) Callers(ctx context.Context, query string) ([]StructSym
 func (s *StructureIndex) callersOfLocked(targets []StructSymbol) []StructCallerMatch {
 	names := make(map[string][]StructSymbol)
 	for _, t := range targets {
-		names[t.name] = append(names[t.name], t)
+		if !codemodel.IsCompiledLang(t.lang) {
+			names[t.name] = append(names[t.name], t)
+		}
 	}
 	var out []StructCallerMatch
 	for _, f := range s.files {
@@ -653,29 +707,16 @@ func (s *StructureIndex) callersOfLocked(targets []StructSymbol) []StructCallerM
 			}
 			match := ""
 			for _, t := range candidates {
+				m := s.goCallMatch(f, call, t)
 				if codemodel.IsScriptLang(f.lang) {
-					m := scriptCallMatch(call, t)
-					if m == "exact" {
-						match = "exact"
-						break
-					}
-					if m == "by-name" && match == "" {
-						match = m
-					}
-					continue
+					m = scriptCallMatch(call, t)
 				}
-				switch {
-				case call.Qualifier == "" && t.receiver == "" && t.dir == f.dir:
-					match = "exact"
-				case call.Qualifier != "" && t.receiver == "" && strings.HasSuffix(f.importNames[call.Qualifier], "/"+t.dir):
-					match = "exact"
-				case call.Qualifier != "" && t.receiver != "" && f.importNames[call.Qualifier] == "":
-					if match == "" {
-						match = "by-name"
-					}
-				}
-				if match == "exact" {
+				if m == "exact" {
+					match = m
 					break
+				}
+				if m != "" && match == "" {
+					match = m
 				}
 			}
 			if match != "" {
@@ -695,6 +736,36 @@ func (s *StructureIndex) callersOfLocked(targets []StructSymbol) []StructCallerM
 		return out[i].Line < out[j].Line
 	})
 	return out
+}
+
+func (s *StructureIndex) goCallMatch(file *structFile, call StructCall, target StructSymbol) string {
+	if file.lang != codemodel.LangGo || target.lang != codemodel.LangGo {
+		return ""
+	}
+	testDeclaration := strings.HasSuffix(target.File, "_test.go")
+	if testDeclaration && !strings.HasSuffix(call.File, "_test.go") {
+		return ""
+	}
+	if call.Qualifier == "" {
+		if target.receiver == "" && target.dir == file.dir && target.pkg == file.pkg {
+			return "exact"
+		}
+		return ""
+	}
+	imported := file.importNames[call.Qualifier]
+	if imported == "" && target.receiver != "" {
+		return "by-name"
+	}
+	if target.receiver != "" || imported == "" || testDeclaration {
+		return ""
+	}
+	if s.module != "" && imported == s.importPathOfDir(target.dir) {
+		return "exact"
+	}
+	if s.module == "" && target.dir != "" && strings.HasSuffix(imported, "/"+target.dir) {
+		return "by-name"
+	}
+	return ""
 }
 
 // StructCallee is one call made from inside a symbol, with the declarations
@@ -717,7 +788,18 @@ func (s *StructureIndex) Callees(ctx context.Context, query string) ([]StructSym
 	if len(targets) == 0 {
 		return nil, nil, stats, nil
 	}
+	noteCompiledEdgeDeficits(&stats, targets)
 	return targets, s.calleesOfLocked(targets), stats, nil
+}
+
+func noteCompiledEdgeDeficits(stats *StructureStats, targets []StructSymbol) {
+	seen := make(map[string]bool)
+	for _, target := range targets {
+		if codemodel.IsCompiledLang(target.lang) && !seen[target.File] {
+			seen[target.File] = true
+			stats.Deficits = append(stats.Deficits, StructDeficit{Path: target.File, Reason: "call resolution is unavailable for this language"})
+		}
+	}
 }
 
 // calleesOfLocked is the calls made inside the resolved targets.
@@ -725,7 +807,7 @@ func (s *StructureIndex) calleesOfLocked(targets []StructSymbol) []StructCallee 
 	byName := make(map[string][]StructSymbol)
 	for _, f := range s.files {
 		for _, sym := range f.symbols {
-			if callableKind(sym.Kind) {
+			if !codemodel.IsCompiledLang(sym.lang) && callableKind(sym.Kind) {
 				byName[sym.name] = append(byName[sym.name], sym)
 			}
 		}
@@ -749,10 +831,7 @@ func (s *StructureIndex) calleesOfLocked(targets []StructSymbol) []StructCallee 
 				callee.Candidates = scriptCalleeCandidates(call, byName)
 			} else {
 				for _, c := range byName[call.Name] {
-					local := call.Qualifier == "" && c.receiver == "" && c.dir == f.dir
-					imported := call.Qualifier != "" && c.receiver == "" && strings.HasSuffix(f.importNames[call.Qualifier], "/"+c.dir)
-					method := call.Qualifier != "" && c.receiver != "" && f.importNames[call.Qualifier] == ""
-					if local || imported || method {
+					if s.goCallMatch(f, call, c) != "" {
 						callee.Candidates = append(callee.Candidates, fmt.Sprintf("%s @ %s:%d", c.Ref, c.File, c.StartLine))
 					}
 				}
@@ -795,7 +874,12 @@ func (s *StructureIndex) Unreferenced(ctx context.Context, path string) ([]Struc
 	}
 	scope := s.scopeLocked(path)
 	var out []StructSymbol
+	seenUnsupported := make(map[string]bool)
 	for canonical, f := range s.files {
+		if codemodel.IsCompiledLang(f.lang) && scope(canonical, f) && !seenUnsupported[f.lang] {
+			seenUnsupported[f.lang] = true
+			stats.Deficits = append(stats.Deficits, StructDeficit{Path: path, Reason: fmt.Sprintf("unreferenced-symbol analysis is unavailable for %s", f.lang)})
+		}
 		if (f.lang != codemodel.LangGo && !codemodel.IsScriptLang(f.lang)) || !scope(canonical, f) {
 			continue
 		}

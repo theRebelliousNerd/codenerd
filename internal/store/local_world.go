@@ -229,17 +229,23 @@ func (s *LocalStore) LoadAllWorldFacts(depth string) ([]WorldFactInput, error) {
 
 // UpdateWorldFilesAndFacts performs a batched upsert of world files and their facts.
 func (s *LocalStore) UpdateWorldFilesAndFacts(depth string, updates []FileUpdates) error {
-	return s.writeWorldFilesAndFacts(depth, updates, false)
+	return s.writeWorldFilesAndFacts(depth, updates, false, nil)
 }
 
 // ReplaceWorldFactsSnapshot commits one complete depth in place of its previous
 // rows, including rows whose paths have disappeared.
 func (s *LocalStore) ReplaceWorldFactsSnapshot(depth string, updates []FileUpdates) error {
-	return s.writeWorldFilesAndFacts(depth, updates, true)
+	return s.writeWorldFilesAndFacts(depth, updates, true, nil)
 }
 
-func (s *LocalStore) writeWorldFilesAndFacts(depth string, updates []FileUpdates, replace bool) error {
-	if len(updates) == 0 && !replace {
+// UpdateFastWorldFactsRetiringDeep publishes the new fast rows and retires
+// superseded deep observations in the same database generation.
+func (s *LocalStore) UpdateFastWorldFactsRetiringDeep(updates []FileUpdates, paths []string) error {
+	return s.writeWorldFilesAndFacts("fast", updates, false, paths)
+}
+
+func (s *LocalStore) writeWorldFilesAndFacts(depth string, updates []FileUpdates, replace bool, retireDeep []string) error {
+	if len(updates) == 0 && !replace && len(retireDeep) == 0 {
 		return nil
 	}
 
@@ -267,6 +273,12 @@ func (s *LocalStore) writeWorldFilesAndFacts(depth string, updates []FileUpdates
 	if replace {
 		if _, err := tx.Exec("DELETE FROM world_facts WHERE depth = ?", depth); err != nil {
 			return err
+		}
+	}
+
+	for _, path := range retireDeep {
+		if _, err := tx.Exec("DELETE FROM world_facts WHERE depth = 'deep' AND path = ?", path); err != nil {
+			return fmt.Errorf("retire deep cache for %s: %w", path, err)
 		}
 	}
 

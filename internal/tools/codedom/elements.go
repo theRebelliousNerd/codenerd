@@ -73,7 +73,7 @@ var (
 
 // ElementsFromSource returns the declarations of source text the caller
 // already holds, from the element model when CodeDOM parses the language
-// (Go, Mangle, Python, TypeScript, JavaScript) and from the per-language
+// (including the compiled-language declaration models) and from the per-language
 // regexes otherwise (Markdown included, see below).
 //
 // It takes the text rather than a path so the observation codec can project
@@ -384,7 +384,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List every element of one file with its line span, kind, ref, rev, signature and doc line: for Go the header (package clause, file doc, build tags, imports) and every func, method, type, const and var; for Mangle every Decl, rule, fact and query; for Markdown every section (a heading with its body and nested sections, ref \"docs/guide.md:Install > Linux\"), fenced code block and table. " +
-			"A file that does not parse is listed too, with its errors and its broken region as a syntax_error element. Pass a row's ref to get_element to see the source, or to the element edit verbs.",
+			"A file that does not parse is listed too, with its errors and its broken region as a syntax_error element. Pass a row's ref to get_element to see the source. C, C++, C#, Java and Rust have read-only declaration models.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
@@ -393,7 +393,7 @@ func GetElementsTool() *tools.Tool {
 			Required: []string{"path"},
 			Properties: map[string]tools.Property{
 				"path": {Type: "string", Description: "Workspace-relative file path"},
-				"kind": {Type: "string", Description: "Optional filter: header, function, method, hook, component, class, struct, interface, type, enum, namespace, const, var, decl, rule, fact, query, section, code_block, table, syntax_error"},
+				"kind": {Type: "string", Description: "Optional filter: header, function, method, hook, component, class, struct, interface, type, enum, namespace, field, variant, const, var, decl, rule, fact, query, section, code_block, table, syntax_error"},
 			},
 		},
 	}
@@ -535,6 +535,11 @@ func regexElementList(lf *loadedFile, kind string) string {
 // an index (a bare registry, a file outside the walk), refs are derived from
 // the path alone.
 func canonicalRefs(ctx context.Context, rel string, model *codemodel.File) map[string]string {
+	if codemodel.IsCompiledLang(model.Language) {
+		// The compiler-independent declaration model uses file-scoped keys.
+		// A world refresh cannot change their spelling.
+		return nil
+	}
 	if provider := optionalStructureProvider(); provider != nil {
 		if refs, err := provider.CanonicalRefs(ctx, rel); err == nil && len(refs) > 0 {
 			return refs
@@ -668,7 +673,7 @@ func resolveElement(ctx context.Context, ref, path string) (*resolvedElement, er
 	}
 	model, ok := codemodel.Parse(lf.rel, string(lf.data))
 	if !ok {
-		return nil, fmt.Errorf("%s is not a file CodeDOM parses (Go, Mangle, Python, TypeScript, JavaScript or Markdown); it has no elements to address by ref", lf.rel)
+		return nil, fmt.Errorf("%s is not a file CodeDOM parses; it has no elements to address by ref", lf.rel)
 	}
 	refs := canonicalRefs(ctx, lf.rel, model)
 	matches := lookupInFile(model, lf.rel, ref, refs)
@@ -692,9 +697,9 @@ func resolveElement(ctx context.Context, ref, path string) (*resolvedElement, er
 // the ref with the directory prefix or @file discriminator removed, or any
 // name the model's Lookup accepts.
 func lookupInFile(model *codemodel.File, rel, ref string, refs map[string]string) []*codemodel.Element {
-	if model.Language == codemodel.LangMarkdown {
-		// A heading's text is free: it can hold dots, colons and "@". Only a
-		// file-scoped prefix is stripped, never a directory or @file one.
+	if model.Language == codemodel.LangMarkdown || codemodel.IsCompiledLang(model.Language) {
+		// These keys are file-scoped. Dots and @ may belong to the key and
+		// cannot identify a Go or script directory discriminator.
 		key := ref
 		if p, k, ok := splitFileRef(ref); ok && filepath.ToSlash(filepath.Clean(p)) == filepath.ToSlash(rel) {
 			key = k
@@ -747,16 +752,16 @@ func sameScriptExt(file, rel string) bool {
 // The earliest extension wins: a Markdown key is a heading path, and a heading
 // may itself read "Edit main.go: the entry point".
 func splitFileRef(ref string) (path, key string, ok bool) {
-	best, bestLen := -1, 0
-	for _, ext := range []string{".mangle:", ".markdown:", ".mts:", ".cts:", ".tsx:", ".jsx:", ".pyi:", ".mjs:", ".cjs:", ".go:", ".mg:", ".dl:", ".ts:", ".js:", ".py:", ".md:"} {
-		if i := strings.Index(ref, ext); i > 0 && (best < 0 || i < best) {
-			best, bestLen = i, len(ext)
+	for i := 0; i < len(ref); i++ {
+		if ref[i] != ':' || i == 0 {
+			continue
+		}
+		path := ref[:i]
+		if codemodel.LanguageOf(path) != "" || codemodel.IsMarkdownPath(path) {
+			return path, ref[i+1:], true
 		}
 	}
-	if best < 0 {
-		return "", "", false
-	}
-	return ref[:best+bestLen-1], ref[best+bestLen:], true
+	return "", "", false
 }
 
 // markdownMiss is the answer to a section ref that names nothing: the sections
@@ -844,6 +849,10 @@ func renderElement(re *resolvedElement, part string, full bool) (string, error) 
 			return sb.String(), nil
 		}
 	}
-	sb.WriteString(re.model.NumberedLines(e.StartLine, e.EndLine))
+	if codemodel.IsCompiledLang(re.model.Language) {
+		sb.WriteString(re.model.NumberedElement(e))
+	} else {
+		sb.WriteString(re.model.NumberedLines(e.StartLine, e.EndLine))
+	}
 	return sb.String(), nil
 }

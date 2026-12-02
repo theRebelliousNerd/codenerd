@@ -111,3 +111,13 @@ initial scan. Cancellation and other refresh failures follow each caller's
 visible error path. The seeded commit/doc-only change, repeat-stability,
 missing-snapshot, and cancellation controls are specified under
 [`GAP-ORIENT-23`](../orient/03-GAP-ANALYSIS.md).
+
+### Shared structure and orientation readers
+
+`SharedStructureIndex` constructs the query index used by CodeDOM
+(`internal/world/structure_shared.go:32`). Caller, callee and text evidence
+share its refresh (`internal/world/structure_index.go:617`,
+`internal/world/structure_queries.go:119`). The incremental world path still
+calls orientation refresh and applies its projection delta
+(`internal/world/incremental_scan.go:797`,
+`internal/world/orientation_scan_test.go:118`).

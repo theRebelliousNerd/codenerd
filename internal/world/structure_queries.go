@@ -140,17 +140,33 @@ func (s *StructureIndex) FindText(ctx context.Context, text, in, path string) ([
 	}
 	scope := s.scopeLocked(path)
 	var jobs []job
+	unsupported := make(map[string]int)
 	for canonical, f := range s.files {
-		if scope(canonical, f) {
-			jobs = append(jobs, job{canonical, f})
+		if !scope(canonical, f) {
+			continue
 		}
+		if codemodel.IsCompiledLang(f.lang) {
+			unsupported[f.lang]++
+			continue
+		}
+		jobs = append(jobs, job{canonical, f})
 	}
-	root := s.root
 	s.mu.Unlock()
-	stats = stats.scoped(s.target(path))
+	target := s.target(path)
+	stats = stats.scoped(target)
+	langs := make([]string, 0, len(unsupported))
+	for lang := range unsupported {
+		langs = append(langs, lang)
+	}
+	sort.Strings(langs)
+	for _, lang := range langs {
+		stats.Deficits = append(stats.Deficits, StructDeficit{
+			Path: target, Reason: fmt.Sprintf("token search is unavailable for %d %s source file(s)", unsupported[lang], lang),
+		})
+	}
 
 	results := make([][]StructTextHit, len(jobs))
-	readErrs := make([]error, len(jobs))
+	deficitReasons := make([]string, len(jobs))
 	sem := make(chan struct{}, max(min(runtime.NumCPU(), 16), 2))
 	var wg sync.WaitGroup
 	for i, j := range jobs {
@@ -160,9 +176,13 @@ func (s *StructureIndex) FindText(ctx context.Context, text, in, path string) ([
 			if ctx.Err() != nil {
 				return
 			}
-			data, err := structReadFile(filepath.Join(root, filepath.FromSlash(j.canonical)))
+			data, err := structReadFile(j.f.sourcePath)
 			if err != nil {
-				readErrs[i] = err
+				deficitReasons[i] = "read failed: " + ioReason(err)
+				return
+			}
+			if contentDigest(data) != fingerprintDigest(j.f.fingerprint) {
+				deficitReasons[i] = "changed while its text was read"
 				return
 			}
 			src := codemodel.Normalize(string(data))
@@ -188,9 +208,8 @@ func (s *StructureIndex) FindText(ctx context.Context, text, in, path string) ([
 	}
 	var out []StructTextHit
 	for i, r := range results {
-		if err := readErrs[i]; err != nil {
-			// A file the search could not read is not a file without the text.
-			stats.Deficits = append(stats.Deficits, StructDeficit{Path: jobs[i].canonical, Reason: "read failed: " + ioReason(err)})
+		if reason := deficitReasons[i]; reason != "" {
+			stats.Deficits = append(stats.Deficits, StructDeficit{Path: jobs[i].canonical, Reason: reason})
 		}
 		out = append(out, r...)
 	}
@@ -375,6 +394,12 @@ func (s *StructureIndex) usesOnce(ctx context.Context, ref string) (*StructSymbo
 		return nil, nil, stats, nil, ambiguityError(ref, matches)
 	}
 	target := matches[0]
+	if codemodel.IsCompiledLang(target.lang) {
+		s.mu.Unlock()
+		stats.Deficits = append(stats.Deficits, StructDeficit{Path: target.File, Reason: "reference resolution is unavailable for this language"})
+		return &target, nil, stats, nil, nil
+	}
+
 	// A secret-path file is never parsed, so a use inside it is invisible. It
 	// is named by count only: its path is not the model's to learn here.
 	if n := s.secretFiles[target.lang]; n > 0 {

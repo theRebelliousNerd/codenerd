@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -90,9 +91,23 @@ func (s *Scanner) Refresh(ctx context.Context, root string, db *store.LocalStore
 		return nil, err
 	}
 	result, err := s.ScanWorkspaceIncremental(ctx, root, db, opts)
+	if errors.Is(err, store.ErrCorruptWorldCache) && !opts.Rebuild {
+		opts.Rebuild = true
+		result, err = s.ScanWorkspaceIncremental(ctx, root, db, opts)
+	}
 	if err != nil || result == nil {
 		return result, err
 	}
+	if result.deepCacheCorrupt {
+		deep := &DeepResult{
+			NewFacts: result.NewFacts, RetractFacts: result.RetractFacts, corruptPrior: true,
+		}
+		if err := recoverDeepRetractions(kernel, db, deep); err != nil {
+			return nil, err
+		}
+		result.RetractFacts = deep.RetractFacts
+	}
+
 	switch {
 	case result.Full:
 		s.refreshStats.FullScans++

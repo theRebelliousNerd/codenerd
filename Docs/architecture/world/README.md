@@ -79,3 +79,5 @@ Build binary (if needed) per root `Agents.md` sqlite-vec CGO flags.
 | `internal/campaign` | Scanner + holographic intelligence |
 | `internal/init` | Initial workspace scan |
 | `cmd/nerd` | scan, chat sync, campaign, mangle-lsp |
+
+For declarations, source ranges and per-language resolution limits, see [CodeDOM and world-model language coverage](./LANGUAGE-COVERAGE.md).
