@@ -4,7 +4,9 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -41,46 +43,62 @@ func (m *mockSiegeConfigFactory) Generate(ctx context.Context, result *prompt.Co
 // CATEGORY 1: SMOKE TESTS (2)
 // -----------------------------------------------------------------------------
 
-// TestE2E_Boundary_Session_Kernel_FactIsolation verifies executor instantiation.
+// TestE2E_Boundary_Session_Kernel_FactIsolation verifies independent kernel stores.
 func TestE2E_Boundary_Session_Kernel_FactIsolation(t *testing.T) {
-	t.Log("KNOWN: Verifying basic boundary interaction.")
-	k, _ := core.NewRealKernel()
-
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
-
-	if executor == nil {
-		t.Fatalf("Failed to create executor")
-	}
-
-	intent := perception.Intent{
-		Verb:   "/fix",
-		Target: "auth.go",
-	}
-	fact := intent.ToFact()
-	err := k.Assert(fact)
+	writer, err := core.NewRealKernel()
 	if err != nil {
-		t.Fatalf("Failed to assert fact: %v", err)
+		t.Fatal(err)
+	}
+	other, err := core.NewRealKernel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := perception.Intent{Category: "/code", Verb: "/fix", Target: "auth.go"}
+	if err := writer.Assert(intent.ToFact()); err != nil {
+		t.Fatal(err)
 	}
 
-	facts, err := k.Query("user_intent(_, _, /fix, _, _)")
-	if err != nil || len(facts) == 0 {
-		t.Fatalf("Expected to find asserted fact")
+	const query = `user_intent(/current_intent, /code, /fix, "auth.go", _)`
+	rows := boundaryIntentRows(t, writer, query)
+	if len(rows) != 1 {
+		t.Fatalf("writer returned %d scoped rows, want one: %v", len(rows), rows)
+	}
+	rows = boundaryIntentRows(t, other, query)
+	if len(rows) != 0 {
+		t.Fatalf("separate kernel returned the writer's intent: %v", rows)
 	}
 }
 
-// TestE2E_Boundary_Session_Kernel_BasicRetraction verifies retract across boundary.
+// TestE2E_Boundary_Session_Kernel_BasicRetraction checks that a live row is removed.
 func TestE2E_Boundary_Session_Kernel_BasicRetraction(t *testing.T) {
-	t.Log("KNOWN: Verifying retract across the boundary.")
-	k, _ := core.NewRealKernel()
-
-	intent := perception.Intent{Verb: "/test", Target: "main.go"}
-	_ = k.Assert(intent.ToFact())
-	_ = k.Retract("user_intent")
-
-	facts, _ := k.Query("user_intent(_, _, _, _, _)")
-	if len(facts) > 0 {
-		t.Fatalf("Retract failed across boundary")
+	k, err := core.NewRealKernel()
+	if err != nil {
+		t.Fatal(err)
 	}
+	intent := perception.Intent{Category: "/code", Verb: "/test", Target: "main.go"}
+	if err := k.Assert(intent.ToFact()); err != nil {
+		t.Fatal(err)
+	}
+	const query = `user_intent(/current_intent, /code, /test, "main.go", _)`
+	rows := boundaryIntentRows(t, k, query)
+	if len(rows) != 1 {
+		t.Fatalf("before retract got %d scoped rows, want one: %v", len(rows), rows)
+	}
+	if err := k.Retract("user_intent"); err != nil {
+		t.Fatal(err)
+	}
+	if rows := boundaryIntentRows(t, k, "user_intent(_, _, _, _, _)"); len(rows) != 0 {
+		t.Fatalf("retract left live intent rows: %v", rows)
+	}
+}
+
+func boundaryIntentRows(t *testing.T, k *core.RealKernel, query string) []core.Fact {
+	t.Helper()
+	rows, err := k.Query(query)
+	if err != nil {
+		t.Fatalf("query %s: %v", query, err)
+	}
+	return rows
 }
 
 // -----------------------------------------------------------------------------
@@ -246,19 +264,55 @@ func TestE2E_Boundary_Session_Kernel_AtomStringDissonance(t *testing.T) {
 	}
 }
 
-// TestE2E_Boundary_Session_Kernel_InvalidArity tests schema enforcement.
-func TestE2E_Boundary_Session_Kernel_InvalidArity(t *testing.T) {
-	t.Parallel()
-	k, _ := core.NewRealKernel()
+type boundaryIntentCompiler func() error
 
-	fact := core.Fact{
-		Predicate: "user_intent",
-		Args:      []any{ast.String("/fix"), ast.String("target"), ast.String("constraint")},
+func (c boundaryIntentCompiler) Compile(context.Context, *prompt.CompilationContext) (*prompt.CompilationResult, error) {
+	return nil, c()
+}
+
+// TestE2E_Boundary_Session_Kernel_InvalidArity checks that an accepted
+// undeclared arity cannot affect the session's declared intent relation.
+func TestE2E_Boundary_Session_Kernel_InvalidArity(t *testing.T) {
+	k, err := core.NewRealKernel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	undeclared := core.Fact{Predicate: "user_intent", Args: []any{"/fix", "wrong.go", "constraint"}}
+	if err := k.Assert(undeclared); err != nil {
+		t.Fatalf("assert undeclared user_intent/3: %v", err)
 	}
 
-	err := k.Assert(fact)
-	if err == nil {
-		t.Log("KNOWN LIMITATION: Kernel does not strictly enforce schema arity on assert.")
+	intent := perception.Intent{Category: "/code", Verb: "/fix", Target: "auth.go", Constraint: "/none"}
+	executor := session.NewExecutor(k, nil, nil, boundaryIntentCompiler(func() error {
+		for _, query := range []string{"user_intent", "user_intent(_, _, _, _, _)"} {
+			rows := boundaryIntentRows(t, k, query)
+			if len(rows) != 1 || rows[0].Predicate != "user_intent" || len(rows[0].Args) != 5 {
+				t.Fatalf("query %s returned %v, want exactly one user_intent/5", query, rows)
+			}
+			id, ok := rows[0].Args[0].(string)
+			if !ok || !strings.HasPrefix(id, "/task_intent_") {
+				t.Fatalf("query %s got invalid task intent ID %v", query, rows[0].Args[0])
+			}
+			want := []any{intent.Category, intent.Verb, intent.Target, intent.Constraint}
+			if !reflect.DeepEqual(rows[0].Args[1:], want) {
+				t.Fatalf("query %s returned intent %v, want %v", query, rows[0].Args[1:], want)
+			}
+		}
+		if rows := boundaryIntentRows(t, k, "user_intent(_, _, _)"); len(rows) != 0 {
+			t.Fatalf("query exposed undeclared user_intent/3: %v", rows)
+		}
+		// End the task at compilation. No provider or tool is needed to
+		// observe the live Session-to-Kernel state.
+		return context.Canceled
+	}), nil, nil)
+	cfg := session.DefaultExecutorConfig()
+	cfg.WorkspaceRoot = t.TempDir()
+	executor.SetConfig(cfg)
+	if _, err := executor.ProcessWithIntent(context.Background(), "Fix auth.go", &intent); !errors.Is(err, context.Canceled) {
+		t.Fatalf("session did not reach the intent probe, got %v", err)
+	}
+	if rows := boundaryIntentRows(t, k, "user_intent(_, _, _, _, _)"); len(rows) != 0 {
+		t.Fatalf("session left its task intent after return: %v", rows)
 	}
 }
 
