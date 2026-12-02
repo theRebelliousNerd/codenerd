@@ -364,21 +364,22 @@ func (t *UnderstandingTransducer) ParseIntentWithContext(ctx context.Context, in
 
 	// Empty input asks the model nothing, so it needs no classification prompt.
 	if intent, done := emptyInputFallback(input); done {
+		t.recordUnderstanding(nil)
 		logging.Perception("[ParseIntentWithContext] empty input, returning /explain fallback")
 		return intent, nil
 	}
 
 	initStart := time.Now()
 	if err := t.initialize(ctx); err != nil {
+		t.recordUnderstanding(nil)
 		return Intent{}, err
 	}
 	logging.Perception("[ParseIntentWithContext] initialized: %dms", time.Since(initStart).Milliseconds())
 
-	// Truncate extremely large input to prevent OOM/Payload Too Large
-	if truncated, didTruncate := truncateClassificationInput(input); didTruncate {
-		logging.Perception("[ParseIntentWithContext] input truncated from %d to %d", len(input), len(truncated))
-		input = truncated
-	}
+	// Semantic lookup and prompt assembly use the same bounded request body.
+	// Keep the original for the common prompt builder, which applies its cap
+	// once and preserves one truthful omission marker.
+	semanticInput, _ := truncateClassificationInput(input)
 
 	// The stability-bypass filter that used to live here (reuse the PRIOR
 	// turn's understanding when recent verbs were stable and no topic-shift
@@ -395,7 +396,7 @@ func (t *UnderstandingTransducer) ParseIntentWithContext(ctx context.Context, in
 	semanticStart := time.Now()
 	if SharedSemanticClassifier != nil {
 		logging.Perception("[ParseIntentWithContext] running semantic classification (embedding lookup)...")
-		matches, err := SharedSemanticClassifier.Classify(ctx, input)
+		matches, err := SharedSemanticClassifier.Classify(ctx, semanticInput)
 		if err != nil {
 			// Graceful degradation - log but continue with LLM-only classification
 			// Semantic classification is optional enhancement, not required
@@ -428,6 +429,7 @@ func (t *UnderstandingTransducer) ParseIntentWithContext(ctx context.Context, in
 	sessionCtx := types.GetSessionContext(ctx)
 	understanding, outcome := t.llmTransducer.Understand(ctx, input, history, semanticMatches, sessionCtx, strategicContext)
 	if outcome.Failed() {
+		t.recordUnderstanding(nil)
 		logging.Perception("[ParseIntentWithContext] LLM understanding FAILED after %dms: disposition=%s stage=%s class=%s method=%s code=%q",
 			time.Since(llmStart).Milliseconds(), outcome.Disposition, outcome.Stage, outcome.Failure, outcome.Method, outcome.Code)
 		logging.Get(logging.CategoryPerception).Warn("LLM classification failed: %s", outcome.SafeMessage())
@@ -438,9 +440,7 @@ func (t *UnderstandingTransducer) ParseIntentWithContext(ctx context.Context, in
 
 	// GAP-018 FIX: Cache understanding for debugging
 	cacheStart := time.Now()
-	t.mu.Lock()
-	t.lastUnderstanding = understanding
-	t.mu.Unlock()
+	t.recordUnderstanding(understanding)
 
 	// Convert Understanding to Intent for backward compatibility
 	intent := t.understandingToIntent(understanding)
@@ -759,9 +759,14 @@ func (t *UnderstandingTransducer) ParseIntentWithGCD(ctx context.Context, input 
 	return intent, nil, nil
 }
 
-// GetLastUnderstanding returns the last Understanding for debugging.
-// This allows inspection of the full LLM classification.
-// GAP-018 FIX: Returns cached understanding from last ParseIntentWithContext call
+func (t *UnderstandingTransducer) recordUnderstanding(understanding *Understanding) {
+	t.mu.Lock()
+	t.lastUnderstanding = understanding
+	t.mu.Unlock()
+}
+
+// GetLastUnderstanding returns the debug record from the latest classification
+// completed by this transducer. A call without an admitted reading leaves nil.
 func (t *UnderstandingTransducer) GetLastUnderstanding() *Understanding {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

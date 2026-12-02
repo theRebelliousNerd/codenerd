@@ -207,3 +207,15 @@ mission and ordinary retry controls live in
 `internal/campaign/recurse_mission_attempt_stop_test.go:46`. This does not cover
 pre-mission boot, independently owned tools or CLI-internal retries, and does
 not establish a billing reservation or a general network sandbox.
+
+### Classification and Responses evidence
+
+The prompt builder bounds raw requests and optional classification fields.
+Its history selection keeps a suffix of whole visible turns
+(`internal/perception/transducer_llm.go:351`, `:483`). Classification reads
+the final root and refuses duplicate decoded members. An invalid response
+retires the latest debug understanding
+(`internal/perception/classification_admission.go:40`, `:92`,
+`internal/perception/understanding_adapter.go:770`). Taxonomy projection groups
+witnesses by verb and stages durable reads before replacing classification
+facts (`internal/perception/taxonomy.go:333`, `:441`).

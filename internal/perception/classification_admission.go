@@ -41,29 +41,34 @@ const maxConfidencePercent = 100
 // looks like a success. The bare form (the understanding object itself) stays
 // supported as the documented compatibility profile.
 func (t *LLMTransducer) parseResponse(response string) (*Understanding, error) {
-	jsonStr := ExtractCleanJSON(response)
-	if jsonStr == "" {
-		return nil, &ClassificationError{Stage: StageOutput, Code: "no_json"}
+	jsonStr, err := classificationRoot(response)
+	if err != nil {
+		return nil, err
 	}
 
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(jsonStr), &top); err != nil {
+	top, ambiguous, err := decodeEnvelopeFields(jsonStr)
+	if err != nil {
 		return nil, &ClassificationError{Stage: StageDecode, Code: "not_an_object", Cause: err}
 	}
+	if ambiguous {
+		return nil, &ClassificationError{Stage: StageDecode, Code: "duplicate_root_member"}
+	}
 
-	var (
-		understanding Understanding
-		fields        map[string]json.RawMessage
-	)
-	if raw, isEnvelope := top[understandingKey]; isEnvelope {
-		if !isJSONObject(raw) {
+	var understanding Understanding
+	fields := top
+	if nested, isEnvelope := top[understandingKey]; isEnvelope {
+		if !isJSONObject(nested.value) {
 			return nil, &ClassificationError{Stage: StageDecode, Code: "envelope_understanding_not_object"}
+		}
+		fields, ambiguous, err = decodeEnvelopeFields(string(nested.value))
+		if err != nil {
+			return nil, &ClassificationError{Stage: StageDecode, Code: "envelope_" + decodeFaultCode(err), Cause: err}
+		}
+		if ambiguous {
+			return nil, &ClassificationError{Stage: StageDecode, Code: "duplicate_understanding_member"}
 		}
 		var envelope UnderstandingEnvelope
 		if err := json.Unmarshal([]byte(jsonStr), &envelope); err != nil {
-			return nil, &ClassificationError{Stage: StageDecode, Code: "envelope_" + decodeFaultCode(err), Cause: err}
-		}
-		if err := json.Unmarshal(raw, &fields); err != nil {
 			return nil, &ClassificationError{Stage: StageDecode, Code: "envelope_" + decodeFaultCode(err), Cause: err}
 		}
 		understanding = envelope.Understanding
@@ -71,11 +76,8 @@ func (t *LLMTransducer) parseResponse(response string) (*Understanding, error) {
 		if envelope.Brief != nil {
 			understanding.Brief = envelope.Brief
 		}
-	} else {
-		if err := json.Unmarshal([]byte(jsonStr), &understanding); err != nil {
-			return nil, &ClassificationError{Stage: StageDecode, Code: "bare_" + decodeFaultCode(err), Cause: err}
-		}
-		fields = top
+	} else if err := json.Unmarshal([]byte(jsonStr), &understanding); err != nil {
+		return nil, &ClassificationError{Stage: StageDecode, Code: "bare_" + decodeFaultCode(err), Cause: err}
 	}
 
 	if err := admitUnderstanding(&understanding, fields); err != nil {
@@ -85,15 +87,58 @@ func (t *LLMTransducer) parseResponse(response string) (*Understanding, error) {
 	return &understanding, nil
 }
 
+// classificationRoot selects the final attempted root, whether it is valid or
+// malformed. A child of an unfinished root cannot be a standalone answer.
+func classificationRoot(response string) (string, error) {
+	start, end, depth := -1, 0, 0
+	quoted, escaped := false, false
+	for i := 0; i < len(response); i++ {
+		b := response[i]
+		if quoted {
+			if escaped {
+				escaped = false
+			} else if b == '\\' {
+				escaped = true
+			} else if b == '"' {
+				quoted = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			quoted = true
+		case '{', '[':
+			if depth == 0 {
+				start, end = i, 0
+			}
+			depth++
+		case '}', ']':
+			if depth > 0 {
+				depth--
+				if depth == 0 {
+					end = i + 1
+				}
+			}
+		}
+	}
+	if start < 0 {
+		return "", &ClassificationError{Stage: StageOutput, Code: "no_json"}
+	}
+	if end == 0 {
+		return "", &ClassificationError{Stage: StageOutput, Code: "incomplete_json_root"}
+	}
+	return response[start:end], nil
+}
+
 // admitUnderstanding checks what the wire shape alone cannot: that the fields
 // the routing decision reads were supplied (presence, not value, so an
 // explicit confidence of 0 stays distinct from an omitted one), and that the
 // confidence is a number the gates can compare.
-func admitUnderstanding(u *Understanding, fields map[string]json.RawMessage) error {
+func admitUnderstanding(u *Understanding, fields map[string]envelopeField) error {
 	var missing []string
 	for _, key := range requiredClassificationFields {
-		raw, present := fields[key]
-		if !present || strings.TrimSpace(string(raw)) == "null" {
+		field, present := fields[key]
+		if !present || strings.TrimSpace(string(field.value)) == "null" {
 			missing = append(missing, key)
 			continue
 		}

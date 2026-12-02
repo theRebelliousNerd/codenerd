@@ -93,3 +93,11 @@ final_answer`, cache-write usage fields), streamed event names, a tool call
 whose follow-up replayed the encrypted reasoning, and a 400 for effort `none`.
 Unit tests: `client_openai_test.go`, `stream_conformance_test.go` (Responses
 fixture), `provider_failure_conformance_test.go`, `internal/config/openai_test.go`.
+
+### Visible answer and replay coordinates
+
+Responses grounding attaches answer annotations only to visible assistant
+messages. Rebase content-part character spans onto the returned answer,
+including separators between messages and removed outer whitespace. Keep a
+source without a valid span as an unanchored citation. Replay preserves
+whitespace-only parts of identified assistant output items.

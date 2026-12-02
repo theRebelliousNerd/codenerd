@@ -154,3 +154,27 @@ Most clients are **stateless per call** except:
 | `ProviderConfig.Engine` | Subscription backends |
 | `Worker` config block | Cheap secondary model |
 | Optional interfaces | ThinkingProvider, schemaCapableClient, DisableSemaphore |
+
+### Bounded classification assembly and taxonomy projection
+
+The common classifier prompt bounds the current request and every optional
+metadata field, including brief, running work, editor path, and learned intent
+metadata. Keep the existing whole-turn history policy and omission notice.
+History selection retains only the chosen suffix in memory.
+
+Taxonomy projection reads each relation once and groups witnesses by verb
+before constructing the sorted corpus. A configured-store read failure
+propagates from taxonomy inference and cannot be scored as an empty census.
+
+Classification chooses the final attempted top-level JSON container. Preamble
+and Markdown framing may precede a complete final root. A malformed or
+unfinished final root yields a typed invalid-response outcome without reading
+a child object or reverting to an earlier example. The general JSON extractor
+retains its separate compatibility profile.
+Root and understanding members are unique after JSON escape decoding and
+case folding, using the same object field reader as visible output tracing.
+
+Read the durable taxonomy before retiring the last successful view. Assert
+the captured taxonomy and the current classification witnesses together.
+The latest classification debug record becomes empty when the invocation
+produced no admitted understanding.

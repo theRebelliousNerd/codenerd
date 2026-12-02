@@ -634,3 +634,38 @@ func TestMetaGrounding_SeparateAnswerMessagesAreNotGlued(t *testing.T) {
 		t.Fatalf("responsesAssistantText = %q", got)
 	}
 }
+
+func TestMetaGroundedSearchRebasesVisibleCitationParts(t *testing.T) {
+	const fixture = `{
+		"status":"completed",
+		"output":[
+			{"type":"message","role":"assistant","phase":"commentary","content":[
+				{"type":"output_text","text":"preview","annotations":[{"type":"url_citation","url":"https://example.com/preview","start_index":0,"end_index":7}]}]},
+			{"type":"message","role":"assistant","content":[
+				{"type":"output_text","text":"  café "},
+				{"type":"output_text","text":"αβ","annotations":[{"type":"url_citation","url":"https://example.com/part","start_index":0,"end_index":2}]}]},
+			{"type":"message","role":"assistant","content":[
+				{"type":"output_text","text":"z  ","annotations":[
+					{"type":"url_citation","url":"https://example.com/next","start_index":0,"end_index":1},
+					{"type":"url_citation","url":"https://example.com/unanchored","start_index":15,"end_index":20}]}]}
+		]
+	}`
+	server, _, _ := metaCaptureServer(t, fixture)
+	defer server.Close()
+	client := newTestCompatClient(t, ProviderMeta, server.URL)
+	got, err := client.GroundedWebSearch(context.Background(), "grounded answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "café αβ\n\nz" || len(got.Citations) != 3 || len(client.GetLastGroundingSources()) != 3 {
+		t.Fatalf("grounded answer = %+v, sources %v", got, client.GetLastGroundingSources())
+	}
+	points := []rune(got.Text)
+	want := []string{"αβ", "z", ""}
+	for i, c := range got.Citations {
+		if c.StartIndex < 0 || c.EndIndex < c.StartIndex || c.EndIndex > len(points) ||
+			string(points[c.StartIndex:c.EndIndex]) != want[i] {
+			t.Errorf("citation %d = %+v, want span for %q", i, c, want[i])
+		}
+	}
+}

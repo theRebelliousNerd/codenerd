@@ -3,6 +3,7 @@ package perception
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"codenerd/internal/config"
 	"codenerd/internal/types"
@@ -151,5 +152,28 @@ func TestBuildPrompt_ExemplarCapCountsWrittenNotScanned(t *testing.T) {
 	got := NewLLMTransducer(nil, nil, "system").BuildPrompt("go", nil, matches, nil, "")
 	if !strings.Contains(got, "STRONGHIT") {
 		t.Error("a high-similarity exemplar was suppressed by low-similarity ones ahead of it")
+	}
+}
+
+func TestBuildPrompt_BoundsRequestBriefProgressAndMatchedMetadata(t *testing.T) {
+	padding := strings.Repeat("世界", 100_000)
+	prompt := (&LLMTransducer{}).BuildPrompt(
+		"request-start"+padding+"request-end",
+		[]ConversationTurn{{Role: "role-start" + padding, Content: "ordinary history"}},
+		[]SemanticMatch{{Verb: "verb-start" + padding, Target: "target-start" + padding,
+			Constraint: "constraint-start" + padding, Similarity: 0.99}},
+		&types.SessionContext{
+			Brief:       "brief-start" + padding + "brief-end",
+			RunningWork: "progress-start" + padding + "progress-end",
+			Ambient:     &types.AmbientContext{ActiveFile: "path-start" + padding},
+		}, "",
+	)
+	if len(prompt) > 80*1024 || !utf8.ValidString(prompt) || strings.Count(prompt, "chars from user input") != 1 {
+		t.Fatalf("classification prompt has %d bytes, validity=%v, request cuts=%d", len(prompt), utf8.ValidString(prompt), strings.Count(prompt, "chars from user input"))
+	}
+	for _, mustKeep := range []string{"request-start", "request-end", "brief-start", "brief-end", "progress-start", "progress-end", "verb-start", "target-start", "constraint-start", "path-start", "ordinary history"} {
+		if !strings.Contains(prompt, mustKeep) {
+			t.Errorf("bounded prompt lost %q", mustKeep)
+		}
 	}
 }

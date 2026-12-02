@@ -666,3 +666,15 @@ analyses and 414 full evaluations at package init before. `BenchmarkNewTaxonomyE
 (`internal/perception/taxonomy_boot_bench_test.go:47`) measures it: 1270 ms and
 487 MB before, 50 ms and 30 MB after. Every `nerd` command pays this at init,
 `nerd --help` included.
+
+### Final classification and grounded answer identity
+
+Classifications admit complete final roots through the existing bounded
+method plan. Nested fragments, earlier examples followed by failed attempts,
+and duplicate root or understanding members fail structural admission
+(`internal/perception/classification_admission.go:40`,
+`internal/perception/classification_outcome_test.go:504`).
+Responses answer citations follow the visible assistant text across parts
+and messages. The shared history encoder preserves identified whitespace
+parts (`internal/perception/responses_reply.go:198`,
+`internal/perception/responses_input.go:106`).

@@ -282,3 +282,25 @@ func TestMetaInputFromHistory_DeduplicatesReasoningID(t *testing.T) {
 		t.Fatalf("expected exactly 1 reasoning item for rs_dup, got %d; items=%#v", got, items)
 	}
 }
+
+func TestResponsesReplayPreservesIdentifiedWhitespaceParts(t *testing.T) {
+	reply := &responsesReply{Output: []responsesItem{{
+		Type: "message", ID: "message_1", Role: "assistant",
+		Content: []responsesContent{
+			{Type: "output_text", Text: "first"},
+			{Type: "output_text", Text: " \n "},
+			{Type: "output_text", Text: "second"},
+		},
+	}}}
+	response := responsesToolResponseFromReply(reply)
+	history := []types.Message{types.NewAssistantMessage(response.Blocks...)}
+	items := responsesInputFromHistory("", history, responsesInputOptions{Phase: true})
+	if len(items) != 1 {
+		t.Fatalf("response replay lost item identity: %v", items)
+	}
+	item := items[0].(map[string]any)
+	parts := item["content"].([]map[string]any)
+	if len(parts) != 3 || parts[1]["text"] != " \n " {
+		t.Fatalf("recorded text parts changed during replay: %v", parts)
+	}
+}

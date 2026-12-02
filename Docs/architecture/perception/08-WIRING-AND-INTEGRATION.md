@@ -177,3 +177,15 @@ successful report retains its counts but cannot clear uncertainty; kernel
 admission stops the next paid phase. This path is locally verified in
 `567d7926565626a24082a7416d11e4144fb03abe` (GAP-PERCEPTION-ACCEPTED-READ).
 Existing retry, close, cancellation and executive policy statements are unchanged.
+
+### Classification and Responses callers
+
+Chat and session classification enter `ParseIntentWithContext`
+(`cmd/nerd/chat/process.go:266`, `internal/session/executor.go:1704`), with
+the same final-root admission and typed outcome
+(`internal/perception/understanding_adapter.go:356`).
+Meta and OpenAI grounded search share `groundedResultFromReply`
+(`internal/perception/client_openai_compat_grounding.go:392`,
+`internal/perception/client_openai_grounding.go:114`), with a transport
+fixture checking its returned text and citation spans
+(`internal/perception/client_meta_grounding_test.go:638`).

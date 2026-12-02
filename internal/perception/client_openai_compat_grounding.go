@@ -391,12 +391,11 @@ func groundedTerminal(reply *responsesReply, provider Provider, model string, li
 // retrieved pages, not answer text.
 func groundedResultFromReply(provider Provider, reply *responsesReply) (*types.GroundedWebSearchResult, []string, error) {
 	captured := responsesGroundingFromReply(reply)
-	text := strings.TrimSpace(responsesAssistantText(reply))
-	if text == "" {
+	if captured.Text == "" {
 		return nil, nil, fmt.Errorf("%s grounded search: no output_text in response", provider)
 	}
 	return &types.GroundedWebSearchResult{
-		Text:      text,
+		Text:      captured.Text,
 		Citations: captured.Citations,
 		Results:   captured.Results,
 		Usage:     reply.Usage.groundedUsage(),

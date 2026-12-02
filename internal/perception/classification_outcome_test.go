@@ -500,3 +500,49 @@ func TestAdmitClassificationWithoutAKernelCannotClearAFailure(t *testing.T) {
 		t.Fatalf("an unclassified intent was refused without a kernel: %v", err)
 	}
 }
+
+func TestParseIntentRequiresTheFinalClassificationRoot(t *testing.T) {
+	const bare = `{"action_type":"investigate","confidence":0.9,"scope":{"target":"observed.txt"}}`
+	cases := []struct {
+		name, output string
+		valid        bool
+	}{
+		{name: "invalid enclosing object", output: `{"understanding":` + bare + `,}`},
+		{name: "unfinished enclosing object", output: `{"understanding":` + bare},
+		{name: "earlier example and a later incomplete answer", output: "Example: " + bare + "\nAnswer: " + `{"understanding":`},
+		{name: "complete final answer after example", output: "Example: " + bare + "\nAnswer: ```json\n" + admissionEnvelope + "\n```", valid: true},
+		{name: "duplicated decoded root member", output: `{"action_type":"explain","ACTION_TYPE":"investigate","confidence":0.5}`},
+		{name: "duplicated decoded understanding member", output: `{"understanding":{"action_type":"investigate","confidence":0.1,"confi\u0064ence":0.9}}`},
+		{name: "independent bare answer", output: bare, valid: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &planClient{freeResp: tc.output}
+			ctx := context.Background()
+			intent, err := newCompiledUnderstandingTransducer(t, client).ParseIntent(ctx, "Where is this observation recorded?")
+			if err != nil || client.freeCalls != 1 {
+				t.Fatalf("classification = %+v, error %v, calls %d", intent, err, client.freeCalls)
+			}
+			if tc.valid {
+				if intent.Outcome.Disposition != ClassificationAdmitted {
+					t.Fatalf("complete answer was not admitted: %+v", intent.Outcome)
+				}
+			} else if intent.Outcome.Disposition != ClassificationInvalidResponse || intent.Confidence != 0 {
+				t.Fatalf("incomplete answer became an interpretation: %+v", intent)
+			}
+		})
+	}
+}
+
+func TestFailedClassificationRetiresLatestDebugUnderstanding(t *testing.T) {
+	client := &planClient{freeResp: admissionEnvelope}
+	transducer := newCompiledUnderstandingTransducer(t, client).(*UnderstandingTransducer)
+	ctx := context.Background()
+	if intent, err := transducer.ParseIntent(ctx, "Where is it?"); err != nil || intent.Outcome.Failed() || transducer.GetLastUnderstanding() == nil {
+		t.Fatalf("valid setup = %+v, %v", intent, err)
+	}
+	client.freeResp = "No complete observation."
+	if intent, err := transducer.ParseIntent(ctx, "What was learned?"); err != nil || !intent.Outcome.Failed() || transducer.GetLastUnderstanding() != nil {
+		t.Fatalf("failed response retained old understanding: intent=%+v, debug=%+v, err=%v", intent, transducer.GetLastUnderstanding(), err)
+	}
+}

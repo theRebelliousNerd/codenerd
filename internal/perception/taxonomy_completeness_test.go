@@ -79,3 +79,32 @@ func TestEnsureDefaults_CompletesAPartialGroupTupleByTuple(t *testing.T) {
 		t.Fatalf("a repeated EnsureDefaults went from %d to %d facts", before, len(after))
 	}
 }
+
+func TestClassificationReportsUnavailableTaxonomyStore(t *testing.T) {
+	db, err := store.NewLocalStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewTaxonomyEngine()
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	defer engine.StopWorker()
+	before, err := engine.GetVerbs()
+	if err != nil || len(before) == 0 {
+		t.Fatalf("failed to seed taxonomy: %+v, %v", before, err)
+	}
+	engine.SetStore(NewTaxonomyStore(db))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	verb, confidence, err := engine.ClassifyInputWithMatches("please explain the result", nil, nil)
+	if err == nil || verb != "" || confidence != 0 {
+		t.Fatalf("unavailable taxonomy produced %q at %f, error %v", verb, confidence, err)
+	}
+	after, err := engine.GetVerbs()
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("failed hydration retired usable corpus: %d -> %d, error %v", len(before), len(after), err)
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // responsesTextFromReply is the answer text of a reply: every non-commentary
@@ -29,10 +31,7 @@ func responsesAnswerText(reply *responsesReply, assistantOnly bool) string {
 	}
 	var parts []string
 	for _, item := range reply.Output {
-		if item.Type != "message" || item.Phase == "commentary" {
-			continue
-		}
-		if assistantOnly && item.Role != "" && item.Role != "assistant" {
+		if !responsesAnswerItem(item, assistantOnly) {
 			continue
 		}
 		var sb strings.Builder
@@ -46,6 +45,11 @@ func responsesAnswerText(reply *responsesReply, assistantOnly bool) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func responsesAnswerItem(item responsesItem, assistantOnly bool) bool {
+	return item.Type == "message" && item.Phase != "commentary" &&
+		(!assistantOnly || item.Role == "" || item.Role == "assistant")
 }
 
 // responsesTerminalFailure reports whether a Responses status is a terminal
@@ -182,6 +186,7 @@ func responsesHTTPURL(raw string) (string, bool) {
 // URLs of one Responses reply. Sources list citation URLs first, then result
 // URLs, each URL once.
 type responsesGroundingCapture struct {
+	Text      string
 	Citations []types.GroundedCitation
 	Results   []types.GroundedSearchResult
 	Sources   []string
@@ -210,17 +215,24 @@ func responsesGroundingFromReply(reply *responsesReply) responsesGroundingCaptur
 		seen[u] = struct{}{}
 		g.Sources = append(g.Sources, u)
 	}
+	var answer strings.Builder
+	offset := 0
 	for _, item := range reply.Output {
-		if item.Type != "message" {
+		if !responsesAnswerItem(item, true) {
 			continue
 		}
-		if item.Role != "" && item.Role != "assistant" {
-			continue
-		}
+		started := false
 		for _, content := range item.Content {
-			if content.Type != "output_text" {
+			if content.Type != "output_text" || content.Text == "" {
 				continue
 			}
+			if !started && answer.Len() > 0 {
+				answer.WriteString("\n\n")
+				offset += 2
+			}
+			started = true
+			answer.WriteString(content.Text)
+			length := utf8.RuneCountInString(content.Text)
 			for _, ann := range content.Annotations {
 				if ann.Type != "url_citation" {
 					continue
@@ -229,16 +241,33 @@ func responsesGroundingFromReply(reply *responsesReply) responsesGroundingCaptur
 				if !ok {
 					continue
 				}
-				g.Citations = append(g.Citations, types.GroundedCitation{
-					URL:        u,
-					Title:      ann.Title,
-					StartIndex: ann.StartIndex,
-					EndIndex:   ann.EndIndex,
-				})
+				citation := types.GroundedCitation{URL: u, Title: ann.Title}
+				if ann.StartIndex >= 0 && ann.StartIndex < ann.EndIndex && ann.EndIndex <= length {
+					citation.StartIndex = offset + ann.StartIndex
+					citation.EndIndex = offset + ann.EndIndex
+				}
+				g.Citations = append(g.Citations, citation)
 				addSource(u)
 			}
+			offset += length
 		}
 	}
+	rawAnswer := answer.String()
+	leftTrimmed := strings.TrimLeftFunc(rawAnswer, unicode.IsSpace)
+	g.Text = strings.TrimRightFunc(leftTrimmed, unicode.IsSpace)
+	leading := utf8.RuneCountInString(rawAnswer[:len(rawAnswer)-len(leftTrimmed)])
+	visibleLength := utf8.RuneCountInString(g.Text)
+	for i := range g.Citations {
+		c := &g.Citations[i]
+		start := max(0, c.StartIndex-leading)
+		end := min(visibleLength, c.EndIndex-leading)
+		if start < end {
+			c.StartIndex, c.EndIndex = start, end
+		} else {
+			c.StartIndex, c.EndIndex = 0, 0
+		}
+	}
+
 	seenResult := map[string]struct{}{}
 	for _, item := range reply.Output {
 		if item.Type != "web_search_call" {

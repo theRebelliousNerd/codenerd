@@ -150,7 +150,7 @@ func responsesInputFromHistory(systemPrompt string, history []types.Message, opt
 				input = append(input, responsesReasoningItem(b.ID, b.Signature))
 
 			case types.BlockText:
-				if strings.TrimSpace(b.Text) == "" {
+				if b.Text == "" || (textRole != "assistant" || b.ID == "") && strings.TrimSpace(b.Text) == "" {
 					continue
 				}
 				// Consecutive text parts of one assistant message item go

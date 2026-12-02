@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -339,7 +340,12 @@ const (
 	// maxSemanticExemplarChars caps one exemplar's recalled user text. These
 	// come from the embedding store, which holds whatever was typed —
 	// including the last 50 KB paste.
-	maxSemanticExemplarChars = 500
+	maxSemanticExemplarChars       = 500
+	maxClassificationPathChars     = 512
+	maxClassificationBriefChars    = 8 * 1024
+	maxClassificationProgressChars = 8 * 1024
+	maxSemanticMetadataChars       = 256
+	maxClassificationRoleChars     = 64
 )
 
 func (t *LLMTransducer) BuildPrompt(input string, history []ConversationTurn, semanticMatches []SemanticMatch, sessionCtx *types.SessionContext, strategicContext string) string {
@@ -349,7 +355,7 @@ func (t *LLMTransducer) BuildPrompt(input string, history []ConversationTurn, se
 	if sessionCtx != nil && sessionCtx.Ambient != nil {
 		sb.WriteString("## Ambient Workspace Context\n\n")
 		if sessionCtx.Ambient.ActiveFile != "" {
-			sb.WriteString(fmt.Sprintf("- **Active File:** %s\n", sessionCtx.Ambient.ActiveFile))
+			sb.WriteString(fmt.Sprintf("- **Active File:** %s\n", types.ClampInline(sessionCtx.Ambient.ActiveFile, maxClassificationPathChars, "active file")))
 		}
 		if sessionCtx.Ambient.CursorLine > 0 {
 			sb.WriteString(fmt.Sprintf("- **Cursor Line:** %d\n", sessionCtx.Ambient.CursorLine))
@@ -401,7 +407,9 @@ func (t *LLMTransducer) BuildPrompt(input string, history []ConversationTurn, se
 			sb.WriteString(fmt.Sprintf("- **User Input:** \"%s\"\n",
 				types.ClampHead(match.TextContent, maxSemanticExemplarChars, "exemplar")))
 			sb.WriteString(fmt.Sprintf("  **Mapped Intent:** Verb=%s, Target=%s, Constraint=%s (Similarity: %.2f)\n\n",
-				match.Verb, match.Target, match.Constraint, match.Similarity))
+				types.ClampInline(match.Verb, maxSemanticMetadataChars, "exemplar verb"),
+				types.ClampInline(match.Target, maxSemanticMetadataChars, "exemplar target"),
+				types.ClampInline(match.Constraint, maxSemanticMetadataChars, "exemplar constraint"), match.Similarity))
 		}
 		if notice := types.TruncationNotice(written, eligible, "exemplars"); notice != "" {
 			sb.WriteString(notice + "\n\n")
@@ -420,7 +428,7 @@ func (t *LLMTransducer) BuildPrompt(input string, history []ConversationTurn, se
 		}
 		for _, turn := range kept {
 			if turn.Content != "" {
-				sb.WriteString(fmt.Sprintf("**%s**: %s\n\n", turn.Role, turn.Content))
+				sb.WriteString(fmt.Sprintf("**%s**: %s\n\n", types.ClampInline(turn.Role, maxClassificationRoleChars, "history role"), turn.Content))
 			}
 		}
 		sb.WriteString("---\n\n")
@@ -429,7 +437,7 @@ func (t *LLMTransducer) BuildPrompt(input string, history []ConversationTurn, se
 	// The running brief, so the model updates it rather than restarting it.
 	if sessionCtx != nil && sessionCtx.Brief != "" {
 		sb.WriteString("## Current Brief\n\n")
-		sb.WriteString(sessionCtx.Brief)
+		sb.WriteString(types.ClampText(sessionCtx.Brief, maxClassificationBriefChars, "current brief"))
 		sb.WriteString("\n---\n\n")
 	}
 
@@ -440,12 +448,13 @@ func (t *LLMTransducer) BuildPrompt(input string, history []ConversationTurn, se
 	if sessionCtx != nil && sessionCtx.RunningWork != "" {
 		sb.WriteString("## Running Work\n\n")
 		sb.WriteString("Work is running while this message is read. What it has done so far, as the harness measured it:\n\n")
-		sb.WriteString(sessionCtx.RunningWork)
+		sb.WriteString(types.ClampText(sessionCtx.RunningWork, maxClassificationProgressChars, "running work"))
 		sb.WriteString("\n\nAnswer a question about the running work from this; there is no other way to check on it from here.\n---\n\n")
 	}
 
 	sb.WriteString("## Current Request\n\n")
-	sb.WriteString(input)
+	boundedInput, _ := truncateClassificationInput(input)
+	sb.WriteString(boundedInput)
 
 	return sb.String()
 }
@@ -476,40 +485,26 @@ func selectClassificationHistory(history []ConversationTurn, window, budget int)
 	if window <= 0 {
 		return nil, 0, 0, 0, false
 	}
-	var turns []ConversationTurn
-	for _, turn := range history {
-		if turn.Content == "" {
+	kept = make([]ConversationTurn, 0, min(window, len(history), 8))
+	total := 0
+	for i := len(history) - 1; i >= 0; i-- {
+		turn := history[i]
+		size := len(turn.Content)
+		if size == 0 {
 			continue
 		}
-		turn.ThoughtSummary = "" // Provider summaries are not classification context.
-		turns = append(turns, turn)
+		if len(kept) == 0 {
+			newestChars, newestExceeds = size, size > budget
+		} else if dropped > 0 || len(kept) >= window || size > budget-total {
+			dropped++
+			droppedChars += size
+			continue
+		}
+		turn.ThoughtSummary = ""
+		kept = append(kept, turn)
+		total += size
 	}
-	if len(turns) == 0 {
-		return nil, 0, 0, 0, false
-	}
-	eligible := turns
-	if len(turns) > window {
-		eligible = turns[len(turns)-window:]
-	}
-	sizes := make([]int, len(eligible))
-	total := 0
-	for i, turn := range eligible {
-		sizes[i] = len(turn.Content)
-		total += sizes[i]
-	}
-	// Drop oldest until the remainder fits, but never the newest.
-	start := 0
-	for start < len(eligible)-1 && total > budget {
-		total -= sizes[start]
-		start++
-	}
-	kept = eligible[start:]
-	newestChars = sizes[len(sizes)-1]
-	newestExceeds = newestChars > budget
-	for _, turn := range turns[:len(turns)-len(kept)] {
-		dropped++
-		droppedChars += len(turn.Content)
-	}
+	slices.Reverse(kept)
 	return kept, dropped, droppedChars, newestChars, newestExceeds
 }
 

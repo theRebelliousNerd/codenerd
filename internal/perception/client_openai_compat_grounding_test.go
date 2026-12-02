@@ -222,7 +222,7 @@ func TestGroundedWebSearch_CitationsAndUsage(t *testing.T) {
 						{"type":"other","url":"https://ignored.com","title":"Ignored","start_index":0,"end_index":1}
 					]},
 					{"type":"output_text","text":" more","annotations":[
-						{"type":"url_citation","url":"https://example2.com","title":"","start_index":6,"end_index":10}
+						{"type":"url_citation","url":"https://example2.com","title":"","start_index":1,"end_index":5}
 					]}
 				]}
 			],
@@ -245,7 +245,7 @@ func TestGroundedWebSearch_CitationsAndUsage(t *testing.T) {
 	if res.Citations[0].URL != "https://example.com" || res.Citations[0].Title != "Example" || res.Citations[0].StartIndex != 0 || res.Citations[0].EndIndex != 5 {
 		t.Errorf("citation[0] = %+v", res.Citations[0])
 	}
-	if res.Citations[1].URL != "https://example2.com" || res.Citations[1].StartIndex != 6 || res.Citations[1].EndIndex != 10 {
+	if res.Citations[1].URL != "https://example2.com" || res.Citations[1].StartIndex != 12 || res.Citations[1].EndIndex != 16 {
 		t.Errorf("citation[1] = %+v", res.Citations[1])
 	}
 	if res.Usage.InputTokens != 11 || res.Usage.OutputTokens != 22 || res.Usage.TotalTokens != 33 {

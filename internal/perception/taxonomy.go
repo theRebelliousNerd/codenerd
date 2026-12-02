@@ -3,7 +3,6 @@ package perception
 import (
 	"codenerd/internal/config"
 	"codenerd/internal/core"
-	"codenerd/internal/logging"
 	"codenerd/internal/mangle"
 	"codenerd/internal/types"
 	"context"
@@ -235,7 +234,15 @@ func (t *TaxonomyEngine) hydrateFromDBLocked() error {
 
 	// Keep the package-level VerbCorpus in sync after hydration so parsing reflects
 	// any newly learned verbs/synonyms/patterns persisted in SQLite.
-	if verbs, err := t.getVerbsLocked(); err == nil && len(verbs) > 0 {
+	return t.publishVerbCorpusLocked()
+}
+
+func (t *TaxonomyEngine) publishVerbCorpusLocked() error {
+	verbs, err := t.getVerbsLocked()
+	if err != nil {
+		return err
+	}
+	if len(verbs) > 0 {
 		SetVerbCorpus(verbs)
 	}
 
@@ -330,6 +337,15 @@ func (t *TaxonomyEngine) getVerbsLocked() ([]VerbEntry, error) {
 		return nil, err
 	}
 
+	synonyms, err := t.verbWitnessesLocked("verb_synonym")
+	if err != nil {
+		return nil, err
+	}
+	patterns, err := t.verbWitnessesLocked("verb_pattern")
+	if err != nil {
+		return nil, err
+	}
+
 	var verbs []VerbEntry
 	for _, fact := range facts {
 		if len(fact.Args) != 4 {
@@ -353,15 +369,20 @@ func (t *TaxonomyEngine) getVerbsLocked() ([]VerbEntry, error) {
 			v.ShardType = ""
 		}
 
-		syns, _ := t.getSynonyms(v.Verb)
-		v.Synonyms = syns
+		verb := strings.TrimPrefix(v.Verb, "/")
+		v.Synonyms = append([]string(nil), synonyms[verb]...)
+		for i, synonym := range v.Synonyms {
+			// Normalize legacy synonyms that were stored as name constants.
+			v.Synonyms[i] = strings.TrimPrefix(synonym, "/")
+		}
 
-		patterns, _ := t.getPatterns(v.Verb)
-		for _, p := range patterns {
-			if re, ok := t.regexCache[p]; ok {
-				v.Patterns = append(v.Patterns, re)
-			} else if re, err := regexp.Compile(p); err == nil {
-				t.regexCache[p] = re
+		for _, pattern := range patterns[verb] {
+			re, cached := t.regexCache[pattern]
+			if !cached {
+				re, _ = regexp.Compile(pattern)
+				t.regexCache[pattern] = re
+			}
+			if re != nil {
 				v.Patterns = append(v.Patterns, re)
 			}
 		}
@@ -383,56 +404,19 @@ func (t *TaxonomyEngine) getVerbsLocked() ([]VerbEntry, error) {
 	return verbs, nil
 }
 
-func (t *TaxonomyEngine) getSynonyms(verb string) ([]string, error) {
-	facts, err := t.engine.GetFacts("verb_synonym")
+func (t *TaxonomyEngine) verbWitnessesLocked(predicate string) (map[string][]string, error) {
+	facts, err := t.engine.GetFacts(predicate)
 	if err != nil {
 		return nil, err
 	}
-
-	targetVerb := verb
-	if !strings.HasPrefix(targetVerb, "/") {
-		targetVerb = "/" + targetVerb
-	}
-
-	var syns []string
+	witnesses := make(map[string][]string)
 	for _, fact := range facts {
 		if len(fact.Args) == 2 {
-			v := types.ExtractString(fact.Args[0])
-			if v == targetVerb || v == verb {
-				syn := types.ExtractString(fact.Args[1])
-				// Defense-in-depth: strip leading "/" from synonyms that were
-				// incorrectly stored as NameType atoms instead of strings.
-				// This handles legacy data from when verb_synonym was declared
-				// bound [/name, /name] instead of bound [/name, /string].
-				syn = strings.TrimPrefix(syn, "/")
-				syns = append(syns, syn)
-			}
+			verb := strings.TrimPrefix(types.ExtractString(fact.Args[0]), "/")
+			witnesses[verb] = append(witnesses[verb], types.ExtractString(fact.Args[1]))
 		}
 	}
-	return syns, nil
-}
-
-func (t *TaxonomyEngine) getPatterns(verb string) ([]string, error) {
-	facts, err := t.engine.GetFacts("verb_pattern")
-	if err != nil {
-		return nil, err
-	}
-
-	targetVerb := verb
-	if !strings.HasPrefix(targetVerb, "/") {
-		targetVerb = "/" + targetVerb
-	}
-
-	var pats []string
-	for _, fact := range facts {
-		if len(fact.Args) == 2 {
-			v := types.ExtractString(fact.Args[0])
-			if v == targetVerb || v == verb {
-				pats = append(pats, types.ExtractString(fact.Args[1]))
-			}
-		}
-	}
-	return pats, nil
+	return witnesses, nil
 }
 
 func toInt(val any) int {
@@ -465,44 +449,21 @@ func (t *TaxonomyEngine) ClassifyInputWithMatches(input string, candidates []Ver
 		return "", 0, fmt.Errorf("failed to ensure static schemas: %w", err)
 	}
 
-	// Clear EDB facts (verb_def, verb_synonym, verb_pattern, context_token,
-	// candidate_intent, derived potential_score, ...) without disturbing the
-	// schema/rule graph. This is what makes the fix safe: every call starts
-	// from the same clean fact-store state it did under the old Reset() path,
-	// just without paying the ~17-file schema reload cost.
-	t.engine.Clear()
-
-	facts := []mangle.Fact{}
-
-	// Re-hydrate Verb Taxonomy (EDB facts). Mirrors the old behavior: prefer
-	// the persistent store when configured, otherwise fall back to defaults.
+	// Stage the durable evidence before retiring the prior turn. A failed read
+	// has nothing to classify and must not erase the last usable taxonomy.
+	var facts []mangle.Fact
 	if t.store != nil {
-		if herr := t.hydrateFromDBLocked(); herr != nil {
-			// Match previous behavior (the old code ignored the error from
-			// hydrateFromDBLocked); just log it so we don't silently drop
-			// taxonomy on a transient DB hiccup.
-			logging.PerceptionDebug("hydrateFromDBLocked failed: %v", herr)
+		facts, err = t.store.LoadAllTaxonomyFacts()
+		if err != nil {
+			return "", 0, fmt.Errorf("hydrate classification taxonomy: %w", err)
 		}
 	} else {
-		// Re-add defaults
-		for _, entry := range DefaultTaxonomyData {
-			facts = append(facts, mangle.Fact{Predicate: "verb_def", Args: []any{entry.Verb, entry.Category, entry.ShardType, entry.Priority}})
-			for _, syn := range entry.Synonyms {
-				facts = append(facts, mangle.Fact{Predicate: "verb_synonym", Args: []any{entry.Verb, syn}})
-			}
-			for _, pat := range entry.Patterns {
-				facts = append(facts, mangle.Fact{Predicate: "verb_pattern", Args: []any{entry.Verb, pat}})
-			}
-		}
+		facts = defaultTaxonomyFacts(DefaultTaxonomyData)
 	}
 
-	// Note on learned facts: learned_taxonomy.mg contents are loaded via
-	// LoadSchema which stores them as schema fragments (rules/clauses), not as
-	// EDB facts. Clear() only wipes the EDB, so learned rules survive across
-	// ClassifyInput calls. This is at least as correct as the previous Reset()
-	// path, which wiped the learned schema fragment entirely and never
-	// restored it (so prior code only saw learned facts on the very first
-	// call, if at all).
+	// Learned program clauses and static schemas survive Clear. Assert the
+	// staged taxonomy and this turn's witnesses in one AutoEval batch.
+	t.engine.Clear()
 
 	rawTokens := strings.FieldsSeq(strings.ToLower(input))
 	for token := range rawTokens {
@@ -553,6 +514,12 @@ func (t *TaxonomyEngine) ClassifyInputWithMatches(input string, candidates []Ver
 
 	if err := t.engine.AddFacts(facts); err != nil {
 		return "", 0, fmt.Errorf("failed to add facts: %w", err)
+	}
+
+	if t.store != nil {
+		if err := t.publishVerbCorpusLocked(); err != nil {
+			return "", 0, fmt.Errorf("project classification taxonomy: %w", err)
+		}
 	}
 
 	// Use GetFacts to get all derived potential scores and aggregate in Go
