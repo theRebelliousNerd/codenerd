@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"codenerd/internal/types"
 )
 
 // The structure-evidence audit's witnesses at the index
@@ -45,16 +47,27 @@ func hasDeficit(stats StructureStats, path string) bool {
 // S1: a directory the walk cannot list keeps its entries as last observed,
 // and the answer names the deficit instead of answering absence.
 func TestStructureEvidence_UnlistableDirectoryIsADeficitNotADeletion(t *testing.T) {
-	root, idx := newStructFixture(t)
+	_, idx := newStructFixture(t)
 	ctx := context.Background()
 	if _, sites, _, err := idx.Callers(ctx, "lib.Build"); err != nil || len(sites) != 1 {
 		t.Fatalf("warm: %v %v", sites, err)
 	}
-	app := filepath.Join(root, "app")
-	if err := os.Chmod(app, 0); err != nil {
-		t.Fatal(err)
+	var denied int
+	idx.walkDir = func(base string, visit fs.WalkDirFunc) error {
+		return filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || path != filepath.Join(base, "app") {
+				return visit(path, d, err)
+			}
+			if err := visit(path, d, nil); err != nil {
+				return err
+			}
+			denied++
+			if err := visit(path, d, &fs.PathError{Op: "readdir", Path: path, Err: fs.ErrPermission}); err != nil {
+				return err
+			}
+			return fs.SkipDir
+		})
 	}
-	t.Cleanup(func() { _ = os.Chmod(app, 0o755) })
 	_, sites, stats, err := idx.Callers(ctx, "lib.Build")
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +75,8 @@ func TestStructureEvidence_UnlistableDirectoryIsADeficitNotADeletion(t *testing.
 	if len(sites) != 1 || sites[0].File != "app/app.go" {
 		t.Fatalf("the last observed call site stays: %+v", sites)
 	}
-	if !hasDeficit(stats, "app") {
-		t.Fatalf("the unlistable directory is a deficit: %+v", stats.Deficits)
+	if denied != 1 || !hasDeficit(stats, "app") {
+		t.Fatalf("the denied directory is a deficit: denied=%d deficits=%+v", denied, stats.Deficits)
 	}
 	// A question about another directory does not inherit the deficit.
 	if _, scoped, err := idx.FindSymbol(ctx, SymbolFilter{Names: []string{"Build"}, Path: "lib"}); err != nil || len(scoped.Deficits) != 0 {
@@ -72,9 +85,7 @@ func TestStructureEvidence_UnlistableDirectoryIsADeficitNotADeletion(t *testing.
 	if _, scoped, err := idx.Outline(ctx, "app"); err != nil || !hasDeficit(scoped, "app") {
 		t.Fatalf("an app-scoped query carries it: %+v %v", scoped.Deficits, err)
 	}
-	if err := os.Chmod(app, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	idx.walkDir = nil
 	if _, _, stats, err := idx.Callers(ctx, "lib.Build"); err != nil || len(stats.Deficits) != 0 {
 		t.Fatalf("a restored directory is observed again: %+v %v", stats.Deficits, err)
 	}
@@ -88,17 +99,33 @@ func TestStructureEvidence_UnreadableFileKeepsItsLastObservation(t *testing.T) {
 	if _, err := idx.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}
-	appGo := filepath.Join(root, "app/app.go")
-	if err := os.Chmod(appGo, 0); err != nil {
-		t.Fatal(err)
+	// Change the stamp so refresh attempts a source read even on systems
+	// that trust the unchanged file's previous metadata.
+	writeStructFile(t, root, "app/app.go", "package app\nfunc replacement() {}\n// unread version\n")
+	orig := structRefreshReadFile
+	var denied int
+	structRefreshReadFile = func(path string) ([]byte, error) {
+		if types.CanonicalPath(idx.root, path) == "app/app.go" {
+			denied++
+			return nil, &fs.PathError{Op: "read", Path: path, Err: fs.ErrPermission}
+		}
+		return orig(path)
 	}
-	t.Cleanup(func() { _ = os.Chmod(appGo, 0o644) })
+	t.Cleanup(func() { structRefreshReadFile = orig })
 	_, sites, stats, err := idx.Callers(ctx, "lib.Build")
 	if err != nil {
 		t.Fatalf("one unreadable file does not fail the index: %v", err)
 	}
-	if len(sites) != 1 || !hasDeficit(stats, "app/app.go") {
-		t.Fatalf("kept as last observed, named as a deficit: %+v %+v", sites, stats.Deficits)
+	if denied != 1 || len(sites) != 1 || !hasDeficit(stats, "app/app.go") {
+		t.Fatalf("kept as last observed, named as a deficit: denied=%d sites=%+v deficits=%+v", denied, sites, stats.Deficits)
+	}
+	structRefreshReadFile = orig
+	if err := os.Remove(filepath.Join(root, "app/app.go")); err != nil {
+		t.Fatal(err)
+	}
+	_, sites, stats, err = idx.Callers(ctx, "lib.Build")
+	if err != nil || len(sites) != 0 || hasDeficit(stats, "app/app.go") {
+		t.Fatalf("missing file must retire its observation without a deficit: %+v %+v %v", sites, stats.Deficits, err)
 	}
 }
 

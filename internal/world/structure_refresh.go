@@ -203,7 +203,11 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		return StructureStats{}, err
 	}
 
-	err = filepath.WalkDir(s.root, func(path string, d fs.DirEntry, walkErr error) error {
+	walkDir := s.walkDir
+	if walkDir == nil {
+		walkDir = filepath.WalkDir
+	}
+	err = walkDir(s.root, func(path string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

@@ -174,8 +174,9 @@ type dirScanResult struct {
 }
 
 type fullScanOptions struct {
-	walk    func(string, filepath.WalkFunc) error
-	runFile func(string, func())
+	walk     func(string, filepath.WalkFunc) error
+	runFile  func(string, func())
+	hashFile func(string) (string, error)
 }
 
 type preparedDirectoryScan struct {
@@ -208,6 +209,10 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 		return nil, canonicalErr
 	}
 	root = canonical
+	hashFile := options.hashFile
+	if hashFile == nil {
+		hashFile = calculateHash
+	}
 
 	mem, err := s.membership(root)
 	if err != nil {
@@ -370,7 +375,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 				cacheHit = true
 				logging.WorldDebug("Cache hit for file: %s", filepath.Base(path))
 			} else {
-				h, err := calculateHash(path)
+				h, err := hashFile(path)
 				if err != nil {
 					recordFailure(path, err)
 					return

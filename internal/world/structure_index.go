@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -131,7 +132,8 @@ type structFile struct {
 // StructureIndex holds the parsed structure of every Go, Mangle, Python,
 // TypeScript and JavaScript file under a root.
 type StructureIndex struct {
-	root string
+	root    string
+	walkDir func(string, fs.WalkDirFunc) error
 
 	mu       sync.Mutex
 	files    map[string]*structFile // canonical path -> parsed file

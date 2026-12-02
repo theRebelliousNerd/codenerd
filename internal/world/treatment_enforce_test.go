@@ -2,6 +2,8 @@ package world
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -99,23 +101,28 @@ func TestScanEnforcesOperatorConfirmedNamesOnlyScope(t *testing.T) {
 // body opens, hashing included. An unreadable file inside the scope fails a
 // scan that reads it and not one that enforces the scope.
 func TestScanNeverOpensAnEnforcedBody(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("file permissions do not stop root")
-	}
 	root, m := enforceFixture(t)
-	locked := filepath.Join(root, "data", "rows.go")
-	if err := os.Chmod(locked, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o644) })
+	var denied int
+	opts := fullScanOptions{hashFile: func(path string) (string, error) {
+		if types.CanonicalPath(m.Root(), path) == "data/rows.go" {
+			denied++
+			return "", &fs.PathError{Op: "open", Path: path, Err: fs.ErrPermission}
+		}
+		return calculateHash(path)
+	}}
 
 	writeTreatmentArtifact(t, m, m.Generation(), workspace.AuthorityInferred)
-	if _, err := enforceScanner().ScanDirectory(context.Background(), root); err == nil {
-		t.Fatal("an inferred scope is shadow only: the scan must still read the file and fail on it")
+	if _, err := enforceScanner().prepareDirectoryScan(t.Context(), root, opts); !errors.Is(err, fs.ErrPermission) || denied != 1 {
+		t.Fatalf("inferred scope must attempt a body hash: denied=%d error=%v", denied, err)
 	}
 	writeTreatmentArtifact(t, m, m.Generation(), workspace.AuthorityOperator)
-	if _, err := enforceScanner().ScanDirectory(context.Background(), root); err != nil {
-		t.Fatalf("enforced names-only scope still opened a body: %v", err)
+	denied = 0
+	prepared, err := enforceScanner().prepareDirectoryScan(t.Context(), root, opts)
+	if err != nil || denied != 0 {
+		t.Fatalf("enforced names-only scope attempted a body hash: denied=%d error=%v", denied, err)
+	}
+	if !hasFirstArg(prepared.result.Facts, "file_metadata_only", "data/rows.go") {
+		t.Fatal("enforcement must still observe the file's name")
 	}
 }
 
