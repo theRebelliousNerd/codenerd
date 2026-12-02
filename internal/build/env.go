@@ -271,13 +271,34 @@ func GetBuildEnvForTest(userCfg *config.UserConfig, workspaceRoot string) []stri
 // withCountOne appends -count=1 to a GOFLAGS value unless the caller already
 // chose a -count, so an explicit -count=5 benchmark run is not silently reset.
 func withCountOne(goflags string) string {
-	if strings.Contains(goflags, "-count=") {
-		return goflags
+	return goFlagsWithDefault(goflags, "-count", "-count=1")
+}
+
+func goFlagsWithDefault(goflags, name, setting string) string {
+	// GOFLAGS permits whole tokens quoted with single or double quotes.
+	// A matching substring inside another flag does not set this option.
+	const space = " \t\r\n"
+	for rest := strings.TrimLeft(goflags, space); rest != ""; rest = strings.TrimLeft(rest, space) {
+		var token string
+		if quote := rest[0]; quote == '\'' || quote == '"' {
+			end := strings.IndexByte(rest[1:], quote)
+			if end < 0 {
+				return goflags // Preserve Go's malformed flag error.
+			}
+			token, rest = rest[1:1+end], rest[2+end:]
+		} else if end := strings.IndexAny(rest, space); end >= 0 {
+			token, rest = rest[:end], rest[end:]
+		} else {
+			token, rest = rest, ""
+		}
+		if goFlagName(token) == name {
+			return goflags
+		}
 	}
 	if goflags == "" {
-		return "-count=1"
+		return setting
 	}
-	return goflags + " -count=1"
+	return goflags + " " + setting
 }
 
 // GetBuildEnvForCompile returns environment for compiling tools (Ouroboros).
@@ -318,21 +339,25 @@ func AppendGoFlags(userCfg *config.UserConfig, workspaceRoot string, args []stri
 		return args
 	}
 
+	isTest := args[0] == "test"
 	existing := make(map[string]bool, len(args))
-	for _, a := range args[1:] {
-		if name := goFlagName(a); name != "" {
+	for i := 1; i < len(args) && !forwardedArgs(args[i], isTest); {
+		name := goFlagName(args[i])
+		if name != "" {
 			existing[name] = true
 		}
+		i += goArgWidth(args[i:], name)
 	}
 
 	var inject []string
-	for _, flag := range cfg.GoFlags {
-		name := goFlagName(flag)
-		if name == "" || existing[name] {
-			continue
+	for i := 0; i < len(cfg.GoFlags) && !forwardedArgs(cfg.GoFlags[i], isTest); {
+		name := goFlagName(cfg.GoFlags[i])
+		width := goArgWidth(cfg.GoFlags[i:], name)
+		if name != "" && !existing[name] {
+			existing[name] = true
+			inject = append(inject, cfg.GoFlags[i:i+width]...)
 		}
-		existing[name] = true
-		inject = append(inject, flag)
+		i += width
 	}
 	if len(inject) == 0 {
 		return args
@@ -348,13 +373,43 @@ func AppendGoFlags(userCfg *config.UserConfig, workspaceRoot string, args []stri
 // goFlagName extracts the flag name from an argv token: "-count=1" -> "-count".
 // Non-flag tokens (package patterns, file paths) return "".
 func goFlagName(arg string) string {
-	if !strings.HasPrefix(arg, "-") {
+	if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
 		return ""
 	}
-	if i := strings.IndexByte(arg, '='); i >= 0 {
-		return arg[:i]
+	arg, _, _ = strings.Cut(arg, "=")
+	if strings.HasPrefix(arg, "--") {
+		arg = arg[1:]
+	}
+	if name, ok := strings.CutPrefix(arg, "-test."); ok {
+		arg = "-" + name
 	}
 	return arg
+}
+
+func forwardedArgs(arg string, isTest bool) bool {
+	return arg == "--" || isTest && (arg == "-args" || arg == "--args")
+}
+
+func goArgWidth(args []string, name string) int {
+	if len(args) < 2 || name == "" || strings.ContainsRune(args[0], '=') {
+		return 1
+	}
+	// Known value flags can themselves take dash-prefixed values, such as
+	// -ldflags -s or -run -example. Retain other plain split values as given.
+	switch name {
+	case "-asmflags", "-buildmode", "-compiler", "-covermode", "-coverpkg", "-gccgoflags",
+		"-gcflags", "-ldflags", "-mod", "-modfile", "-overlay", "-p", "-pgo", "-pkgdir",
+		"-tags", "-toolexec", "-o", "-bench", "-benchtime", "-blockprofile",
+		"-blockprofilerate", "-count", "-coverprofile", "-cpu", "-cpuprofile",
+		"-exec", "-fuzz", "-fuzztime", "-fuzzminimizetime", "-list", "-memprofile",
+		"-memprofilerate", "-mutexprofile", "-mutexprofilefraction", "-outputdir",
+		"-parallel", "-run", "-shuffle", "-skip", "-timeout", "-trace", "-vet", "-f":
+		return 2
+	}
+	if !strings.HasPrefix(args[1], "-") {
+		return 2
+	}
+	return 1
 }
 
 // SummarizeEnv renders an environment slice as a sorted, keys-only list.
@@ -514,24 +569,29 @@ func loadBuildConfig(userCfg *config.UserConfig, workspaceRoot string) *BuildCon
 		}
 	}
 
-	// Check for sqlite_headers directory (codeNERD-specific)
+	// An include directory may be useful in any workspace.
 	sqliteHeaders := filepath.Join(absRoot, "sqlite_headers")
-	if _, err := os.Stat(sqliteHeaders); err == nil {
+	if info, err := os.Stat(sqliteHeaders); err == nil && info.IsDir() {
 		// Found sqlite_headers - add CGO_CFLAGS with absolute path if not already set
 		if cfg.EnvVars["CGO_CFLAGS"] == "" {
-			cfg.EnvVars["CGO_CFLAGS"] = "-I" + sqliteHeaders
+			cfg.EnvVars["CGO_CFLAGS"] = goIncludeFlag(sqliteHeaders)
 		}
-		// Enable sqlite-vec build tag by default for internal builds when headers are present,
-		// unless the user already provided GOFLAGS via env or config.
-		if cfg.EnvVars["GOFLAGS"] == "" && os.Getenv("GOFLAGS") == "" {
-			cfg.EnvVars["GOFLAGS"] = "-tags=sqlite_vec"
+		logging.BuildDebug("Detected sqlite_headers at: %s", sqliteHeaders)
+	}
+	if isCodeNERDWorkspace(absRoot) {
+		// Only codeNERD's own gated build has this implicit contract.
+		flags, configured := cfg.EnvVars["GOFLAGS"]
+		if !configured {
+			flags = os.Getenv("GOFLAGS")
+		}
+		if withTags := goFlagsWithDefault(flags, "-tags", "-tags=sqlite_vec"); withTags != flags {
+			cfg.EnvVars["GOFLAGS"] = withTags
 		}
 		// Add sqlite-vec to CGO packages if missing
 		already := slices.Contains(cfg.CGOPackages, "sqlite-vec")
 		if !already {
 			cfg.CGOPackages = append(cfg.CGOPackages, "sqlite-vec")
 		}
-		logging.BuildDebug("Detected sqlite_headers at: %s", sqliteHeaders)
 	}
 
 	return cfg
@@ -571,7 +631,7 @@ func detectCGOFlags(workspaceRoot string) string {
 	for _, dir := range headerDirs {
 		fullPath := filepath.Join(absRoot, dir)
 		if info, err := os.Stat(fullPath); err == nil && info.IsDir() {
-			flags = append(flags, "-I"+fullPath)
+			flags = append(flags, goIncludeFlag(fullPath))
 		}
 	}
 
@@ -582,6 +642,22 @@ func detectCGOFlags(workspaceRoot string) string {
 }
 
 // hasEnvKey checks if an environment key is already set.
+// Go parses CGO_CFLAGS as quoted whitespace-separated arguments. Quote a
+// whole include flag so the path survives without shell expansion.
+func goIncludeFlag(path string) string {
+	flag := "-I" + path
+	if !strings.ContainsAny(flag, " \t\r\n") {
+		return flag
+	}
+	if !strings.ContainsRune(flag, '\'') {
+		return "'" + flag + "'"
+	}
+	if !strings.ContainsRune(flag, '"') {
+		return `"` + flag + `"`
+	}
+	return flag
+}
+
 func hasEnvKey(env []string, key string) bool {
 	prefix := key + "="
 	for _, e := range env {

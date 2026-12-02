@@ -146,6 +146,8 @@ func TestDetectCGOFlags(t *testing.T) {
 
 func TestLoadBuildConfig_SqliteHeaders(t *testing.T) {
 	root := t.TempDir()
+	write(t, filepath.Join(root, "go.mod"), "module codenerd\n")
+	write(t, filepath.Join(root, "sqlite_headers", "sqlite3.h"), "/* test header */")
 	sqliteHeaders := filepath.Join(root, "sqlite_headers")
 	if err := os.MkdirAll(sqliteHeaders, 0o755); err != nil {
 		t.Fatalf("mkdirAll(%q): %v", sqliteHeaders, err)

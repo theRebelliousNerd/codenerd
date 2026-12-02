@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/mod/modfile"
 )
 
 // TestTagsForWorkspace returns the extra `go test` flags a workspace needs.
@@ -26,10 +28,15 @@ func isCodeNERDWorkspace(workspace string) bool {
 	if workspace == "" {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join(workspace, "sqlite_headers", "sqlite3.h")); err != nil {
+	if header, err := os.Stat(filepath.Join(workspace, "sqlite_headers", "sqlite3.h")); err != nil || !header.Mode().IsRegular() {
 		return false
 	}
-	return strings.Contains(modulePath(workspace), "codenerd")
+	data, err := os.ReadFile(filepath.Join(workspace, "go.mod"))
+	if err != nil {
+		return false
+	}
+	mod := modfile.ModulePath(data)
+	return mod == "codenerd" || strings.HasSuffix(mod, "/codenerd")
 }
 
 // modulePath is the module path go.mod declares in dir, "" when there is no

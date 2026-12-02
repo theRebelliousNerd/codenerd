@@ -23,3 +23,15 @@ func TestParse_TrailingSyntaxErrorWrapped(t *testing.T) {
 		t.Fatalf("Parse trailing syntax error returned trailing-data error %q, want wrapped syntax error", err.Error())
 	}
 }
+
+func TestParseRejectsDuplicateContractFields(t *testing.T) {
+	for _, raw := range []string{
+		`{"schema_version":1,"families":[{"family_id":"f","members":["fn:a.B","fn:a.C"],"shared_requirements":["must preserve evidence"],"shared_requirements":["other"]}]}`,
+		`{"schema_version":1,"families":[{"family_id":"f","members":["fn:a.B","fn:a.C"],"Members":["fn:a.D","fn:a.E"],"shared_requirements":["req"]}]}`,
+		`{"schema_version":1,"families":[{"family_id":"f","members":["fn:a.B","fn:a.C"],"shared_requirements":["req"]}],"famili\u0065s":[]}`,
+	} {
+		if got, err := Parse([]byte(raw)); err == nil || got != nil {
+			t.Errorf("ambiguous declaration was loaded: %+v, %v", got, err)
+		}
+	}
+}

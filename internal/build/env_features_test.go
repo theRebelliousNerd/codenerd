@@ -159,6 +159,8 @@ func TestGetBuildEnvForTest_WhenDefault_ShouldSetGotracebackAndCountOne(t *testi
 
 func TestGetBuildEnvForTest_WhenSqliteTagsPresent_ShouldPreserveExistingGoflags(t *testing.T) {
 	root := t.TempDir()
+	write(t, filepath.Join(root, "go.mod"), "module codenerd\n")
+	write(t, filepath.Join(root, "sqlite_headers", "sqlite3.h"), "/* test header */")
 	if err := os.MkdirAll(filepath.Join(root, "sqlite_headers"), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}

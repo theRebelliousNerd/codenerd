@@ -362,6 +362,8 @@ func TestLoadBuildConfig_WhenUserConfigGoFlags_ShouldMerge(t *testing.T) {
 
 func TestLoadBuildConfig_WhenUserConfigCGOPackages_ShouldMerge(t *testing.T) {
 	root := t.TempDir()
+	write(t, filepath.Join(root, "go.mod"), "module codenerd\n")
+	write(t, filepath.Join(root, "sqlite_headers", "sqlite3.h"), "/* test header */")
 	sqliteHeaders := filepath.Join(root, "sqlite_headers")
 	if err := os.MkdirAll(sqliteHeaders, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)

@@ -78,6 +78,9 @@ func Parse(data []byte) ([]Family, error) {
 		}
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
+	if err := checkJSONFields(json.NewDecoder(bytes.NewReader(data))); err != nil {
+		return nil, fmt.Errorf("%s: %w", FileName, err)
+	}
 	if doc.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("%s: schema_version %d, want %d", FileName, doc.SchemaVersion, SchemaVersion)
 	}
@@ -85,6 +88,44 @@ func Parse(data []byte) ([]Family, error) {
 		return nil, err
 	}
 	return doc.Families, nil
+}
+
+// checkJSONFields walks the already syntactically validated document. The
+// standard decoder otherwise accepts a repeated field and keeps the last one.
+func checkJSONFields(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := make(map[string]bool)
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name := key.(string)
+			canonical := strings.ToUpper(name)
+			if seen[canonical] {
+				return fmt.Errorf("duplicate JSON field %q", name)
+			}
+			seen[canonical] = true
+			if err := checkJSONFields(dec); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for dec.More() {
+			if err := checkJSONFields(dec); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = dec.Token()
+	return err
 }
 
 // Validate refuses a contract the kernel could not reason about soundly:

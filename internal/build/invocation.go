@@ -46,7 +46,7 @@ func GoInvocation(workspaceRoot, dir string, args []string) (env []string, argv 
 // same GetBuildEnv a `go vet` from GoInvocation runs under. Those tools load
 // packages through `go list`, which reads GOFLAGS and CGO_CFLAGS from it, so a
 // workspace whose build needs a tag (codeNERD's own sqlite_vec, set by
-// GetBuildEnv when sqlite_headers is present) is analysed as the build it is,
+// GetBuildEnv after identifying its module and header) is analysed as the build it is,
 // not as a tagless build with its gated files missing.
 func GoToolEnv(workspaceRoot, dir string) []string {
 	return GetBuildEnv(WorkspaceUserConfig(workspaceRoot), detectionRootWithin(workspaceRoot, dir))

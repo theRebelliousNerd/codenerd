@@ -79,11 +79,13 @@ func TestGoInvocation_WhenConfigIsInvalid_ShouldStillReturnTheBuildEnv(t *testin
 }
 
 // A Go analysis tool (staticcheck, golangci-lint) runs under the build env a
-// `go vet` gets: a workspace with sqlite_headers is analysed with
+// `go vet` gets: a codeNERD workspace is analysed with
 // -tags=sqlite_vec and its CGO_CFLAGS, so its tag-gated files are not missing.
 func TestGoToolEnv_CarriesTheWorkspaceBuildTags(t *testing.T) {
 	t.Setenv("GOFLAGS", "")
 	ws := t.TempDir()
+	write(t, filepath.Join(ws, "go.mod"), "module codenerd\n")
+	write(t, filepath.Join(ws, "sqlite_headers", "sqlite3.h"), "/* test header */")
 	mustMkdir(t, filepath.Join(ws, ".git"))
 	mustMkdir(t, filepath.Join(ws, "sqlite_headers"))
 	env := GoToolEnv(ws, ws)
