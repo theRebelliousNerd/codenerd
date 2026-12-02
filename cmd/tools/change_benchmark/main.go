@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +33,7 @@ const maxTools = 16
 type boundedClient struct {
 	types.LLMClient
 	calls atomic.Int32
+	meter comparisonUsage
 }
 
 // Unwrap exposes the wrapped client so broker.Base and broker.IsBrokered can
@@ -40,45 +42,96 @@ type boundedClient struct {
 // already-metered chain as un-metered.
 func (c *boundedClient) Unwrap() types.LLMClient { return c.LLMClient }
 
-func (c *boundedClient) admit() error {
-	if c.calls.Add(1) > maxCalls {
-		return errors.New("comparison LLM-call budget exhausted")
+func (c *boundedClient) admit(ctx context.Context) (context.Context, error) {
+	for used := c.calls.Load(); used < maxCalls; used = c.calls.Load() {
+		if c.calls.CompareAndSwap(used, used+1) {
+			return usage.WithObserver(ctx, &callUsage{meter: &c.meter}), nil
+		}
 	}
-	return nil
+	return nil, errors.New("comparison LLM-call budget exhausted")
 }
 func (c *boundedClient) Complete(ctx context.Context, p string) (string, error) {
-	if err := c.admit(); err != nil {
+	ctx, err := c.admit(ctx)
+	if err != nil {
 		return "", err
 	}
 	return c.LLMClient.Complete(ctx, p)
 }
 func (c *boundedClient) CompleteWithSystem(ctx context.Context, s, p string) (string, error) {
-	if err := c.admit(); err != nil {
+	ctx, err := c.admit(ctx)
+	if err != nil {
 		return "", err
 	}
 	return c.LLMClient.CompleteWithSystem(ctx, s, p)
 }
 func (c *boundedClient) CompleteWithStreaming(ctx context.Context, s, p string, thinking bool) (<-chan string, <-chan types.StreamResult) {
-	if err := c.admit(); err != nil {
+	ctx, err := c.admit(ctx)
+	if err != nil {
 		return types.FailedStream(err)
 	}
 	return c.LLMClient.CompleteWithStreaming(ctx, s, p, thinking)
 }
 func (c *boundedClient) CompleteWithTools(ctx context.Context, s, p string, d []types.ToolDefinition) (*types.LLMToolResponse, error) {
-	if err := c.admit(); err != nil {
+	ctx, err := c.admit(ctx)
+	if err != nil {
 		return nil, err
 	}
 	return c.LLMClient.CompleteWithTools(ctx, s, p, d)
 }
 func (c *boundedClient) CompleteWithToolResults(ctx context.Context, s string, h []types.Message, d []types.ToolDefinition) (*types.LLMToolResponse, error) {
-	if err := c.admit(); err != nil {
-		return nil, err
-	}
 	p, ok := c.LLMClient.(types.ToolResultsProvider)
 	if !ok {
 		return nil, errors.New("native tool results required")
 	}
+	ctx, err := c.admit(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return p.CompleteWithToolResults(ctx, s, h, d)
+}
+
+// comparisonUsage captures reports belonging to this run, including nested
+// broker captures, regardless of prior or concurrent activity in the workspace.
+type comparisonUsage struct {
+	mu            sync.Mutex
+	tokens        usage.TokenCounts
+	reports       int
+	reportedCalls int
+	unknown       bool
+}
+
+type callUsage struct {
+	meter    *comparisonUsage
+	reported bool // guarded by meter.mu
+}
+
+func (c *callUsage) Observed(r usage.Report) {
+	m := c.meter
+	u := r.Usage
+	cost, _, _ := usage.EstimateCostVersioned(r.Model, int64(u.InputTokens), int64(u.OutputTokens), int64(u.CachedContentTokens), int64(u.CacheWriteTokens))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tokens.AddUsage(u, cost)
+	m.reports++
+	if !c.reported {
+		m.reportedCalls++
+		c.reported = true
+	}
+}
+
+func (c *callUsage) UsageUnknown() {
+	m := c.meter
+	m.mu.Lock()
+	m.unknown = true
+	m.mu.Unlock()
+}
+
+func (m *comparisonUsage) snapshot(r *comparison) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r.Tokens = m.tokens
+	r.UsageReports = m.reports
+	r.UsageIncomplete = m.unknown || m.tokens.PartialReports > 0 || m.reportedCalls < int(r.LLMCalls)
 }
 
 var catalog = []string{"read_file", "list_files", "write_file", "edit_file", "run_tests"}
@@ -89,10 +142,12 @@ type comparison struct {
 	MaxLLMCalls int    `json:"max_llm_calls"`
 	// MaxToolCalls is the minimal baseline's own per-turn cap. The codeNERD
 	// mode has no such cap; its loop ends when the working policy says so.
-	MaxToolCalls     int               `json:"max_tool_calls"`
+	MaxToolCalls     int               `json:"max_tool_calls,omitempty"`
 	MaxOutputTokens  int               `json:"max_output_tokens"`
 	LLMCalls         int32             `json:"llm_calls"`
 	Tokens           usage.TokenCounts `json:"tokens"`
+	UsageReports     int               `json:"usage_reports"`
+	UsageIncomplete  bool              `json:"usage_incomplete"`
 	Latency          time.Duration     `json:"latency_ns"`
 	ReportedComplete bool              `json:"reported_complete"`
 	FalseCompletion  bool              `json:"false_completion"`
@@ -151,9 +206,10 @@ func run() error {
 	}
 	defer tracker.Close()
 	ctx = usage.NewContext(ctx, tracker)
-	r := comparison{Mode: *mode, Model: pc.Model, MaxLLMCalls: maxCalls, MaxToolCalls: maxTools, MaxOutputTokens: 2048}
+	r := comparison{Mode: *mode, Model: pc.Model, MaxLLMCalls: maxCalls, MaxOutputTokens: 2048}
 	start := time.Now()
 	if *mode == "minimal" {
+		r.MaxToolCalls = maxTools
 		r.Response, err = minimal(ctx, client, *root, c.Task)
 		r.ReportedComplete = err == nil && r.Response != ""
 	} else {
@@ -185,14 +241,14 @@ func run() error {
 					err = result.Error
 				}
 			}
-			if closeErr := cortex.Close(); err == nil {
-				err = closeErr
-			}
+		}
+		if cortex != nil {
+			err = errors.Join(err, cortex.Close())
 		}
 	}
 	r.Latency = time.Since(start)
 	r.LLMCalls = client.calls.Load()
-	r.Tokens = tracker.Stats().TotalProject
+	client.meter.snapshot(&r)
 	if err != nil {
 		r.Error = err.Error()
 	}

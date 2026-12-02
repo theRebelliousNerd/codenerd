@@ -2,23 +2,26 @@ package main
 
 import (
 	"fmt"
+	"io"
+	"os"
 
 	"codenerd/internal/features"
 	"codenerd/internal/perception"
 )
 
 func main() {
-	fmt.Println("==================================================")
-	fmt.Println("   MANGLE TAXONOMY VERIFICATION PROTOCOL")
-	fmt.Println("==================================================")
-	// Read the flag through the registry rather than os.Getenv: the raw
-	// lookup only honoured the literal "1", so `CODENERD_TAXONOMY_FAST=true`
-	// and the features block in .nerd/config.json were both ignored here.
-	if features.IsTaxonomyFastEnabled() {
-		fmt.Println("\n==================================================")
-		fmt.Println("   VERIFICATION COMPLETE")
-		fmt.Println("==================================================")
-		return
+	os.Exit(verify(os.Stdout, features.IsTaxonomyFastEnabled(), perception.DebugTaxonomy))
+}
+
+// Exit 77 is an explicit skip, as used by test harnesses. A caller can
+// distinguish a skipped sweep from a verified one without parsing prose.
+func verify(w io.Writer, skip bool, classify func(string) (string, string, float64, string)) int {
+	fmt.Fprintln(w, "==================================================")
+	fmt.Fprintln(w, "   MANGLE TAXONOMY VERIFICATION PROTOCOL")
+	fmt.Fprintln(w, "==================================================")
+	if skip {
+		fmt.Fprintln(w, "SKIPPED: taxonomy_fast is enabled; no scenarios were run")
+		return 77
 	}
 
 	scenarios := []struct {
@@ -53,25 +56,26 @@ func main() {
 		},
 	}
 
+	passed := 0
 	for _, s := range scenarios {
-		fmt.Printf("\n>>> Input: %q\n", s.Input)
-		fmt.Printf("    Goal:  %s (%s)\n", s.Expected, s.Why)
+		fmt.Fprintf(w, "\n>>> Input: %q\n", s.Input)
+		fmt.Fprintf(w, "    Goal:  %s (%s)\n", s.Expected, s.Why)
 
-		verb, cat, conf, shard := perception.DebugTaxonomy(s.Input)
+		verb, cat, conf, shard := classify(s.Input)
 
 		status := "❌ FAIL"
 		if verb == s.Expected {
 			status = "✅ PASS"
+			passed++
 		}
 
-		// Fallback check: logic might prioritize /fix for "fix security bug" depending on exact weights.
-		// Let's see what happens. If it fails, we tune inference.mg.
-
-		fmt.Printf("    Result: %s [%s] (Conf: %.2f) -> Shard: %s\n", verb, cat, conf, shard)
-		fmt.Printf("    Status: %s\n", status)
+		fmt.Fprintf(w, "    Result: %s [%s] (Conf: %.2f) -> Shard: %s\n", verb, cat, conf, shard)
+		fmt.Fprintf(w, "    Status: %s\n", status)
 	}
 
-	fmt.Println("\n==================================================")
-	fmt.Println("   VERIFICATION COMPLETE")
-	fmt.Println("==================================================")
+	fmt.Fprintf(w, "\nVERIFICATION COMPLETE: %d/%d scenarios passed\n", passed, len(scenarios))
+	if passed != len(scenarios) {
+		return 1
+	}
+	return 0
 }

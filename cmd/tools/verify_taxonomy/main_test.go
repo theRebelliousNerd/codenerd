@@ -2,106 +2,43 @@ package main
 
 import (
 	"bytes"
-	"io"
-	"os"
 	"strings"
 	"testing"
 
 	"codenerd/internal/features"
+	"codenerd/internal/perception"
 )
 
-func TestMainVerificationOutput(t *testing.T) {
-	t.Setenv("CODENERD_TAXONOMY_FAST", "1")
-	output := captureStdout(func() {
-		main()
-	})
-	if !strings.Contains(output, "VERIFICATION COMPLETE") {
-		t.Fatalf("expected verification completion output")
+func TestRealTaxonomySweep(t *testing.T) {
+	var output bytes.Buffer
+	if code := verify(&output, false, perception.DebugTaxonomy); code != 0 || !strings.Contains(output.String(), "5/5 scenarios passed") {
+		t.Fatalf("taxonomy sweep exited %d: %s", code, output.String())
 	}
 }
 
-func TestMainFastPathSkipsScenarios(t *testing.T) {
-	features.SetActive(nil)
-	t.Setenv("CODENERD_TAXONOMY_FAST", "1")
-	output := captureStdout(func() {
-		main()
-	})
-	if !strings.Contains(output, "MANGLE TAXONOMY VERIFICATION PROTOCOL") {
-		t.Fatalf("fast path should print protocol header, got:\n%s", output)
+func TestTaxonomyMismatchFailsTheCommand(t *testing.T) {
+	var output bytes.Buffer
+	classify := func(s string) (string, string, float64, string) {
+		if s == "review this code" {
+			return "/unknown", "", 0, ""
+		}
+		return perception.DebugTaxonomy(s)
 	}
-	if !strings.Contains(output, "VERIFICATION COMPLETE") {
-		t.Fatalf("fast path should print completion, got:\n%s", output)
-	}
-	if strings.Contains(output, ">>> Input:") {
-		t.Fatalf("fast path should skip scenario sweep, got scenario output:\n%s", output)
+	if code := verify(&output, false, classify); code != 1 || !strings.Contains(output.String(), "4/5 scenarios passed") {
+		t.Fatalf("failed sweep exited %d: %s", code, output.String())
 	}
 }
 
-func TestMainSlowPathRunsScenarioSweep(t *testing.T) {
-	features.SetActive(nil)
-	t.Cleanup(func() { features.SetActive(nil) })
-	t.Setenv("CODENERD_TAXONOMY_FAST", "0")
-	output := captureStdout(func() {
-		main()
-	})
-	if !strings.Contains(output, "MANGLE TAXONOMY VERIFICATION PROTOCOL") {
-		t.Fatalf("slow path should print protocol header, got:\n%s", output)
-	}
-	for _, want := range []string{">>> Input:", "Goal:", "Result:", "Status:", "VERIFICATION COMPLETE"} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("slow path output should contain %q, got:\n%s", want, output)
+func TestTaxonomyFastReportsASkip(t *testing.T) {
+	for _, value := range []string{"1", "true"} {
+		t.Setenv("CODENERD_TAXONOMY_FAST", value)
+		var out bytes.Buffer
+		code := verify(&out, features.IsTaxonomyFastEnabled(), func(string) (string, string, float64, string) {
+			t.Fatal("fast mode invoked classifier")
+			return "", "", 0, ""
+		})
+		if code != 77 || !strings.Contains(out.String(), "SKIPPED") || strings.Contains(out.String(), "VERIFICATION COMPLETE") {
+			t.Fatalf("skip status %d: %s", code, out.String())
 		}
 	}
-	if got := strings.Count(output, ">>> Input:"); got != 5 {
-		t.Fatalf("slow path should run 5 scenarios, got %d:\n%s", got, output)
-	}
-}
-
-func TestMainFastAcceptsTrueSpelling(t *testing.T) {
-	features.SetActive(nil)
-	t.Cleanup(func() { features.SetActive(nil) })
-	t.Setenv("CODENERD_TAXONOMY_FAST", "true")
-	output := captureStdout(func() {
-		main()
-	})
-	if !strings.Contains(output, "VERIFICATION COMPLETE") {
-		t.Fatalf("expected verification completion output, got:\n%s", output)
-	}
-	if strings.Contains(output, ">>> Input:") {
-		t.Fatalf("fast path (true) should skip scenario sweep, got:\n%s", output)
-	}
-}
-
-func TestCaptureStdoutRestoresStdout(t *testing.T) {
-	features.SetActive(nil)
-	t.Setenv("CODENERD_TAXONOMY_FAST", "1")
-	inner := captureStdout(func() {
-		main()
-	})
-	if !strings.Contains(inner, "VERIFICATION COMPLETE") {
-		t.Fatalf("captured output should contain completion, got:\n%s", inner)
-	}
-	// Stdout must be usable after capture: a second capture still works.
-	again := captureStdout(func() {
-		main()
-	})
-	if !strings.Contains(again, "VERIFICATION COMPLETE") {
-		t.Fatalf("second capture after restore should contain completion, got:\n%s", again)
-	}
-}
-
-func captureStdout(fn func()) string {
-	orig := os.Stdout
-	r, w, _ := os.Pipe()
-	os.Stdout = w
-
-	fn()
-
-	_ = w.Close()
-	os.Stdout = orig
-
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
-	_ = r.Close()
-	return buf.String()
 }

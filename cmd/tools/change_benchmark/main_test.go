@@ -1,8 +1,10 @@
 package main
 
 import (
+	"codenerd/internal/usage"
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"codenerd/internal/types"
@@ -96,5 +98,51 @@ func TestBoundedClient_Unwrap_ReachesInner(t *testing.T) {
 	c := &boundedClient{LLMClient: inner}
 	if c.Unwrap() != types.LLMClient(inner) {
 		t.Error("Unwrap must expose the wrapped client for broker chain walks")
+	}
+}
+
+func TestComparisonSpendCountsOnlyAdmittedCallsAndObservedRunUsage(t *testing.T) {
+	c := &boundedClient{LLMClient: &stubLLMClient{}}
+	if _, err := c.CompleteWithToolResults(context.Background(), "", nil, nil); err == nil || c.calls.Load() != 0 {
+		t.Fatal("unsupported native operation was counted as a model call")
+	}
+	var wg sync.WaitGroup
+	for range 4 * maxCalls {
+		wg.Go(func() { _, _ = c.admit(context.Background()) })
+	}
+	wg.Wait()
+	if c.calls.Load() != maxCalls {
+		t.Fatalf("reported %d calls, budget %d", c.calls.Load(), maxCalls)
+	}
+
+	other := &boundedClient{}
+	ctx, err := other.admit(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	meter := &other.meter
+	item := usage.Report{Usage: types.UsageMetadata{InputTokens: 4, OutputTokens: 2}}
+	usage.RecordFromContext(context.Background(), item)
+	usage.RecordFromContext(ctx, item)
+	r := comparison{LLMCalls: 1}
+	meter.snapshot(&r)
+	if r.Tokens.Total != 6 || r.UsageReports != 1 || r.UsageIncomplete {
+		t.Fatalf("isolated report: %+v", r)
+	}
+	// Two receipts from a retried call cannot account for a different call.
+	if _, err := other.admit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	usage.RecordFromContext(ctx, item)
+	r.LLMCalls = other.calls.Load()
+	meter.snapshot(&r)
+	if !r.UsageIncomplete || r.UsageReports != 2 || r.Tokens.Total != 12 {
+		t.Fatalf("a call with missing usage was hidden: %+v", r)
+	}
+	r.LLMCalls = 1
+	usage.NoteUnknownUsage(ctx)
+	meter.snapshot(&r)
+	if !r.UsageIncomplete || r.Tokens.Total != 12 {
+		t.Fatalf("missing usage invalidated known counts: %+v", r)
 	}
 }
