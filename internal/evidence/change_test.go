@@ -79,6 +79,75 @@ func TestChangeCarriesExecutedRevisionBoundEvidence(t *testing.T) {
 	}
 }
 
+func TestVerificationInputModesInvalidateAcceptance(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX executable modes")
+	}
+	root, c := fixture(t)
+	fixtureDir := filepath.Join(root, "testdata")
+	if err := os.Mkdir(fixtureDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	witness := filepath.Join(fixtureDir, "fixture.txt")
+	if err := os.WriteFile(witness, []byte("fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := Begin(t.Context(), root, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "add.go"), []byte("package fixture\nfunc Add(a,b int) int { return a+b }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(witness, 0700); err != nil {
+		t.Fatal(err)
+	}
+	got := tx.Verify(t.Context())
+	if got.Status != "unverified" || !strings.Contains(strings.Join(got.Unknown, "\n"), witness) {
+		t.Fatalf("acceptance=%s with unknown=%v, want changed fixture named", got.Status, got.Unknown)
+	}
+	for _, w := range got.Witnesses {
+		if w.Status != "passed" {
+			t.Fatalf("expected ordinary Go checks to pass, got %+v", w)
+		}
+	}
+}
+
+func TestAcceptanceRequiresSelectedTestFunctionInNamedFile(t *testing.T) {
+	root, c := fixture(t)
+	const method = "package fixture\ntype Fixture struct{}\nfunc (Fixture) TestAdd() {}\n"
+	if err := os.WriteFile(filepath.Join(root, "method_test.go"), []byte(method), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.Obligations[0].TestFile = "method_test.go"
+	if _, err := Begin(t.Context(), root, c); err == nil || !strings.Contains(err.Error(), "test_file must define") {
+		t.Fatalf("baseline error=%v, want named file rejected for containing only a method", err)
+	}
+}
+
+func TestAcceptanceRejectsANamedTestExcludedByGo(t *testing.T) {
+	root, c := fixture(t)
+	const excluded = "//go:build acceptance_excluded_fixture\n\npackage fixture\nimport \"testing\"\nfunc TestAdd(t *testing.T) {}\n"
+	if err := os.WriteFile(filepath.Join(root, "excluded_test.go"), []byte(excluded), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.Obligations[0].TestFile = "excluded_test.go"
+	if _, err := Begin(t.Context(), root, c); err == nil || !strings.Contains(err.Error(), "excluded_test.go") {
+		t.Fatalf("baseline error=%v, want file rejected because the pinned Go command excludes it", err)
+	}
+}
+
+func TestAcceptanceRejectsAmbiguousActiveTestNames(t *testing.T) {
+	root, c := fixture(t)
+	const duplicate = "package fixture_test\nimport \"testing\"\nfunc TestAdd(t *testing.T) {}\n"
+	if err := os.WriteFile(filepath.Join(root, "external_test.go"), []byte(duplicate), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Begin(t.Context(), root, c); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("baseline error=%v, want an ambiguity between selected internal and external test sources", err)
+	}
+}
+
 func TestVerify_RejectsReplacedGoExecutableWithSameVersionAndEnvironment(t *testing.T) {
 	root, c := fixture(t)
 	realGo, err := exec.LookPath("go")

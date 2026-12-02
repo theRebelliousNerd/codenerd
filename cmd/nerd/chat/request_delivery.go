@@ -118,8 +118,10 @@ func (m *Model) judgeDelivery(ctx context.Context, dc *deliveryChain) bool {
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
 	log := logging.Get(logging.CategoryRouting)
+	yes, no := m.Config.TypeSafe.Thresholds()
 	reading, err := learnjudge.CheckDelivery(m.jevContext(ctx), m.jev, learnjudge.DeliveryInput{
 		Request: dc.text, Reports: dc.reports, Changed: dc.changed, Fragments: dc.fragments,
+		YesPercent: yes, NoPercent: no,
 	})
 	if err != nil {
 		log.Warn("delivery: Jev did not read the request (%v); no step is handed back", err)

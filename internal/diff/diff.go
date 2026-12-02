@@ -81,9 +81,25 @@ type WordSpan struct {
 
 // Line represents a single line in the diff
 type Line struct {
-	LineNum int
-	Content string
-	Type    LineType
+	LineNum           int
+	Content           string
+	Type              LineType
+	NoTrailingNewline bool
+}
+
+// Unified renders the line and any final-line marker as one diff row.
+func (l Line) Unified() string {
+	prefix := " "
+	switch l.Type {
+	case LineAdded:
+		prefix = "+"
+	case LineRemoved:
+		prefix = "-"
+	}
+	if l.NoTrailingNewline {
+		return prefix + l.Content + "\n\\ No newline at end of file\n"
+	}
+	return prefix + l.Content + "\n"
 }
 
 // Hunk represents a group of changes
@@ -266,15 +282,15 @@ func (e *Engine) ComputeDiff(oldPath, newPath, oldContent, newContent string) *F
 	// Check cache. The key includes contextLines because hunk grouping depends
 	// on it: two engines sharing content but not context width must not read
 	// each other's entries.
-	oldFP := fingerprint(oldContent)
-	newFP := fingerprint(newContent)
-	key := cacheKey{
-		oldHash: oldFP.primary, oldHash2: oldFP.secondary, oldLen: oldFP.length,
-		newHash: newFP.primary, newHash2: newFP.secondary, newLen: newFP.length,
-		contextLines: contextLines,
-	}
-
+	var key cacheKey
 	if !e.opts.DisableCache {
+		oldFP := fingerprint(oldContent)
+		newFP := fingerprint(newContent)
+		key = cacheKey{
+			oldHash: oldFP.primary, oldHash2: oldFP.secondary, oldLen: oldFP.length,
+			newHash: newFP.primary, newHash2: newFP.secondary, newLen: newFP.length,
+			contextLines: contextLines,
+		}
 		if cached := e.cache.get(key, oldContent, newContent); cached != nil {
 			// get returns a deep copy, so retargeting the paths here cannot
 			// disturb the cached entry or any diff handed to another caller.
@@ -330,10 +346,11 @@ func (e *Engine) convertToHunks(diffs []diffmatchpatch.Diff, contextLines int) [
 
 // operation represents a single line operation
 type operation struct {
-	typ     LineType
-	oldLine int
-	newLine int
-	content string
+	typ               LineType
+	oldLine           int
+	newLine           int
+	content           string
+	noTrailingNewline bool
 }
 
 // diffsToOperations converts diffmatchpatch diffs to line-based operations
@@ -343,155 +360,84 @@ func (e *Engine) diffsToOperations(diffs []diffmatchpatch.Diff) []operation {
 	newLine := 0
 
 	for _, diff := range diffs {
-		lines := strings.Split(diff.Text, "\n")
-
-		// Handle empty diff edge case
-		if len(lines) == 1 && lines[0] == "" && diff.Type != diffmatchpatch.DiffEqual {
-			continue
-		}
-
-		// Remove trailing empty line from split
-		if len(lines) > 0 && lines[len(lines)-1] == "" {
-			lines = lines[:len(lines)-1]
-		}
-
-		for i, line := range lines {
-			// Skip empty lines at the end unless they're the only line
-			if i == len(lines)-1 && line == "" && len(lines) > 1 {
-				continue
-			}
-
+		for rest := diff.Text; rest != ""; {
+			line, remaining, terminated := strings.Cut(rest, "\n")
+			rest = remaining
+			op := operation{oldLine: oldLine, newLine: newLine, content: line, noTrailingNewline: !terminated}
 			switch diff.Type {
 			case diffmatchpatch.DiffEqual:
-				operations = append(operations, operation{
-					typ:     LineContext,
-					oldLine: oldLine,
-					newLine: newLine,
-					content: line,
-				})
+				op.typ = LineContext
 				oldLine++
 				newLine++
 
 			case diffmatchpatch.DiffDelete:
-				operations = append(operations, operation{
-					typ:     LineRemoved,
-					oldLine: oldLine,
-					newLine: -1,
-					content: line,
-				})
+				op.typ = LineRemoved
 				oldLine++
 
 			case diffmatchpatch.DiffInsert:
-				operations = append(operations, operation{
-					typ:     LineAdded,
-					oldLine: -1,
-					newLine: newLine,
-					content: line,
-				})
+				op.typ = LineAdded
 				newLine++
 			}
+			operations = append(operations, op)
 		}
 	}
 
 	return operations
 }
 
-// groupIntoHunks groups operations into hunks with context
+// groupIntoHunks merges the context windows around nearby changes.
 func (e *Engine) groupIntoHunks(ops []operation, contextLines int) []Hunk {
-	if len(ops) == 0 {
-		return nil
-	}
-
-	hunks := make([]Hunk, 0)
-	var currentHunk *Hunk
-	lastChangeIdx := -1
-
+	contextLines = clampContextLines(contextLines)
+	var hunks []Hunk
+	start, end := 0, 0
 	for i, op := range ops {
-		isChange := op.typ != LineContext
-
-		if isChange {
-			// Start a new hunk if needed
-			if currentHunk == nil {
-				currentHunk = &Hunk{
-					Lines: make([]Line, 0),
-				}
-
-				// Add leading context
-				start := max(i-contextLines, 0)
-
-				for j := start; j < i; j++ {
-					if ops[j].typ == LineContext {
-						currentHunk.Lines = append(currentHunk.Lines, Line{
-							LineNum: ops[j].oldLine + 1,
-							Content: ops[j].content,
-							Type:    LineContext,
-						})
-					}
-				}
-
-				// Set start positions
-				if start < len(ops) {
-					currentHunk.OldStart = ops[start].oldLine + 1
-					currentHunk.NewStart = ops[start].newLine + 1
-					// Handle edge cases where we start with an addition or deletion
-					if ops[start].oldLine < 0 {
-						currentHunk.OldStart = 0
-					}
-					if ops[start].newLine < 0 {
-						currentHunk.NewStart = 0
-					}
-				}
-			}
-			lastChangeIdx = i
+		if op.typ == LineContext {
+			continue
 		}
-
-		// Add the current operation to the hunk
-		if currentHunk != nil {
-			lineNum := op.oldLine + 1
-			if op.typ == LineAdded {
-				lineNum = op.newLine + 1
-			}
-			currentHunk.Lines = append(currentHunk.Lines, Line{
-				LineNum: lineNum,
-				Content: op.content,
-				Type:    op.typ,
-			})
-
-			// Check if we should close the hunk (too much context after changes)
-			if op.typ == LineContext && i-lastChangeIdx > contextLines {
-				// Trim trailing context to contextLines
-				trimTo := len(currentHunk.Lines) - (i - lastChangeIdx - contextLines)
-				if trimTo > 0 && trimTo < len(currentHunk.Lines) {
-					currentHunk.Lines = currentHunk.Lines[:trimTo]
-				}
-
-				// Count old and new lines
-				e.computeHunkCounts(currentHunk)
-				hunks = append(hunks, *currentHunk)
-				currentHunk = nil
-			}
+		changeStart := max(i-contextLines, 0)
+		changeEnd := min(i+contextLines+1, len(ops))
+		if end != 0 && changeStart > end {
+			hunks = append(hunks, hunkForOperations(ops[start:end]))
+			end = 0
 		}
+		if end == 0 {
+			start = changeStart
+		}
+		end = changeEnd
 	}
-
-	// Close final hunk
-	if currentHunk != nil && len(currentHunk.Lines) > 0 {
-		e.computeHunkCounts(currentHunk)
-		hunks = append(hunks, *currentHunk)
+	if end != 0 {
+		hunks = append(hunks, hunkForOperations(ops[start:end]))
 	}
-
 	return hunks
 }
 
-// computeHunkCounts calculates OldCount and NewCount for a hunk
-func (e *Engine) computeHunkCounts(hunk *Hunk) {
-	for _, line := range hunk.Lines {
-		if line.Type == LineRemoved || line.Type == LineContext {
+func hunkForOperations(ops []operation) Hunk {
+	hunk := Hunk{
+		OldStart: ops[0].oldLine + 1,
+		NewStart: ops[0].newLine + 1,
+		Lines:    make([]Line, 0, len(ops)),
+	}
+	for _, op := range ops {
+		lineNum := op.oldLine + 1
+		if op.typ == LineAdded {
+			lineNum = op.newLine + 1
+		}
+		hunk.Lines = append(hunk.Lines, Line{LineNum: lineNum, Content: op.content, Type: op.typ, NoTrailingNewline: op.noTrailingNewline})
+		if op.typ != LineAdded {
 			hunk.OldCount++
 		}
-		if line.Type == LineAdded || line.Type == LineContext {
+		if op.typ != LineRemoved {
 			hunk.NewCount++
 		}
 	}
+	// A zero-length unified diff range starts at the preceding line.
+	if hunk.OldCount == 0 {
+		hunk.OldStart--
+	}
+	if hunk.NewCount == 0 {
+		hunk.NewStart--
+	}
+	return hunk
 }
 
 // hash computes a simple FNV-1a hash. Retained as the primary half of

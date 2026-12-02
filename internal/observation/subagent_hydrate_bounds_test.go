@@ -2,11 +2,21 @@ package observation
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
 	"codenerd/internal/retain"
 )
+
+func TestRetainedKnowledgeClampsLimitBeforeOffsetArithmetic(t *testing.T) {
+	k := NewKnowledge(retain.DefaultConfig())
+	handle := k.Retain("before\nremaining\nlast")
+	got, err := k.Read(handle, 1, math.MaxInt)
+	if err != nil || !strings.HasSuffix(got, "remaining\nlast") {
+		t.Fatalf("read=%q, %v, want the remaining lines", got, err)
+	}
+}
 
 // Limits cleanup 2026-09-29: hydration bounds lived only as Go constants.
 // Callers that resolve the observation.* policy pass their values in through

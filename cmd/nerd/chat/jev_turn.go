@@ -180,7 +180,7 @@ const reviewerShard = "reviewer"
 
 // checkReviewFindings asks Jev whether each reviewer finding is visible in the
 // code it cites (turnjudge.CheckFindings), records the verdicts for the kernel
-// (review_finding_check), and returns a note naming each finding the kernel
+// (review_finding_claim_check), and returns a note naming each finding the kernel
 // derives as refuted; "" when none is, or Jev is off, or the check failed.
 func (m Model) checkReviewFindings(ctx context.Context, reviewID, result string) string {
 	uses := m.Config.TypeSafe.Uses()

@@ -127,20 +127,24 @@ func TestRefuted_FiltersByReviewID(t *testing.T) {
 		{Finding: Finding{File: "a.go", Line: 10, Message: "m1"}},
 		{Finding: Finding{File: "b.go", Line: 20, Message: "m2"}},
 	}
+	refutation := func(review, file string, line int64, claim string) types.Fact {
+		return types.Fact{Predicate: "review_finding_claim_refuted", Args: []any{types.MangleString(review), types.MangleString(file), line, types.MangleString(claim)}}
+	}
 	cases := []struct {
 		name     string
 		rows     []types.Fact
 		want     int
 		wantFile string
 	}{
-		{name: "only the named review counts", rows: []types.Fact{{Predicate: "review_finding_refuted", Args: []any{types.MangleString("rev-1"), types.MangleString("a.go"), int64(10)}}, {Predicate: "review_finding_refuted", Args: []any{types.MangleString("other"), types.MangleString("b.go"), int64(20)}}}, want: 1, wantFile: "a.go"},
-		{name: "malformed rows are ignored", rows: []types.Fact{{Predicate: "review_finding_refuted", Args: []any{types.MangleString("rev-1")}}}, want: 0},
+		{name: "only the named review counts", rows: []types.Fact{refutation("rev-1", "a.go", 10, verdicts[0].claimID()), refutation("other", "b.go", 20, verdicts[1].claimID())}, want: 1, wantFile: "a.go"},
+		{name: "malformed rows are ignored", rows: []types.Fact{{Predicate: "review_finding_claim_refuted", Args: []any{types.MangleString("rev-1")}}}, want: 0},
 		{name: "no rows refute nothing", rows: nil, want: 0},
-		{name: "wrong line does not join", rows: []types.Fact{{Predicate: "review_finding_refuted", Args: []any{types.MangleString("rev-1"), types.MangleString("a.go"), int64(11)}}}, want: 0},
+		{name: "wrong line does not join", rows: []types.Fact{refutation("rev-1", "a.go", 11, verdicts[0].claimID())}, want: 0},
+		{name: "wrong claim does not join", rows: []types.Fact{refutation("rev-1", "a.go", 10, verdicts[1].claimID())}, want: 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := Refuted(rowsQuerier{"review_finding_refuted": tc.rows}, "rev-1", verdicts)
+			got, err := Refuted(rowsQuerier{"review_finding_claim_refuted": tc.rows}, "rev-1", verdicts)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -234,7 +238,7 @@ func TestFindingFacts_ProjectsFileLineAndPercent(t *testing.T) {
 				t.Fatalf("facts = %v", facts)
 			}
 			f := facts[0]
-			if f.Predicate != "review_finding_check" {
+			if f.Predicate != "review_finding_claim_check" {
 				t.Fatalf("predicate = %s", f.Predicate)
 			}
 			if got := types.ExtractString(f.Args[0]); got != "rev-7" {
@@ -246,7 +250,10 @@ func TestFindingFacts_ProjectsFileLineAndPercent(t *testing.T) {
 			if line, _ := types.ExtractInt64(f.Args[2]); line != 4 {
 				t.Fatalf("line = %d, want 4", line)
 			}
-			if pct, _ := types.ExtractInt64(f.Args[3]); pct != tc.want {
+			if claim := types.ExtractString(f.Args[3]); claim != (Finding{Message: "m"}).claimID() {
+				t.Fatalf("claim identity = %q", claim)
+			}
+			if pct, _ := types.ExtractInt64(f.Args[4]); pct != tc.want {
 				t.Fatalf("percent = %d, want %d", pct, tc.want)
 			}
 		})

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"codenerd/internal/config"
 	"codenerd/internal/types"
 	"codenerd/internal/typesafe"
 )
@@ -24,10 +25,12 @@ import (
 // DeliveryInput is the person's request, the reports of the steps that ran
 // for it in order, and the files those steps changed.
 type DeliveryInput struct {
-	Request   string
-	Reports   []string
-	Changed   []string
-	Fragments []string
+	Request    string
+	Reports    []string
+	Changed    []string
+	Fragments  []string
+	YesPercent int
+	NoPercent  int
 }
 
 // DeliveryReading is Jev's reading of one round: a coverage verdict per
@@ -87,22 +90,41 @@ func CheckDelivery(ctx context.Context, a Asker, in DeliveryInput) (DeliveryRead
 			reading.Verdicts = append(reading.Verdicts, CoverageVerdict{Fragment: in.Fragments[i], Asked: asked, Delivered: delivered})
 		}
 	}
-	if countUndeliveredCandidates(reading.Verdicts) >= 2 && reading.Blocked >= 0.5 {
-		if err := populateFragmentBlockers(ctx, a, state, &reading); err != nil {
-			return DeliveryReading{}, err
+	if !reading.ResultCut && types.PercentFromRatio(reading.Blocked) >= int64(in.yesPercent()) {
+		missing := missingCandidates(reading.Verdicts, int64(in.noPercent()))
+		if len(missing) > 1 {
+			if err := populateFragmentBlockers(ctx, a, state, &reading, missing); err != nil {
+				return DeliveryReading{}, err
+			}
 		}
 	}
 	return reading, nil
 }
 
-func countUndeliveredCandidates(verdicts []CoverageVerdict) int {
-	n := 0
-	for _, v := range verdicts {
-		if v.Asked > 0.3 && v.Delivered < 0.7 {
-			n++
+func (in DeliveryInput) yesPercent() int {
+	if in.YesPercent > 0 {
+		return in.YesPercent
+	}
+	return config.DefaultJudgmentYesPercent
+}
+
+func (in DeliveryInput) noPercent() int {
+	if in.NoPercent > 0 {
+		return in.NoPercent
+	}
+	return config.DefaultJudgmentNoPercent
+}
+
+// missingCandidates limits acquisition to readings that can affect policy.
+// The kernel still derives missing and actionable fragments.
+func missingCandidates(verdicts []CoverageVerdict, no int64) []int {
+	var missing []int
+	for i, v := range verdicts {
+		if types.PercentFromRatio(v.Asked) > no && types.PercentFromRatio(v.Delivered) <= no {
+			missing = append(missing, i)
 		}
 	}
-	return n
+	return missing
 }
 
 func fragmentBlockedQuestion(fragment string) typesafe.Question {
@@ -115,23 +137,23 @@ func fragmentBlockedQuestion(fragment string) typesafe.Question {
 	}
 }
 
-func populateFragmentBlockers(ctx context.Context, a Asker, state map[string]any, reading *DeliveryReading) error {
-	for start := 0; start < len(reading.Verdicts); start += coverageQuestionsPerRequest {
-		end := min(start+coverageQuestionsPerRequest, len(reading.Verdicts))
-		questions := make(map[string]typesafe.Question, end-start)
-		for i := start; i < end; i++ {
+func populateFragmentBlockers(ctx context.Context, a Asker, state map[string]any, reading *DeliveryReading, missing []int) error {
+	for start := 0; start < len(missing); start += coverageQuestionsPerRequest {
+		batch := missing[start:min(start+coverageQuestionsPerRequest, len(missing))]
+		questions := make(map[string]typesafe.Question, len(batch))
+		for _, i := range batch {
 			questions[fmt.Sprintf("blocked_%d", i)] = fragmentBlockedQuestion(reading.Verdicts[i].Fragment)
 		}
 		resp, err := a.Ask(typesafe.WithOperation(ctx, OpRequestDelivery), state, questions)
 		if err != nil {
 			return err
 		}
-		for i := start; i < end; i++ {
+		for _, i := range batch {
 			blocked, err := resp.Noul(fmt.Sprintf("blocked_%d", i))
 			if err != nil {
 				return err
 			}
-			reading.Verdicts[i].Blocked = blocked
+			reading.Verdicts[i].Blocked = &blocked
 		}
 	}
 	return nil
@@ -176,9 +198,9 @@ func DeliveryFacts(request any, round int, r DeliveryReading) []types.Fact {
 		facts = append(facts, types.Fact{Predicate: DeliveryReadingPredicate, Args: []any{
 			request, int64(round), v.Fragment, types.PercentFromRatio(v.Asked), types.PercentFromRatio(v.Delivered),
 		}})
-		if v.Blocked > 0 {
+		if v.Blocked != nil {
 			facts = append(facts, types.Fact{Predicate: DeliveryFragmentBlockerPredicate, Args: []any{
-				request, int64(round), v.Fragment, types.PercentFromRatio(v.Blocked),
+				request, int64(round), v.Fragment, types.PercentFromRatio(*v.Blocked),
 			}})
 		}
 	}

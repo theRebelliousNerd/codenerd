@@ -379,16 +379,7 @@ func renderDiff(path, before, after string) string {
 	for _, h := range fd.Hunks {
 		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldCount, h.NewStart, h.NewCount)
 		for _, l := range h.Lines {
-			switch l.Type {
-			case diff.LineAdded:
-				b.WriteString("+")
-			case diff.LineRemoved:
-				b.WriteString("-")
-			default:
-				b.WriteString(" ")
-			}
-			b.WriteString(strings.TrimSuffix(l.Content, "\n"))
-			b.WriteString("\n")
+			b.WriteString(l.Unified())
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

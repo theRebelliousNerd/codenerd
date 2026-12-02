@@ -3,6 +3,7 @@
 package evidence
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -333,31 +334,26 @@ func Begin(ctx context.Context, root string, c Contract) (*Transaction, error) {
 	if err != nil {
 		return nil, err
 	}
+	testsByPackage := map[string]map[string][]string{}
 	for _, o := range c.Obligations {
 		path, err := tools.ResolveWorkspacePath(ctx, root, o.TestFile)
 		if err != nil {
 			return nil, err
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		tx.protected[path] = digest(data)
-		// Pin the file that actually defines the selected test, not an
-		// unrelated file supplied alongside a matching name elsewhere.
-		file, parseErr := parser.ParseFile(token.NewFileSet(), path, data, 0)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		found := false
-		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == o.Test {
-				found = true
+		tests := testsByPackage[o.Package]
+		if tests == nil {
+			tests, err = tx.activeTestSources(ctx, o.Package)
+			if err != nil {
+				return nil, err
 			}
+			testsByPackage[o.Package] = tests
 		}
-		pkgPath, resolveErr := tools.ResolveWorkspaceDir(ctx, root, o.Package)
-		if !found || resolveErr != nil || filepath.Dir(path) != pkgPath {
-			return nil, fmt.Errorf("%s: test_file must define the selected test in its package", o.ID)
+		sources := tests[o.Test]
+		if len(sources) > 1 {
+			return nil, fmt.Errorf("%s: selected test %s is ambiguous across active files in %s", o.ID, o.Test, o.Package)
+		}
+		if len(sources) != 1 || sources[0] != path {
+			return nil, fmt.Errorf("%s: test_file must define the selected test in its active package (%s)", o.ID, o.TestFile)
 		}
 		w := tx.run(ctx, o, tx.report.Before)
 		tx.report.Baseline = append(tx.report.Baseline, w)
@@ -378,27 +374,80 @@ func Begin(ctx context.Context, root string, c Contract) (*Transaction, error) {
 	return tx, nil
 }
 
+// activeTestSources binds test event names to files selected by the pinned Go
+// command, with the same environment and package used for the test witness.
+func (tx *Transaction) activeTestSources(ctx context.Context, pkg string) (map[string][]string, error) {
+	dir, err := tools.ResolveWorkspaceDir(ctx, tx.root, pkg)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tx.goPath, "list", "-json", pkg)
+	cmd.Dir, cmd.Env = tx.root, tx.env
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := processutil.Run(cmd); err != nil {
+		return nil, fmt.Errorf("cannot determine active Go test files for %s: %w", pkg, err)
+	}
+	var listing struct {
+		Dir          string
+		TestGoFiles  []string
+		XTestGoFiles []string
+	}
+	if err := json.Unmarshal(out.Bytes(), &listing); err != nil || filepath.Clean(listing.Dir) != dir {
+		return nil, fmt.Errorf("cannot determine active Go test files for %s from package listing", pkg)
+	}
+	tests := map[string][]string{}
+	for _, name := range append(listing.TestGoFiles, listing.XTestGoFiles...) {
+		path, err := tools.ResolveWorkspacePath(ctx, tx.root, filepath.Join(dir, name))
+		if err != nil || filepath.Dir(path) != dir {
+			return nil, fmt.Errorf("unexpected active Go test file %q in %s", name, pkg)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if tx.protected[path] != verificationInputIdentity(info.Mode(), data) {
+			return nil, fmt.Errorf("active Go test file is outside or differs from the pinned inputs: %s", path)
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, data, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") {
+				tests[fn.Name.Name] = append(tests[fn.Name.Name], path)
+			}
+		}
+	}
+	return tests, nil
+}
+
 func (tx *Transaction) Verify(ctx context.Context) Report {
 	r := tx.report
 	r.Witnesses = nil
 	r.Unknown = nil
 	r.Status = "unverified"
-	inputs, inputErr := VerificationInputs(ctx, tx.root)
-	if inputErr != nil || len(inputs) != len(tx.protected) {
-		r.Unknown = append(r.Unknown, "verification inputs added, removed, or unreadable")
-	}
-	for path, want := range tx.protected {
-		data, err := os.ReadFile(path)
-		if err != nil || digest(data) != want {
-			r.Unknown = append(r.Unknown, "acceptance test changed or disappeared: "+path)
-		}
-	}
 	after, err := Snapshot(ctx, tx.root)
 	if err != nil {
 		r.Unknown = append(r.Unknown, err.Error())
 		return r
 	}
 	r.After = after
+	inputs, inputErr := VerificationInputs(ctx, tx.root)
+	if inputErr != nil || len(inputs) != len(tx.protected) {
+		r.Unknown = append(r.Unknown, "verification inputs added, removed, or unreadable")
+	}
+	for path, want := range tx.protected {
+		if got := inputs[path]; got != want {
+			r.Unknown = append(r.Unknown, "verification input changed or disappeared: "+path)
+		}
+	}
 	if after == r.Before {
 		r.Unknown = append(r.Unknown, "no artifact change")
 	}
@@ -433,7 +482,8 @@ func (tx *Transaction) Verify(ctx context.Context) Report {
 // a newly reviewed contract, rather than silently weakening its witnesses.
 // VerificationInputs measures the existing Go tests, module files and testdata
 // used by the source-acceptance contract. Keys are absolute workspace paths;
-// values are content digests. Mission admission uses the same oracle boundary.
+// values bind file modes and content digests. Mission admission uses the same
+// oracle boundary.
 func VerificationInputs(ctx context.Context, root string) (map[string]string, error) {
 	mem, err := workspace.For(root)
 	if err != nil {
@@ -468,14 +518,25 @@ func VerificationInputs(ctx context.Context, root string) (map[string]string, er
 		if !strings.HasSuffix(name, "_test.go") && name != "nerd.md" && name != "go.mod" && name != "go.sum" && name != "go.work" && name != "go.work.sum" && !strings.Contains("/"+filepath.ToSlash(rel), "/testdata/") {
 			return nil
 		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("verification input is not a regular file: %s", rel)
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		inputs[path] = digest(data)
+		inputs[path] = verificationInputIdentity(info.Mode(), data)
 		return nil
 	})
 	return inputs, err
+}
+
+func verificationInputIdentity(mode fs.FileMode, data []byte) string {
+	return fmt.Sprintf("%o:%s", mode, digest(data))
 }
 
 func (tx *Transaction) Unverified(reason string) Report {

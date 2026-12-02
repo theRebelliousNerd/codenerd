@@ -18,6 +18,10 @@ defects whose workspace was current (`internal/verification/verifier.go:610`).
 The byte allocator preserves tied demand order with O(n log n) sorting
 (`internal/verification/evidence_packet.go:329`).
 
+An unknown explicit producer verdict is shown as unverified, and a reported
+skip-only test transcript shows that no passing or failing test was reported
+(`internal/observation/subagent.go:585`, `:776`).
+
 ## Package metrics
 
 | Metric | Value |

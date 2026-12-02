@@ -26,8 +26,8 @@ func TestTaskVerdictRequest_Shape(t *testing.T) {
 	if _, ok := result["build_errors"]; ok {
 		t.Fatal("an empty build error list went into the state")
 	}
-	if n, _ := result["final_output_omitted_bytes"].(int); n != 10 {
-		t.Fatalf("output omission = %v, want 10", result["final_output_omitted_bytes"])
+	if n, _ := result["final_output_omitted_bytes"].(int); n != 10+len("\n[...]\n") {
+		t.Fatalf("output omission = %v, want original excess plus marker bytes", result["final_output_omitted_bytes"])
 	}
 }
 
@@ -92,6 +92,12 @@ func TestBounded_PinHeadTailOmission(t *testing.T) {
 	}
 	if len(kept) >= len(long) {
 		t.Fatalf("bounded text must be shorter: kept %d from %d", len(kept), len(long))
+	}
+	if len(kept) > 60 || len(kept)-len("\n[...]\n")+omitted != len(long) {
+		t.Fatalf("bound includes framing: kept %d and omitted %d from %d", len(kept), omitted, len(long))
+	}
+	if kept, omitted := bounded(long, 2); kept != "" || omitted != len(long) {
+		t.Fatalf("limit below marker size: kept %q, omitted %d", kept, omitted)
 	}
 	// Multibyte runes must not split: the kept text stays valid UTF-8.
 	uni := strings.Repeat("é", 60)

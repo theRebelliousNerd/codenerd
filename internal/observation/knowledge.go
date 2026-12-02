@@ -84,7 +84,7 @@ func (k *Knowledge) Read(handle string, offset, limit int) (string, error) {
 		return "", fmt.Errorf("withheld knowledge %s has %d lines; offset %d is past the end", handle, len(lines), offset)
 	}
 	end := len(lines)
-	if limit > 0 && offset+limit < end {
+	if limit > 0 && limit < end-offset {
 		end = offset + limit
 	}
 	body := strings.Join(lines[offset:end], "\n")

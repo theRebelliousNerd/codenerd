@@ -202,6 +202,19 @@ func TestReportedTests_WhenThereIsNoRunnerOutput_ShouldReturnNothing(t *testing.
 	}
 }
 
+func TestReportedTestsDoesNotPassWithoutATestResult(t *testing.T) {
+	for _, transcript := range []string{
+		"--- SKIP: TestNeedsFixture (0.00s)\n",
+		"?\texample/worker\t[no test files]\n",
+		"ok\texample/worker\t0.01s [no tests to run]\n",
+	} {
+		v := ReportedTests(transcript)
+		if v == nil || v.Ran || v.OK || v.Outcome != "skipped" || strings.Contains(v.Text(), "passed") {
+			t.Fatalf("transcript %q produced verification=%+v, want a reported skip with no pass", transcript, v)
+		}
+	}
+}
+
 func TestProjectReturn_WhenItFailed_ShouldSayWhatFailedAndStillCarryTheOutput(t *testing.T) {
 	t.Parallel()
 

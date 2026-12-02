@@ -140,6 +140,43 @@ func TestDeliveryPolicy_TruthTable(t *testing.T) {
 	}
 }
 
+func TestDeliveryPreservesExplicitZeroFragmentBlockerReadings(t *testing.T) {
+	m, _ := journeyModel(t, config.WorkModeYolo)
+	probs := deliveryProbs(0.98, 0.04, 0.04)
+	probs["blocked_0"], probs["blocked_1"] = 0, 0
+	m = (&contentJev{probs: probs}).attach(t, m, config.TypeSafeConfig{})
+	dc := m.startDelivery(jsonFlagRequest, "/coder")
+	if dc == nil {
+		t.Fatal("delivery did not start")
+	}
+	dc.record(observation.Return{Output: "Neither part finished yet."})
+	if !m.judgeDelivery(m.shutdownCtx, dc) {
+		t.Fatalf("delivery reading not asserted: %s", dc.summaryNote())
+	}
+	if got := dc.fragmentsIn("delivery_fragment_actionable", m.kernel); len(got) != 2 {
+		t.Fatalf("actionable=%v, want both missing parts despite the contradictory overall blocker reading", got)
+	}
+}
+
+func TestDeliveryAcquiresFragmentBlockersAtConfiguredThresholds(t *testing.T) {
+	m, _ := journeyModel(t, config.WorkModeYolo)
+	probs := deliveryProbs(0.98, 0.04, 0.04)
+	probs["asked_0"] = 0.25
+	probs["blocked_0"], probs["blocked_1"] = 0.04, 0.97
+	m = (&contentJev{probs: probs}).attach(t, m, config.TypeSafeConfig{JudgmentNoPercent: 20, JudgmentYesPercent: 85})
+	dc := m.startDelivery(jsonFlagRequest, "/coder")
+	if dc == nil {
+		t.Fatal("delivery did not start")
+	}
+	dc.record(observation.Return{Output: "The README needs more details and the flag can be added."})
+	if !m.judgeDelivery(m.shutdownCtx, dc) {
+		t.Fatalf("delivery reading not asserted: %s", dc.summaryNote())
+	}
+	if got := dc.fragmentsIn("delivery_fragment_actionable", m.kernel); len(got) != 1 || got[0] != dc.fragments[0] {
+		t.Fatalf("actionable=%v, want only the first missing fragment; report=%s", got, dc.summaryNote())
+	}
+}
+
 func mustAssert(t *testing.T, k types.Kernel, f types.Fact) {
 	t.Helper()
 	if err := k.Assert(f); err != nil {

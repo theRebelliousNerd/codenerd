@@ -2,11 +2,14 @@ package turnjudge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
+	"codenerd/internal/tools"
 	"codenerd/internal/types"
 	"codenerd/internal/typesafe"
 )
@@ -48,11 +51,23 @@ func CheckFindings(ctx context.Context, a Asker, workDir string, findings []Find
 		code string
 	}
 	var items []item
+	sources := map[string]reviewSource{}
+	citedPaths := map[string]string{}
 	for _, f := range findings {
 		if f.Line <= 0 || strings.TrimSpace(f.File) == "" || strings.TrimSpace(f.Message) == "" {
 			continue
 		}
-		if code, ok := citedLines(workDir, f.File, f.Line, opts.ContextLines); ok {
+		path, err := tools.ResolveWorkspacePath(ctx, workDir, f.File)
+		if err != nil {
+			continue
+		}
+		source, cached := sources[path]
+		if !cached {
+			source = citationSource(path)
+			sources[path] = source
+		}
+		if code, ok := citedLines(source.lines, f.Line, opts.ContextLines); ok {
+			citedPaths[f.File] = path
 			items = append(items, item{f, code})
 		}
 	}
@@ -77,6 +92,20 @@ func CheckFindings(ctx context.Context, a Asker, workDir string, findings []Find
 	})
 	if err != nil {
 		return nil, err
+	}
+	checked := map[string]bool{}
+	for file, path := range citedPaths {
+		resolved, err := tools.ResolveWorkspacePath(ctx, workDir, file)
+		if err != nil || resolved != path {
+			return nil, fmt.Errorf("review citation %q changed during judgment", file)
+		}
+		if !checked[path] {
+			data := readCitationSource(path)
+			if len(data) == 0 || sha256.Sum256(data) != sources[path].hash {
+				return nil, fmt.Errorf("review citation %q changed during judgment", file)
+			}
+			checked[path] = true
+		}
 	}
 	var all []FindingVerdict
 	for _, p := range parts {
@@ -109,22 +138,43 @@ func findingQuestion(f Finding, code string) typesafe.Question {
 	}
 }
 
-// citedLines returns the lines around line in file, numbered as in the file.
-func citedLines(workDir, file string, line, around int) (string, bool) {
-	path := file
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(workDir, path)
+type reviewSource struct {
+	lines []string
+	hash  [sha256.Size]byte
+}
+
+func citationSource(path string) reviewSource {
+	data := readCitationSource(path)
+	if len(data) == 0 || !utf8.Valid(data) {
+		return reviewSource{}
+	}
+	text := string(data)
+	if strings.IndexByte(text, 0) >= 0 {
+		return reviewSource{}
+	}
+	return reviewSource{lines: strings.Split(strings.TrimSuffix(text, "\n"), "\n"), hash: sha256.Sum256(data)}
+}
+
+func readCitationSource(path string) []byte {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return nil
+	}
+	return data
+}
+
+// citedLines returns the lines around line in file, numbered as in the file.
+func citedLines(lines []string, line, around int) (string, bool) {
+	if line <= 0 || line > len(lines) {
 		return "", false
 	}
-	lines := strings.Split(string(data), "\n")
-	if line > len(lines) {
-		return "", false
-	}
-	from := max(1, line-around)
-	to := min(len(lines), line+around)
+	around = max(around, 0)
+	from := line - min(line-1, around)
+	to := line + min(len(lines)-line, around)
 	var b strings.Builder
 	for n := from; n <= to; n++ {
 		fmt.Fprintf(&b, "%d: %s\n", n, lines[n-1])
@@ -132,41 +182,47 @@ func citedLines(workDir, file string, line, around int) (string, bool) {
 	return b.String(), true
 }
 
-// FindingFacts projects verdicts as review_finding_check(ReviewID, File,
-// Line, Percent) for policy/jev_evidence.mg.
+func (f Finding) claimID() string {
+	hash := sha256.Sum256([]byte(f.Message))
+	return hex.EncodeToString(hash[:])
+}
+
+// FindingFacts projects verdicts as review_finding_claim_check(ReviewID,
+// File, Line, Claim, Percent) for policy/jev_evidence.mg.
 func FindingFacts(reviewID string, verdicts []FindingVerdict) []types.Fact {
 	out := make([]types.Fact, 0, len(verdicts))
 	for _, v := range verdicts {
-		out = append(out, types.Fact{Predicate: "review_finding_check", Args: []any{
-			types.MangleString(reviewID), types.MangleString(v.File), int64(v.Line), types.PercentFromRatio(v.Probability),
+		out = append(out, types.Fact{Predicate: "review_finding_claim_check", Args: []any{
+			types.MangleString(reviewID), types.MangleString(v.File), int64(v.Line), types.MangleString(v.claimID()), types.PercentFromRatio(v.Probability),
 		}})
 	}
 	return out
 }
 
 // Refuted returns the verdicts the kernel derives as refuted for reviewID
-// (review_finding_refuted, policy/jev_evidence.mg). The kernel applies the
+// (review_finding_claim_refuted, policy/jev_evidence.mg). The kernel applies the
 // threshold; this only joins its rows back to the findings.
 func Refuted(k Querier, reviewID string, verdicts []FindingVerdict) ([]FindingVerdict, error) {
-	rows, err := k.Query("review_finding_refuted")
+	rows, err := k.Query("review_finding_claim_refuted")
 	if err != nil {
 		return nil, err
 	}
 	type key struct {
-		file string
-		line int64
+		file  string
+		line  int64
+		claim string
 	}
 	refuted := map[key]bool{}
 	for _, r := range rows {
-		if len(r.Args) != 3 || types.ExtractString(r.Args[0]) != reviewID {
+		if len(r.Args) != 4 || types.ExtractString(r.Args[0]) != reviewID {
 			continue
 		}
 		line, _ := types.ExtractInt64(r.Args[2])
-		refuted[key{types.ExtractString(r.Args[1]), line}] = true
+		refuted[key{types.ExtractString(r.Args[1]), line, types.ExtractString(r.Args[3])}] = true
 	}
 	var out []FindingVerdict
 	for _, v := range verdicts {
-		if refuted[key{v.File, int64(v.Line)}] {
+		if refuted[key{v.File, int64(v.Line), v.claimID()}] {
 			out = append(out, v)
 		}
 	}

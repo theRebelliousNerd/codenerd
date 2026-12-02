@@ -5,6 +5,59 @@ import (
 	"testing"
 )
 
+func TestComputeDiffRetainsTrailingBlankLines(t *testing.T) {
+	for _, tc := range []struct {
+		name, old, new string
+		kind           LineType
+	}{
+		{"insert", "", "package p\n\n", LineAdded},
+		{"delete", "package p\n\n", "", LineRemoved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewEngine().ComputeDiff("p.go", "p.go", tc.old, tc.new)
+			if len(d.Hunks) != 1 || len(d.Hunks[0].Lines) != 2 || d.Hunks[0].Lines[1] != (Line{LineNum: 2, Type: tc.kind}) {
+				t.Fatalf("hunks=%+v, want the real trailing blank line included", d.Hunks)
+			}
+		})
+	}
+}
+
+func TestComputeDiffUsesExactZeroContextRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, old, new                         string
+		oldStart, oldCount, newStart, newCount int
+	}{
+		{"insert", "one\ntwo\n", "one\ntwo\nadded\n", 2, 0, 3, 1},
+		{"delete", "one\ntwo\nremoved\n", "one\ntwo\n", 3, 1, 2, 0},
+		{"replace", "one\n\nold\n", "one\n\nnew\n", 3, 1, 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewEngineWith(Options{ContextLines: -1}).ComputeDiff("p.go", "p.go", tc.old, tc.new)
+			if len(d.Hunks) != 1 {
+				t.Fatalf("hunks=%+v, want one", d.Hunks)
+			}
+			h := d.Hunks[0]
+			if h.OldStart != tc.oldStart || h.OldCount != tc.oldCount || h.NewStart != tc.newStart || h.NewCount != tc.newCount {
+				t.Fatalf("hunk=%+v, want -%d,%d +%d,%d", h, tc.oldStart, tc.oldCount, tc.newStart, tc.newCount)
+			}
+		})
+	}
+}
+
+func TestComputeDiffMergesOverlappingContext(t *testing.T) {
+	engine := NewEngineWith(Options{ContextLines: 2})
+	const old = "heading\nold a\ncontext 1\ncontext 2\ncontext 3\nold b\ntrailer\n"
+	result := engine.ComputeDiff("f", "f", old, strings.ReplaceAll(old, "old", "new"))
+	if len(result.Hunks) != 1 || result.Hunks[0].OldCount != 7 || result.Hunks[0].NewCount != 7 {
+		t.Fatalf("hunks=%+v, want disjoint context in one hunk", result.Hunks)
+	}
+	distant := strings.Replace(old, "context 3", "context 3\ncontext 4\ncontext 5", 1)
+	result = engine.ComputeDiff("f", "f", distant, strings.ReplaceAll(distant, "old", "new"))
+	if len(result.Hunks) != 2 {
+		t.Fatalf("hunks=%+v, want distant changes to remain separate", result.Hunks)
+	}
+}
+
 // TODO: TEST_GAP: Null/Empty inputs (Empty File Paths with Non-Empty Content, Null Byte Injection, Zero-Byte Hunks / Empty Slices, Whitespace-Only Modifications)
 // TODO: TEST_GAP: Type Coercion (Binary File Masquerading as Text, Invalid UTF-8 Byte Sequences, Carriage Return (CRLF) vs. Line Feed (LF) Dissonance)
 // TODO: TEST_GAP: User Request Extremes (The 'No Newline' Monolith, Infinite Generation Loops, MaxInt32 Boundary Testing)

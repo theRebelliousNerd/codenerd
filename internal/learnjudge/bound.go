@@ -11,8 +11,13 @@ func bounded(text string, limit int) (string, int) {
 	if limit <= 0 || len(text) <= limit {
 		return text, 0
 	}
-	head := limit * 2 / 3
-	tail := limit - head
+	const marker = "\n[...]\n"
+	room := limit - len(marker)
+	if room < 0 {
+		return "", len(text)
+	}
+	head := room * 2 / 3
+	tail := room - head
 	for head > 0 && !utf8.RuneStart(text[head]) {
 		head--
 	}
@@ -20,7 +25,7 @@ func bounded(text string, limit int) (string, int) {
 	for start < len(text) && !utf8.RuneStart(text[start]) {
 		start++
 	}
-	return text[:head] + "\n[...]\n" + text[start:], start - head
+	return text[:head] + marker + text[start:], start - head
 }
 
 // putBounded sets state[key] to text within limit, and state[key+

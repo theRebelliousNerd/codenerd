@@ -556,7 +556,7 @@ func (s *Subagents) HydrateReturn(handle string, w ReturnWindow) (HydratedReturn
 	}
 	offset := max(w.Offset, 0)
 	offset = min(offset, len(lines))
-	end := min(offset+limit, len(lines))
+	end := offset + min(limit, len(lines)-offset)
 
 	out := HydratedReturn{
 		Handle:  handle,
@@ -616,8 +616,10 @@ func ProjectReturn(r Return, limits ReturnLimits) ReturnResult {
 		result.Status = StatusUnverified
 	case result.Outcome == "/hollow":
 		result.Status = StatusHollow
-	default:
+	case result.Outcome == "/done" || result.Outcome == "":
 		result.Status = StatusCompleted
+	default:
+		result.Status = StatusUnverified
 	}
 	if output != "" {
 		result.Lines = strings.Count(output, "\n") + 1
@@ -775,6 +777,9 @@ func ReportedTests(output string) *Verification {
 	counts := testoutput.Parse(output)
 	if !counts.Parsed {
 		return nil
+	}
+	if counts.Passed == 0 && counts.Failed == 0 {
+		return &Verification{Kind: "tests", Source: SourceReported, Outcome: "skipped", Detail: "no passing or failing tests were reported"}
 	}
 	return &Verification{
 		Kind:        "tests",

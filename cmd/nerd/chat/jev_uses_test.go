@@ -15,6 +15,7 @@ import (
 	"codenerd/internal/config"
 	"codenerd/internal/perception"
 	"codenerd/internal/problemlog"
+	"codenerd/internal/types"
 	"codenerd/internal/typesafe"
 	"codenerd/internal/usage"
 )
@@ -174,6 +175,29 @@ func TestJevUses_EachSwitchOffAsksNothing(t *testing.T) {
 	}
 	if jev.calls.Load() < 2 {
 		t.Fatalf("Jev calls = %d with the uses on", jev.calls.Load())
+	}
+}
+
+func TestJevReviewRefutationIdentifiesTheClaimAtASharedLine(t *testing.T) {
+	m, _ := journeyModel(t, config.WorkModeYolo)
+	jev := &contentJev{probs: map[string]float64{"finding_0": 0.05, "finding_1": 0.95}}
+	m = jev.attach(t, m, config.TypeSafeConfig{})
+	if err := os.WriteFile(filepath.Join(m.workspace, "calc.go"), []byte("package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	note := m.checkReviewFindings(m.shutdownCtx, "same-citation", "- [ERROR] calc.go:4: Add divides by zero\n- [ERROR] calc.go:4: Add can overflow")
+	if !strings.Contains(note, "Add divides by zero") || strings.Contains(note, "Add can overflow") {
+		t.Fatalf("note=%q, want only the refuted claim named", note)
+	}
+	if err := m.kernel.AssertBatch([]types.Fact{
+		{Predicate: "review_finding_check", Args: []any{"legacy-citation", "calc.go", int64(4), int64(0)}},
+		{Predicate: "review_finding_refuted", Args: []any{"legacy-citation", "calc.go", int64(4)}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m = (&contentJev{probs: map[string]float64{"finding_0": 0.95}}).attach(t, m, config.TypeSafeConfig{})
+	if note := m.checkReviewFindings(m.shutdownCtx, "legacy-citation", "- [ERROR] calc.go:4: Add can overflow"); note != "" {
+		t.Fatalf("legacy location-only facts refuted a current claim: %q", note)
 	}
 }
 

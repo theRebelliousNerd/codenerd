@@ -57,6 +57,11 @@ func TestProjectReturnStatusAgreesWithTurnOutcome(t *testing.T) {
 			outcome:      "/done",
 			notCompleted: false,
 		},
+		{
+			name:         "unknownExplicitVerdictIsNotCompleted",
+			outcome:      "/pending",
+			notCompleted: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -84,7 +89,7 @@ func TestProjectReturnStatusAgreesWithTurnOutcome(t *testing.T) {
 				}
 				// The verdict must survive to the reader in some form, or the
 				// parent has no way to ask for the work to be finished.
-				if !strings.Contains(text, tc.outcome) && got.Status == StatusCompleted {
+				if !strings.Contains(text, tc.outcome) {
 					t.Errorf("the %s verdict reaches the parent nowhere in:\n%s", tc.outcome, text)
 				}
 				return

@@ -25,6 +25,14 @@ to deterministic code and reduce the turns to complete the task. The seams are
 
 ## 1. Package shape
 
+Text hunk coordinates retain all physical blank lines and use unified diff
+positions for empty ranges. Nearby context windows merge before rendering
+(`internal/diff/diff.go:357`, `:389`, `:414`). Both the session repair and
+verification packet render the final-newline marker through `Line.Unified`
+(`internal/diff/diff.go:91`, `internal/session/turn_diff.go:223`,
+`internal/verification/evidence_packet.go:370`). The uncached evidence engine
+skips cache fingerprint computation (`internal/diff/diff.go:282`).
+
 The package is two production files: `internal/diff/diff.go` (557 lines) and
 `internal/diff/cache.go` (265 lines). The only third-party import is
 `sergi/go-diff/diffmatchpatch` at `internal/diff/diff.go:9`

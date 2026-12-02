@@ -172,19 +172,23 @@ stop_background_requested() :-
 # CheckFindings): the review is flagged for validation (reviewer.mg's
 # reviewer_needs_validation), and the finding is named to the model. Nothing
 # is hidden on Jev's word; the person and the model decide.
+# Legacy location-only rows may be present in a historical snapshot. They
+# supply no premise for current judgments because no claim can be recovered.
 Decl review_finding_check(ReviewID, File, Line, Percent) bound [/string, /string, /number, /number].
 Decl review_finding_refuted(ReviewID, File, Line) bound [/string, /string, /number].
+Decl review_finding_claim_check(ReviewID, File, Line, Claim, Percent) bound [/string, /string, /number, /string, /number].
+Decl review_finding_claim_refuted(ReviewID, File, Line, Claim) bound [/string, /string, /number, /string].
 
-review_finding_refuted(ReviewID, File, Line) :-
-    review_finding_check(ReviewID, File, Line, Percent),
+review_finding_claim_refuted(ReviewID, File, Line, Claim) :-
+    review_finding_claim_check(ReviewID, File, Line, Claim, Percent),
     config_param(/jev_no_percent, No),
     Percent <= No.
 
 review_suspect(ReviewID, "jev_refuted_finding") :-
-    review_finding_refuted(ReviewID, File, Line).
+    review_finding_claim_refuted(ReviewID, File, Line, Claim).
 
 injectable_context("*", Text) :-
-    review_finding_refuted(ReviewID, File, Line),
+    review_finding_claim_refuted(ReviewID, File, Line, Claim),
     Text = fn:string:concat("A review finding at ", File, ":", fn:number:to_string(Line), " is not visible in the code it cites; verify it before acting on it.").
 
 # Restrictions Jev reads that perception's vocabulary missed ("just look,

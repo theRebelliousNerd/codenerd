@@ -250,7 +250,7 @@ func renderFileDiff(c fileChange) (fileSection, bool) {
 	for _, h := range fd.Hunks {
 		s.lines = append(s.lines, fmt.Sprintf("@@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldCount, h.NewStart, h.NewCount))
 		for _, l := range h.Lines {
-			s.lines = append(s.lines, diffMarker(l.Type)+l.Content+"\n")
+			s.lines = append(s.lines, l.Unified())
 		}
 	}
 	return s, true
@@ -268,15 +268,4 @@ func fileNote(c fileChange) string {
 		return " (deleted by this turn)"
 	}
 	return ""
-}
-
-func diffMarker(t diff.LineType) string {
-	switch t {
-	case diff.LineAdded:
-		return "+"
-	case diff.LineRemoved:
-		return "-"
-	default:
-		return " "
-	}
 }

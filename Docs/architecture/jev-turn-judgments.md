@@ -38,7 +38,7 @@ unsettled (`jev_unsettled`, jev_evidence.mg). Every judgment has all three rows:
 | Reading | Outcome |
 |---|---|
 | yes | the rule that reads it acts |
-| no | the rule that reads it acts (a no is the evidence for `jev_disputes_mutation`, `review_finding_refuted`, `self_problem_around`, the retrieval drop) |
+| no | the rule that reads it acts (a no is the evidence for `jev_disputes_mutation`, `review_finding_claim_refuted`, `self_problem_around`, the retrieval drop) |
 | unsettled | no rule acts; perception's own reading routes the turn, the chat log line names the unsettled judgments, a retrieved file keeps its keyword rank, a problem stays a defect |
 
 `confidence` is never read: a Noul has none, and the thresholds are on the
@@ -225,11 +225,27 @@ cites a readable file and line, with `cited_line` stated outright and `batch_siz
 findings to a request. The code sent is the `finding_context_lines` lines on
 either side of the citation, numbered as in the file.
 
+**GAP-TURNJUDGE-02.** Only real lines in readable workspace files are valid
+citations. The newline terminating a source file does not create another line.
+Multiple findings about one file use the same source read within a check.
+Re-read cited file identities after the model returns to withhold superseded
+judgments. The exit admits the last real line, skips the line after it and
+withholds a verdict if the cited file changed during the call.
+Implemented in `internal/turnjudge/findings.go:48` and `:171`.
+
 - Calls: `checkReviewFindings`, for a foreground review (process.go) and a
   background review (background.go).
-- Fact: `review_finding_check(Review, File, Line, Percent)`.
+- **GAP-TURNJUDGE-01.** A review check identifies the exact claim in addition to
+  its file and line. Distinct claims at a shared citation remain independently
+  attributable in the kernel and in the user-visible list. Legacy location-only
+  facts carry no claim identity and cannot refute an identified claim. The exit
+  is a chat-path test with two claims at one line, one refuted and one supported.
+  The current relations are `review_finding_claim_check(Review, File, Line,
+  Claim, Percent)` and `review_finding_claim_refuted(Review, File, Line,
+  Claim)`. Claim is the hash of the finding text
+  (`internal/turnjudge/findings.go:192`, `:205`).
 - Rules, at or below no:
-  - `review_finding_refuted`;
+  - `review_finding_claim_refuted`;
   - `review_suspect(Review, "jev_refuted_finding")`, which feeds
     `reviewer_needs_validation`;
   - an `injectable_context` line telling the model to verify the finding.
@@ -710,6 +726,14 @@ Live probe, 2026-10-28, `jev-latest`
 
 ### Atom checks: switch `atom_checks`
 
+**GAP-ATOMJUDGE-01.** Duplicate admission requires evidence that a similar
+existing atom reaches all candidate selector values. Model and provider pins
+restrict reach alongside shard and language selectors. Every tool required by
+the existing atom must also be required by the candidate. Filter ineligible
+atoms before filling comparison slots (`internal/atomjudge/admission.go:106`,
+`:170`). The admission checks cover broader and matching eligibility and
+pin that an ineligible lexical match cannot use the comparison slot.
+
 The evolution trigger: whether a failure group buys a generated atom. Until
 2026-10-28, any `MinFailuresForEvolution` (3) failures with the same
 regex-classified problem type bought one.
@@ -918,8 +942,23 @@ shard's own admission) does not see.
   `CheckDelivery` asks the coverage pair per fragment (`asked_i`,
   `delivered_i`, the wording of `coverage.go`) and `names_blocker` (the
   final-report wording, over `result`) in one request over the request, every
-  step's report (one block per step, bounded at 60000 bytes) and
+  step's report (one block per step, bounded at 60000 bytes, including the
+  omission marker) and
   `files_changed` (left out when empty).
+
+**GAP-LEARNJUDGE-01.** A zero-percent fragment blocker judgment is evidence.
+The round-wide estimate may stand in for unavailable fragment judgments only,
+so a zero must reach the policy as an explicit reading. The exit is a chat
+round whose global assessment names a blocker and whose two fragment readings
+both say zero, leaving both missing fragments actionable.
+Implemented in `internal/learnjudge/delivery.go:195`.
+
+**GAP-LEARNJUDGE-02.** Acquire local blocker readings only if the report is
+whole, the global reading reaches the configured yes threshold and multiple
+fragments meet the policy's missing-evidence criteria. Use the same rounded
+percentages as the asserted facts. The exit exercises nondefault thresholds
+through chat and pins which fragments require local judgment.
+Implemented in `internal/learnjudge/delivery.go:51`.
 - Calls: `cmd/nerd/chat/request_delivery.go`, when the continuation has no
   obligation left: after a delegated step (`checkContinuation`, both the
   verified `/mutation` path and the foreground one), after each continuation

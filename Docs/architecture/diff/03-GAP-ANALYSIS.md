@@ -32,6 +32,26 @@ never deleted; closed gaps stay marked closed with their closing commit.
 
 ## Gap matrix
 
+**GAP-DIFF-08 — Lossless text line positions.** A text hunk must include all
+real blank lines and keep line positions on both sides of insertions and
+deletions, including zero-context hunks away from the start of the file.
+The exit is a regression through `Engine.ComputeDiff` covering a removed and
+inserted trailing blank line, both range coordinates after existing lines,
+and a replacement beginning with context disabled.
+Implemented in `internal/diff/diff.go:357` and `:414`.
+
+**GAP-DIFF-10 — End-of-file newline evidence.** A change that only adds or
+removes the final newline is visible in both verification and session-repair
+diffs. Render the conventional no-newline marker with the corresponding
+row. The exit is a newline-only edit asserted through both production renderers.
+Implemented in `internal/diff/diff.go:91`.
+
+**GAP-DIFF-09 — Disjoint hunk evidence.** Merge neighboring groups whose
+selected context borders meet or overlap. Two hunks cannot emit the same
+source line. The exit covers closely spaced edits that formerly presented
+the same context twice, and distant edits that still produce separate hunks.
+Implemented in `internal/diff/diff.go:389`.
+
 | Gap ID | Capability | Current state | Target state | Severity | Phase | Blocking dependencies | Exit criteria |
 |---|---|---|---|---|---|---|---|
 | GAP-DIFF-01 | Proven cache keys | Widened `struct cacheKey` (`internal/diff/diff.go:121-129`) plus `func fingerprint` (`internal/diff/diff.go:141-157`); `method diffCache.get` (`internal/diff/cache.go:96-121`) with verify branch (`internal/diff/cache.go:109-116`) counting `Collisions` (`internal/diff/cache.go:42` / `internal/diff/cache.go:110`); `VerifyCacheContent` off-by-default (`internal/diff/diff.go:183-190`); both prod engines use zero-`Options` (`var DefaultEngine` at `internal/diff/diff.go:238` via `func ComputeDiff` at `internal/diff/diff.go:310-312` called at `internal/session/turn_diff.go:62`; `var uiDiffEngine` at `cmd/nerd/ui/diffview.go:907` via `func NewEngine` at `internal/diff/diff.go:214-216`) | Collision cannot silently serve wrong hunks on any path where a diff is applied; `Collisions` alerts rather than logs. Spec: `01-VISION.md` finished-behaviour (4) opt-in trust; future `05-cache-trust.md` (not yet built) | Medium (High if diffs ever drive apply; today display-only) | Hardening (Phase 3) | `internal/diff/diff.go:114-157` + `internal/diff/cache.go:96-136`; decision on verify-for-apply | `go test ./internal/diff -run TestVerifyCacheContent_Collision -count=1` passes: forced key-collision asserts miss plus `Stats.Collisions==1` and entry dropped; OR ADR witness accepting trusted-key risk marked `accepted-not-implemented` |

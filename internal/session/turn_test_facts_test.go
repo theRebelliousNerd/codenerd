@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -437,6 +438,46 @@ func TestFailingTestRecall_TwoBodiesStayDistinct(t *testing.T) {
 	annotateFailingTestRecall(ctx, &v)
 	if v.Output != once {
 		t.Fatalf("annotating twice changed the summary:\n%s", v.Output)
+	}
+}
+
+func TestFailingTestRecall_IdenticalOutputKeepsSeparateSourceRevisions(t *testing.T) {
+	t.Parallel()
+	l := newLedgerLoop(t, 1<<20, 2)
+	res := &testfacts.Result{
+		Status: testfacts.StatusFail,
+		Packages: []*testfacts.Package{{Name: "p", Status: testfacts.StatusFail, Tests: []*testfacts.Test{
+			{Name: "TestA", Status: testfacts.StatusFail, Output: []string{"the same failure"}},
+		}}},
+		Failures: []testfacts.Failure{{Package: "p", Test: "TestA", File: "target.go", Line: 1, Message: "the same failure", Count: 1}},
+	}
+	archive := func() string {
+		t.Helper()
+		run := TestVerification{Ran: true, Outcome: VerifyFailed, Result: res}
+		annotateFailingTestRecall(l.ctx, &run)
+		ids := recallIDs(t, run.Output)
+		if len(ids) != 1 {
+			t.Fatalf("run has %d recall handles in %q", len(ids), run.Output)
+		}
+		return ids[0]
+	}
+	first := archive()
+	path := filepath.Join(l.e.config.WorkspaceRoot, "target.go")
+	if err := os.WriteFile(path, []byte("package target // v2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	second := archive()
+	if first == second {
+		t.Fatalf("new revision reused historical failure handle %q", first)
+	}
+	if again := archive(); again != second {
+		t.Fatalf("same revision minted another failure handle %q, want %q", again, second)
+	}
+	for _, tc := range []struct{ id, stale string }{{first, "true"}, {second, "false"}} {
+		page, err := tools.ContextRecallFrom(l.ctx).Recall(l.ctx, tc.id, 0, 0)
+		if err != nil || !strings.Contains(page, `"stale":`+tc.stale) || !strings.Contains(page, "the same failure") {
+			t.Fatalf("recall %q: page=%q err=%v, want same output with stale=%s", tc.id, page, err, tc.stale)
+		}
 	}
 }
 

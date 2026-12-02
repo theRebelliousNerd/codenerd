@@ -32,7 +32,8 @@ type CoverageVerdict struct {
 	Fragment  string
 	Asked     float64
 	Delivered float64
-	Blocked   float64
+	// Blocked is nil when the fragment was not judged for a blocker.
+	Blocked *float64
 }
 
 // CheckCoverage judges every fragment against the person's request and the

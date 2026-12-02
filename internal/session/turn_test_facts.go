@@ -202,12 +202,9 @@ func archiveFailingOutputs(ctx context.Context, set *working.WorkingSet, res *te
 }
 
 // saveFailingOutput writes one test's full output and returns the id
-// recall_context takes. The id is the body's hash, so a second save of the
-// same output keeps the record (the store ignores a conflicting id) and the
-// summary names a row whose body is this output.
+// recall_context takes. Repeated output shares a record only for the same
+// test, entity and source revision.
 func saveFailingOutput(ctx context.Context, set *working.WorkingSet, pkg, test, file, body string) (string, error) {
-	sum := sha256.Sum256([]byte(pkg + "\x00" + test + "\x00" + body))
-	id := hex.EncodeToString(sum[:])
 	entity := file
 	if entity == "" {
 		entity = pkg
@@ -215,11 +212,14 @@ func saveFailingOutput(ctx context.Context, set *working.WorkingSet, pkg, test, 
 	if entity == "" {
 		entity = "."
 	}
+	revision := set.Revision(entity)
+	sum := sha256.Sum256([]byte(pkg + "\x00" + test + "\x00" + entity + "\x00" + revision + "\x00" + body))
+	id := hex.EncodeToString(sum[:])
 	kindSum := sha256.Sum256([]byte(pkg + "\x00" + test))
 	rec := working.WorkingRecord{
 		ID:       id,
 		Entity:   entity,
-		Revision: set.Revision(entity),
+		Revision: revision,
 		Kind:     "go_test/" + hex.EncodeToString(kindSum[:8]),
 		Step:     time.Now().UnixNano(),
 		Body:     body,

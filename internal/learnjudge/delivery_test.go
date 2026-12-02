@@ -103,6 +103,39 @@ func TestDeliveryFacts_ProjectsWholePercentsPerRound(t *testing.T) {
 	}
 }
 
+func TestDeliveryFactsPreservesZeroFragmentBlockerReadings(t *testing.T) {
+	a := &autopoiesisAsker{answers: map[string]float64{
+		"asked_0": 1, "asked_1": 1, "delivered_0": 0, "delivered_1": 0,
+		DeliveryNamesBlocker: 0.98, "blocked_0": 0, "blocked_1": 0,
+	}}
+	r, err := CheckDelivery(t.Context(), a, DeliveryInput{Request: "fix both files", Fragments: []string{"fix a.go", "fix b.go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	for _, fact := range DeliveryFacts(types.MangleAtom("/request"), 1, r) {
+		if fact.Predicate == DeliveryFragmentBlockerPredicate && fact.Args[3] == int64(0) {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("got %d zero blocker facts, want one per fragment", count)
+	}
+}
+
+func TestDeliveryDoesNotAskFragmentBlockersForCutReports(t *testing.T) {
+	a := &autopoiesisAsker{answers: map[string]float64{
+		"asked_0": 1, "asked_1": 1, "delivered_0": 0, "delivered_1": 0,
+		DeliveryNamesBlocker: 0.98,
+	}}
+	r, err := CheckDelivery(t.Context(), a, DeliveryInput{
+		Request: "fix both files", Reports: []string{strings.Repeat("x", coverageResultLimit+1)}, Fragments: []string{"fix a.go", "fix b.go"},
+	})
+	if err != nil || !r.ResultCut || len(r.Verdicts) != 2 || r.Verdicts[0].Blocked != nil || r.Verdicts[1].Blocked != nil {
+		t.Fatalf("reading=%+v, %v, want no local blocker call for a cut report", r, err)
+	}
+}
+
 func TestCheckDelivery_PopulatesFragmentBlockersWhenMultipleFragmentsUndeliveredAndBlocked(t *testing.T) {
 	a := &autopoiesisAsker{answers: map[string]float64{
 		"asked_0": 0.99, "delivered_0": 0.05,
@@ -120,7 +153,7 @@ func TestCheckDelivery_PopulatesFragmentBlockersWhenMultipleFragmentsUndelivered
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Verdicts) != 2 || got.Verdicts[0].Blocked != 0.04 || got.Verdicts[1].Blocked != 0.97 {
+	if len(got.Verdicts) != 2 || got.Verdicts[0].Blocked == nil || *got.Verdicts[0].Blocked != 0.04 || got.Verdicts[1].Blocked == nil || *got.Verdicts[1].Blocked != 0.97 {
 		t.Fatalf("verdicts = %+v, want per-fragment blocker readings", got.Verdicts)
 	}
 	facts := DeliveryFacts(types.MangleAtom("/delivery_partial"), 1, got)

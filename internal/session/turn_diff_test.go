@@ -102,6 +102,13 @@ func TestRenderFileDiff_DeleteNote(t *testing.T) {
 	}
 }
 
+func TestRepairDiffShowsFinalNewlineChanges(t *testing.T) {
+	section, ok := renderFileDiff(fileChange{path: "f.txt", before: "same\n", after: "same"})
+	if !ok || !strings.Contains(section.String(), "-same\n+same\n\\ No newline at end of file\n") {
+		t.Fatalf("repair diff = %q, want the missing final newline named", section.String())
+	}
+}
+
 // The repair prompt's diff is bounded: one generated file rewritten whole used
 // to put the entire file in the round's prompt (GAP-DIFF-04).
 func TestTurnDiffSection_Budget(t *testing.T) {

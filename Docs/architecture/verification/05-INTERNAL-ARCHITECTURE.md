@@ -4,6 +4,15 @@
 
 ## Delegation evidence admission
 
+Verification diffs preserve final-line termination alongside change rows.
+Adding or removing a final newline must be distinguishable in the rendered
+packet even when the line text is unchanged.
+
+**GAP-OBSERVATION-02.** A producer's unknown explicit outcome projects as
+unverified. An old return without a verdict preserves its historical
+projection. A reported test transcript containing only skipped checks cannot
+project a pass. The exit covers both projectors on the ordinary return path.
+
 The judge may read worker-reported claims and independent model critic
 opinions for context. A defect can enter
 Mangle as `/defect` only if at least one citation resolves to a current packet

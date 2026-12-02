@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"codenerd/internal/types"
+	"codenerd/internal/typesafe"
 )
 
 func TestCheckFindings_JudgesCitedCodeAndSkipsUncited(t *testing.T) {
@@ -36,5 +37,49 @@ func TestCheckFindings_JudgesCitedCodeAndSkipsUncited(t *testing.T) {
 	facts := FindingFacts("rev-1", verdicts)
 	if len(facts) != 1 || types.ExtractString(facts[0].Args[0]) != "rev-1" {
 		t.Fatalf("facts = %v", facts)
+	}
+}
+
+type changingSourceAsker struct {
+	Asker
+	change func() error
+}
+
+func (a changingSourceAsker) Ask(ctx context.Context, state any, q map[string]typesafe.Question) (*typesafe.Response, error) {
+	if err := a.change(); err != nil {
+		return nil, err
+	}
+	return a.Asker.Ask(ctx, state, q)
+}
+
+func TestReviewChecksWithholdVerdictsForSupersededSources(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, "source.go")
+	if err := os.WriteFile(name, []byte("package example\n\nconst value = 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := fakeJev(t, map[string]float64{"finding_0": 0.04})
+	answer := changingSourceAsker{Asker: c, change: func() error {
+		return os.WriteFile(name, []byte("package example\n\nconst value = 2\n"), 0600)
+	}}
+	got, err := CheckFindings(t.Context(), answer, dir, []Finding{{File: "source.go", Line: 3, Message: "value should be 2"}}, FindingOptions{})
+	if err == nil || !strings.Contains(err.Error(), "changed") || len(got) != 0 {
+		t.Fatalf("findings=%+v, %v, want superseded judgment withheld", got, err)
+	}
+}
+
+func TestReviewChecksIgnoreCitationsAfterTheLastRealLine(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "source.go"), []byte("package example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	c, _ := fakeJev(t, map[string]float64{"finding_0": 0.4, "finding_1": 0.4})
+	got, err := CheckFindings(ctx, c, dir, []Finding{
+		{File: "source.go", Line: 1, Message: "real line"},
+		{File: "source.go", Line: 2, Message: "line after EOF"},
+	}, FindingOptions{BatchSize: 2, ContextLines: 0})
+	if err != nil || len(got) != 1 || got[0].Message != "real line" {
+		t.Fatalf("findings=%+v, %v, want only real line judged", got, err)
 	}
 }
