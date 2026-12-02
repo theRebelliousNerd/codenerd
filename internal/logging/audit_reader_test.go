@@ -61,6 +61,43 @@ func TestReadRecentAuditEvents_FiltersByType(t *testing.T) {
 	}
 }
 
+func TestReadRecentAuditEvents_UsesTheDecodedTopLevelType(t *testing.T) {
+	path := writeAuditLog(t,
+		`{"event" : "shard_spawn", "shard":"spaced"}`,
+		`{"event":"kernel_query","fields":{"event":"shard_spawn"},"shard":"nested-only"}`,
+		`{"ev\u0065nt":"shard_spawn","shard":"escaped"}`,
+		`{"event":"shard_\u0073pawn","shard":"escaped-value"}`,
+	)
+	events, err := ReadRecentAuditEvents(path, []AuditEventType{AuditShardSpawn}, 10)
+	if err != nil || len(events) != 3 || events[0].ShardID != "spaced" || events[1].ShardID != "escaped" || events[2].ShardID != "escaped-value" {
+		t.Fatalf("filtered top-level events = %+v, %v", events, err)
+	}
+}
+
+func BenchmarkReadRecentAuditEvents_DenseTail(b *testing.B) {
+	benchmarkAuditTail(b, strings.Repeat(spawnLine+"\n", 20000), nil)
+}
+
+func BenchmarkReadRecentAuditEvents_FilteredTail(b *testing.B) {
+	body := strings.Repeat(queryLine+"\n", 20000) + strings.Repeat(spawnLine+"\n", 512)
+	benchmarkAuditTail(b, body, []AuditEventType{AuditShardSpawn})
+}
+
+func benchmarkAuditTail(b *testing.B, body string, eventTypes []AuditEventType) {
+	path := filepath.Join(b.TempDir(), "audit.log")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		events, err := ReadRecentAuditEvents(path, eventTypes, 512)
+		if err != nil || len(events) != 512 {
+			b.Fatalf("got %d events, err %v", len(events), err)
+		}
+	}
+}
+
 // The log is tens of megabytes a day and dominated by perf_metric and
 // kernel_query. Only the newest matches are kept, so memory stays flat.
 func TestReadRecentAuditEvents_KeepsNewestWithinLimit(t *testing.T) {

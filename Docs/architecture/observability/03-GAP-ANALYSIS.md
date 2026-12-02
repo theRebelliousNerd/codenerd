@@ -79,3 +79,11 @@ Compare **vision** ([01-VISION.md](01-VISION.md)) and **comments/claims in sourc
 | Ops hygiene (retention/tune) | **~20%** |
 
 **Overall living package health: high.** Gaps are integration and product surface, not missing algorithms inside `internal/observability`.
+
+## Trace capture and startup evidence
+
+| Gap ID | Status | Exit criteria |
+|---|---|---|
+| GAP-OBS-FLIGHT-PUBLISH | Implemented. Capture holds the recorder generation through streaming to an adjacent stage. Complete files have absolute process-distinct paths. | Concurrent dump and stop are race-clean. A relative workspace produces an absolute trace artifact and failed captures leave no temporary files (`internal/observability/flight_recorder_lifecycle_test.go`). |
+| GAP-OBS-GC-BUILD-IDENTITY | Implemented. Startup reports the compiled Green Tea state from build evidence. | Running with a different GOEXPERIMENT environment leaves the same startup status (`internal/observability/runtime_metrics_test.go:215`). |
+| GAP-OBS-TURN-SPAN-RETIREMENT | Implemented. The last closing span removes its kind from the active set. | Overlapping spans remain active until their last closure. Their historical counts and durations remain visible (`internal/turntime/turntime_test.go:140`). |

@@ -207,7 +207,7 @@ func Initialize(ws string) error {
 
 	previous := boundWorkspace
 	closeAllSinks()
-	resetLLMIOLogger()
+	llmIO = nil
 	// A config boot injected (ApplyConfig) is pinned, and a rebind honours the
 	// pin: loadConfig will not re-read disk while it holds, so wiping the
 	// injected values here left the new workspace running on a zero config --
@@ -892,11 +892,13 @@ func (c *ContextLogger) Error(format string, args ...any) {
 // fresh-run cleanup from reclaiming the name. Callers that want finer control
 // still have CloseAudit and CloseLLMIOLogger; both are idempotent.
 func CloseAll() {
+	initMu.Lock()
+	defer initMu.Unlock()
 	closeAllSinks()
 }
 
 // closeAllSinks is CloseAll's body, split out so Initialize can reuse it during
-// a workspace rebind without the public function's documented semantics.
+// a workspace rebind. Caller holds initMu.
 func closeAllSinks() {
 	// Before the sinks go: the report is written to one of them.
 	reportPerformanceSampling()
@@ -912,7 +914,7 @@ func closeAllSinks() {
 
 	closeProblemsLog()
 	CloseAudit()
-	CloseLLMIOLogger()
+	closeLLMIOLogger()
 }
 
 // =============================================================================
@@ -1023,6 +1025,13 @@ func logPerformance(category Category, operation string, elapsed time.Duration, 
 
 	elapsedMs := elapsed.Milliseconds()
 	isSlow := thresholdMs > 0 && elapsedMs > thresholdMs
+	level := "info"
+	if isSlow {
+		level = "warn"
+	}
+	if !shouldLogLevel(level) {
+		return
+	}
 	if !isSlow {
 		performanceSampleSeen.Add(1)
 		sampleRate := performanceSamplingRate()
@@ -1030,14 +1039,6 @@ func logPerformance(category Category, operation string, elapsed time.Duration, 
 			performanceSampleDropped.Add(1)
 			return
 		}
-	}
-
-	level := "info"
-	if isSlow {
-		level = "warn"
-	}
-	if !shouldLogLevel(level) {
-		return
 	}
 
 	logger := Get(CategoryPerformance)

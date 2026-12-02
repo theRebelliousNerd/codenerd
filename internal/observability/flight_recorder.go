@@ -1,7 +1,7 @@
 package observability
 
 import (
-	"bytes"
+	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,9 +28,7 @@ var (
 	flightMu           sync.Mutex
 	flight             *trace.FlightRecorder
 	flightWatchdogStop chan struct{}
-	// flightDumpSeq disambiguates dumps within one wall-clock second.
-	// Production dumps on panic and may dump again on graceful shutdown;
-	// with second-precision names the second dump overwrote the first.
+	// flightDumpSeq disambiguates multiple dumps from this process.
 	flightDumpSeq atomic.Uint64
 )
 
@@ -256,12 +254,13 @@ func FlightRecorderEnabled() bool {
 func DumpFlightRecord(nerdDir string) (string, error) {
 	flightMu.Lock()
 	fr := flight
+	enabled := fr != nil && fr.Enabled()
 	flightMu.Unlock()
 
 	if fr == nil {
 		return "", fmt.Errorf("flight recorder not started")
 	}
-	if !fr.Enabled() {
+	if !enabled {
 		return "", fmt.Errorf("flight recorder not enabled")
 	}
 
@@ -269,26 +268,58 @@ func DumpFlightRecord(nerdDir string) (string, error) {
 		return "", fmt.Errorf("nerdDir must be non-empty")
 	}
 
-	tracesDir := filepath.Join(nerdDir, ".nerd", "traces")
+	workspace, err := filepath.Abs(nerdDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve trace workspace: %w", err)
+	}
+	tracesDir := filepath.Join(workspace, ".nerd", "traces")
 	if err := os.MkdirAll(tracesDir, 0o755); err != nil {
 		return "", fmt.Errorf("create traces dir: %w", err)
 	}
 
-	seq := flightDumpSeq.Add(1)
-	filename := fmt.Sprintf("flight_%s_%03d.trace", time.Now().UTC().Format("20060102T150405Z"), seq)
-	path := filepath.Join(tracesDir, filename)
+	// Stream to a private staging file. Even a large captured window needs
+	// no second full-size heap buffer, and readers see only complete files.
+	staging, err := os.CreateTemp(tracesDir, ".flight-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create temporary flight trace: %w", err)
+	}
+	defer func() {
+		_ = staging.Close()
+		_ = os.Remove(staging.Name())
+	}()
+	writer := bufio.NewWriterSize(staging, 64<<10)
 
-	// Buffer first so a failed disk write doesn't tear the recorder.
-	var buf bytes.Buffer
-	if _, err := fr.WriteTo(&buf); err != nil {
+	flightMu.Lock()
+	if flight != fr || !fr.Enabled() {
+		flightMu.Unlock()
+		return "", fmt.Errorf("flight recorder stopped before capture")
+	}
+	seq := flightDumpSeq.Add(1)
+	filename := fmt.Sprintf("flight_%s_%010d_%020d.trace", time.Now().UTC().Format("20060102T150405.000000000Z"), os.Getpid(), seq)
+	n, err := fr.WriteTo(writer)
+	flightMu.Unlock()
+	if err != nil {
 		return "", fmt.Errorf("flight recorder snapshot: %w", err)
 	}
-	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		return "", fmt.Errorf("write flight trace: %w", err)
+	if err := writer.Flush(); err != nil {
+		return "", fmt.Errorf("flush temporary flight trace: %w", err)
+	}
+	if err := staging.Chmod(0o644); err != nil {
+		return "", fmt.Errorf("chmod temporary flight trace: %w", err)
+	}
+	if err := staging.Sync(); err != nil {
+		return "", fmt.Errorf("sync temporary flight trace: %w", err)
+	}
+	if err := staging.Close(); err != nil {
+		return "", fmt.Errorf("close temporary flight trace: %w", err)
+	}
+	path := filepath.Join(tracesDir, filename)
+	if err := os.Rename(staging.Name(), path); err != nil {
+		return "", fmt.Errorf("publish flight trace: %w", err)
 	}
 
 	logging.Get(logging.CategoryBoot).Info(
-		"flight recorder dumped: path=%s bytes=%d", path, buf.Len(),
+		"flight recorder dumped: path=%s bytes=%d", path, n,
 	)
 	pruneFlightTraces(tracesDir, maxFlightTraces)
 	return path, nil
@@ -311,7 +342,7 @@ func pruneFlightTraces(dir string, keep int) {
 	}
 	sort.Strings(matches)
 	for _, old := range matches[:len(matches)-keep] {
-		if err := os.Remove(old); err != nil {
+		if err := os.Remove(old); err != nil && !os.IsNotExist(err) {
 			logging.Get(logging.CategoryBoot).Warn("flight recorder: could not prune %s: %v", old, err)
 		}
 	}

@@ -52,9 +52,12 @@ These principles are package-specific. Violating them usually means the feature 
 
 ## P7 — Dump must not stop or tear recording
 
-**Statement:** Snapshots buffer in memory first, write second; recorder remains enabled after dump.
+**Statement:** Stream snapshots to a temporary file and publish them after a
+complete write. Capture and shutdown share the recorder lock. Successful
+capture leaves the recorder enabled.
 
-**Evidence:** `bytes.Buffer` + `WriteTo` then `WriteFile`; double-dump test.
+**Evidence:** staged `WriteTo` and rename, double-dump test and concurrent
+capture and stop regression (`internal/observability/flight_recorder_lifecycle_test.go`).
 
 ## P8 — Feature flag outside the leaf
 

@@ -22,7 +22,7 @@ Safety contribution is **forensic**: when the process misbehaves, operators get 
 | I2 | At most one active FlightRecorder wrapper | `flightMu` + nil checks; mirrors runtime |
 | I3 | Second Start does not replace/stop first | Early return when `flight != nil` |
 | I4 | Dump does not stop recorder | Implementation + `TestFlightRecorder_DoubleDumpKeepsRecorderRunning` |
-| I5 | Dump buffers before disk write | `bytes.Buffer` then `WriteFile` |
+| I5 | Dump publishes only complete captures | Stage, sync, close and rename |
 | I6 | Empty `nerdDir` rejected | Explicit error |
 | I7 | Metrics paths must exist in runtime | `TestStartupMetricPaths_AllSupported` |
 | I8 | `LogStartupMetrics` must not panic | `TestLogStartupMetrics_NoPanic` |

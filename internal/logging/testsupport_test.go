@@ -8,11 +8,10 @@ import (
 
 // resetAllLoggingState clears every package global these tests touch,
 // including the ones resetLoggingState (logging_comprehensive_test.go) predates:
-// the workspace binding, the injected-config pin, and the LLM I/O sync.Once.
+// the workspace binding, the injected-config pin, and the LLM I/O sink.
 func resetAllLoggingState(t *testing.T) {
 	t.Helper()
-	closeAllSinks()
-	resetLLMIOLogger()
+	CloseAll()
 
 	loggersMu.Lock()
 	loggers = make(map[Category]*Logger)
@@ -26,6 +25,7 @@ func resetAllLoggingState(t *testing.T) {
 	configMu.Unlock()
 
 	initMu.Lock()
+	llmIO = nil
 	logsDir = ""
 	workspace = ""
 	boundWorkspace = ""

@@ -37,8 +37,7 @@ internal/observability
 | `runtime/debug` | ReadBuildInfo for GOEXPERIMENT |
 | `runtime/trace` | FlightRecorder, FlightRecorderConfig |
 | `sync` | Mutex |
-| `os` | Env, MkdirAll, WriteFile |
-| `bytes` | Dump buffer |
+| `os` | Trace staging, synchronization and publication |
 | `fmt` | Errors and formatting |
 | `path/filepath` | Trace paths |
 | `time` | MinAge, dump timestamps |

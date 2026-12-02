@@ -29,10 +29,12 @@ format and emit; JSON mode goes through `logJSON` (`logger.go:505`), gated by
 `Boot` at `logger_convenience.go:9-11`) spelling `Get(CategoryX).Level(...)` as
 `XLevel(...)` — `Session`, `Kernel`, `API`, `Tools`, `Shards`, and the rest.
 
-Slow-operation logging is sampled, not complete: `logPerformance`
+Slow-operation logging samples eligible non-slow records: `logPerformance`
 (`logger.go:963`) consults `performanceSamplingRate` (`logger.go:933`, drawn
 from `secureFloat64` at `logger.go:1054`) and a per-category
-`performanceThresholdMs` (`logger.go:948`). The `Timer` type (`logger.go:912`)
+`performanceThresholdMs` (`logger.go:948`). Severity gates admission to the
+sampler, so severity filtering does not increment its counters. The `Timer`
+type (`logger.go:912`)
 is the public handle: `StartTimer` (`logger.go:1016`),
 `Stop`/`StopWithInfo`/`StopWithThreshold` (`logger.go:1025-1051`).
 
@@ -55,8 +57,10 @@ typed helpers cover the event vocabulary — `ShardSpawn` (`audit.go:394`),
 
 Reading back: `AuditLogsDir` (`audit_reader.go:36`) locates the directory,
 `LatestAuditLogPath` (`audit_reader.go:45`) picks the newest file,
-`ReadRecentAuditEvents` (`audit_reader.go:69`) filters by event type with a
-limit, and `CountAuditEventTypes` (`audit_reader.go:140`) histograms a file.
+`ReadRecentAuditEvents` (`audit_reader.go:70`) filters on the decoded
+top-level event type and retains a circular tail of the requested size.
+The ASCII label prefilter only rules out impossible matches.
+`CountAuditEventTypes` histograms a file.
 `ExportAuditFacts` (`audit_facts.go:37`) replays a file as Mangle source:
 `Decl` headers via `declArgs` (`audit_facts.go:129`), duplicate suppression
 via `dedupKey` (`audit_facts.go:142`), shape checks via `parseFactShape`
@@ -91,15 +95,13 @@ at `llm_io_logger.go:73`).
 
 ## LLM trace + redaction
 
-`initLLMIOLogger` (`llm_io_logger.go:52`) opens the trace file only when the
-`trace_llm_io` option is set; every `Log*` entry point self-ensures init
-(`llm_io_logger.go:104,116,189,218`), so callers never init explicitly.
-`LogLLMRequest` (`llm_io_logger.go:115`) records callsite, prompts, history,
-model, and temperature; `LogLLMResponse` (`llm_io_logger.go:188`) and
-`LogLLMError` (`llm_io_logger.go:217`) close the loop with duration and token
-estimates. `IsLLMIOTracingEnabled` (`llm_io_logger.go:103`) is the gate,
-`CloseLLMIOLogger` (`llm_io_logger.go:239`) the drain, and
-`resetLLMIOLogger` (`llm_io_logger.go:96`) exists for tests.
+`llmIOForWrite` (`llm_io_logger.go:52`) lazily opens the trace in an
+initialized workspace when `trace_llm_io` is enabled. Every `Log*` entry
+point captures that sink before preparing the record. `LogLLMRequest`
+records the call site, prompts, history, model and temperature.
+`LogLLMResponse` and `LogLLMError` include duration and token estimates.
+`CloseLLMIOLogger` serializes with writes to the captured sink. Workspace
+rebinding closes the old sink and allows initialization of a new one.
 
 Secrets never reach the trace unredacted: `RedactSecrets` (`redact.go:52`),
 length-capped by `RedactForLog` (`redact.go:76`), with `redactTrace`

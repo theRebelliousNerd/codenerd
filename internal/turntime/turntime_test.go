@@ -2,6 +2,7 @@ package turntime
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -133,6 +134,50 @@ func TestOverlappingCallsAreChargedOnce(t *testing.T) {
 	s := l.Snapshot()
 	if s.Tool != 30*time.Second || s.Total != 30*time.Second || s.ToolCalls != 2 {
 		t.Fatalf("tool = %s total = %s calls = %d, want 30s, 30s, 2", s.Tool, s.Total, s.ToolCalls)
+	}
+}
+
+func TestCompletedKindsLeaveTheActiveSetAndStayInTheReport(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(0, 0)}
+	l := NewWithClock(clk.now)
+	first, last := l.Verify(KindTests), l.Verify(KindTests)
+	endRepair := l.Repair(KindBuild)
+	clk.tick(time.Second)
+	first()
+	if l.activeVerify[KindTests] != 1 {
+		t.Fatal("closing one overlapping span retired its kind too early")
+	}
+	clk.tick(time.Second)
+	last()
+	model := l.Model()
+	clk.tick(time.Second)
+	model()
+	endRepair()
+
+	if len(l.activeVerify) != 0 || len(l.activeRepair) != 0 {
+		t.Fatalf("retired spans remained active: verify=%v repair=%v", l.activeVerify, l.activeRepair)
+	}
+	snapshot := l.Snapshot()
+	if snapshot.VerifyRuns() != 2 || snapshot.VerifyTime() != 2*time.Second ||
+		snapshot.RepairRounds() != 1 || snapshot.RepairTime() != time.Second {
+		t.Fatalf("retiring the active kinds lost historical timing: %+v", snapshot)
+	}
+}
+
+func BenchmarkModelSpanAfterCompletedVerification(b *testing.B) {
+	now := time.Unix(0, 0)
+	l := NewWithClock(func() time.Time {
+		now = now.Add(time.Nanosecond)
+		return now
+	})
+	for i := range 20 {
+		l.Verify(fmt.Sprintf("verify-%d", i))()
+		l.Repair(fmt.Sprintf("repair-%d", i))()
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		l.Model()()
 	}
 }
 

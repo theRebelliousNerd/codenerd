@@ -27,7 +27,7 @@ It is intentionally small. Broader product observability (glass box, transparenc
 | Feature gate | `features.IsFlightRecorderEnabled()` (`NERD_FLIGHTREC` / `features.flight_recorder`) |
 | Startup metrics | Always attempted after `logging.Initialize` |
 | Flight recorder defaults (prod) | 64 MiB ring, 30 s min age |
-| Trace artifacts | `<workspace>/.nerd/traces/flight_<UTC>.trace` |
+| Trace artifacts | `<workspace>/.nerd/traces/flight_<UTC>_<PID>_<sequence>.trace` |
 | Mangle / shards / prompts | None |
 | Constitutional safety | N/A as policy actor; must not block or bypass kernel |
 
@@ -65,7 +65,7 @@ Observability only wraps the **process host** around that loop.
 | Package docs (`package observability`) | **Implemented** | `runtime_metrics.go` header |
 | `LogStartupMetrics` | **Implemented** | `runtime_metrics.go` |
 | Canonical metric path list | **Implemented** | `startupMetricPaths` + support test |
-| Green Tea GC detection | **Implemented** | env + build-info `GOEXPERIMENT` |
+| Green Tea GC detection | **Implemented** | compiled `GOEXPERIMENT` build setting |
 | Structured + human boot log | **Implemented** | `Info` summary + `StructuredLog("runtime_metrics_startup")` |
 | `StartFlightRecorder` | **Implemented** | singleton, double-start no-op |
 | `StopFlightRecorder` | **Implemented** | tests + optional shutdown hooks |
@@ -168,12 +168,11 @@ Plus always-on fields:
 
 ### 4.3 Green Tea GC
 
-Go 1.26 defaults Green Tea GC on. The package treats presence of `nogreenteagc` in:
-
-- process env `GOEXPERIMENT`, and/or  
-- build-info setting `GOEXPERIMENT` from `debug.ReadBuildInfo()`,
-
-as **disabled**. When disabled, it emits a **WARN** on the boot logger with the combined experiment string. Empty experiments → enabled (`default (GOEXPERIMENT unset)`).
+Go 1.26 defaults Green Tea GC on. Startup reads the compiled
+`GOEXPERIMENT` setting from `debug.ReadBuildInfo()`. A disabling
+setting emits a boot warning with the build flags. The runtime environment
+can configure a future build and leaves this executable's status unchanged
+(`internal/observability/runtime_metrics.go:155`).
 
 ### 4.4 Logging shape
 
@@ -240,12 +239,19 @@ Documented contracts:
 `DumpFlightRecord(nerdDir)`:
 
 1. Reject if no recorder / not enabled / empty `nerdDir`.
-2. `MkdirAll(nerdDir/.nerd/traces, 0755)`.
-3. Filename: `flight_<UTC 20060102T150405Z>.trace`.
-4. `fr.WriteTo` into a `bytes.Buffer` **first** (failed disk write must not tear the recorder).
-5. `os.WriteFile` with mode `0644`.
-6. Boot log: `flight recorder dumped: path=… bytes=…`.
-7. Return absolute path.
+2. Resolve the workspace to an absolute path and create its `.nerd/traces`.
+3. Stream capture to an adjacent temporary file through a fixed-size buffer.
+   Hold the recorder generation lock during `WriteTo` so shutdown cannot
+   reset the active trace.
+4. Sync and close the stage, then publish it as
+   `flight_<nanosecond UTC>_<PID>_<sequence>.trace` with mode `0644`.
+5. Log the captured byte count, prune older published traces and return the
+   absolute path. An error removes the stage and leaves earlier traces intact.
+
+`internal/turntime.Ledger` preserves verification and repair totals even
+after the last open span of a kind closes. Later span events inspect only
+active kinds and continue to apply the same wall-clock precedence
+(`internal/turntime/turntime.go:192`).
 
 ### 5.5 Panic path (production)
 

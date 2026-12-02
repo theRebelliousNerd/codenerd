@@ -1,9 +1,12 @@
 package observability
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/trace"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -105,9 +108,6 @@ func TestFlightRecorder_DoubleDumpKeepsRecorderRunning(t *testing.T) {
 	require.NoError(t, err, "first dump")
 	require.True(t, FlightRecorderEnabled(), "recorder must remain enabled after first dump")
 
-	// Stagger a tick so the second dump's filename (second-precision)
-	// is guaranteed distinct.
-	time.Sleep(1100 * time.Millisecond)
 	for i := 0; i < 500; i++ {
 		runtime.Gosched()
 	}
@@ -122,6 +122,76 @@ func TestFlightRecorder_DoubleDumpKeepsRecorderRunning(t *testing.T) {
 		require.NoError(t, err, "read %s", p)
 		require.True(t, hasGoTraceMagic(data), "trace magic missing in %s", p)
 	}
+}
+
+func TestDumpFlightRecord_RelativeWorkspaceReturnsAbsoluteArtifact(t *testing.T) {
+	resetFlightRecorder(t)
+	t.Cleanup(func() { _ = StopFlightRecorder() })
+	workspace := t.TempDir()
+	t.Chdir(filepath.Dir(workspace))
+	require.NoError(t, StartFlightRecorder(2<<20, time.Second))
+
+	path, err := DumpFlightRecord(filepath.Base(workspace))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(workspace, ".nerd", "traces"), filepath.Dir(path))
+}
+
+func TestDumpFlightRecord_ConcurrentStopAndCapture(t *testing.T) {
+	resetFlightRecorder(t)
+	t.Cleanup(func() { _ = StopFlightRecorder() })
+	workspace := t.TempDir()
+	for range 12 {
+		require.NoError(t, StartFlightRecorder(1<<20, time.Second))
+		var group sync.WaitGroup
+		started := make(chan struct{})
+		group.Go(func() {
+			close(started)
+			path, err := DumpFlightRecord(workspace)
+			// Stop can win before capture. Any successful dump must be a
+			// complete snapshot from the recorder we started.
+			if err == nil {
+				data, readErr := os.ReadFile(path)
+				if readErr != nil || !hasGoTraceMagic(data) {
+					t.Errorf("dump succeeded without a trace: %v", readErr)
+				}
+			}
+		})
+		<-started
+		runtime.Gosched()
+		require.NoError(t, StopFlightRecorder())
+		group.Wait()
+	}
+	files, err := os.ReadDir(filepath.Join(workspace, ".nerd", "traces"))
+	if os.IsNotExist(err) {
+		return
+	}
+	require.NoError(t, err)
+	for _, file := range files {
+		if filepath.Ext(file.Name()) != ".trace" {
+			t.Errorf("temporary capture left behind: %s", file.Name())
+		}
+	}
+}
+
+func BenchmarkDumpFlightRecord_TraceWindow(b *testing.B) {
+	workspace := b.TempDir()
+	require.NoError(b, StartFlightRecorder(4<<20, time.Minute))
+	b.Cleanup(func() { _ = StopFlightRecorder() })
+	payload := strings.Repeat("x", 512)
+	for i := range 4096 {
+		trace.Logf(context.Background(), "fixture", "%d %s", i, payload)
+	}
+	var bytes int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		path, err := DumpFlightRecord(workspace)
+		require.NoError(b, err)
+		info, err := os.Stat(path)
+		require.NoError(b, err)
+		bytes += info.Size()
+	}
+	b.ReportMetric(float64(bytes)/float64(b.N), "trace-B/op")
 }
 
 // hasGoTraceMagic checks the Go execution-trace file header. The Go

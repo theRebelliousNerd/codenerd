@@ -3,6 +3,7 @@ package logging
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -150,5 +151,67 @@ func TestLLMIOTrace_WhenPromptLengthReported_ShouldCountOriginalChars(t *testing
 	want := "SYSTEM PROMPT (" + itoa(len(system)) + " chars"
 	if !strings.Contains(trace, want) {
 		t.Errorf("expected %q in trace\n---\n%s", want, trace)
+	}
+}
+func TestLLMIOTrace_ProbeBeforeInitializationLeavesTraceAvailable(t *testing.T) {
+	resetAllLoggingState(t)
+	t.Cleanup(func() { resetAllLoggingState(t) })
+	if IsLLMIOTracingEnabled() {
+		t.Fatal("tracing is active without a workspace")
+	}
+	workspace := newWorkspace(t, `"debug_mode":true,"trace_llm_io":true`)
+	if err := Initialize(workspace); err != nil {
+		t.Fatal(err)
+	}
+	if !IsLLMIOTracingEnabled() {
+		t.Fatal("pre-initialization probe consumed the workspace's trace sink")
+	}
+}
+
+func TestLLMIOTrace_ConcurrentWriteAndClose(t *testing.T) {
+	resetAllLoggingState(t)
+	t.Cleanup(func() { resetAllLoggingState(t) })
+	workspace := newWorkspace(t, `"debug_mode":true,"trace_llm_io":true`)
+	if err := Initialize(workspace); err != nil || !IsLLMIOTracingEnabled() {
+		t.Fatalf("init trace: %v", err)
+	}
+	var group sync.WaitGroup
+	group.Go(func() {
+		for range 100 {
+			LogLLMResponse("fixture", "response", 0, 2)
+		}
+	})
+	CloseLLMIOLogger()
+	group.Wait()
+	if IsLLMIOTracingEnabled() {
+		t.Fatal("explicit closure reopened the sink")
+	}
+}
+
+func TestLLMIOTrace_RebindKeepsCapturedSinkOutOfNewWorkspace(t *testing.T) {
+	resetAllLoggingState(t)
+	first := newWorkspace(t, `"debug_mode":true,"trace_llm_io":true`)
+	second := newWorkspace(t, `"debug_mode":true,"trace_llm_io":true`)
+	t.Cleanup(func() { resetAllLoggingState(t) })
+	if err := Initialize(first); err != nil {
+		t.Fatal(err)
+	}
+	captured := llmIOForWrite()
+	if captured == nil {
+		t.Fatal("no trace sink in first workspace")
+	}
+	LogLLMResponse("first", "log from first workspace", 0, 0)
+	if err := Initialize(second); err != nil {
+		t.Fatal(err)
+	}
+	captured.write("late payload from first workspace")
+	LogLLMResponse("second", "log from second workspace", 0, 0)
+
+	oldLog, newLog := readLog(t, first, "llm_io"), readLog(t, second, "llm_io")
+	if !strings.Contains(oldLog, "log from first workspace") || strings.Contains(oldLog, "late payload") {
+		t.Fatalf("closed sink changed after rebinding: %s", oldLog)
+	}
+	if !strings.Contains(newLog, "log from second workspace") || strings.Contains(newLog, "first workspace") {
+		t.Fatalf("new sink received old workspace data: %s", newLog)
 	}
 }

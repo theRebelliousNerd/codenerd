@@ -72,11 +72,12 @@ StartFlightRecorder(size, period)
     unlock
 
 DumpFlightRecord(nerdDir)
-    lock; copy fr pointer; unlock     // avoid holding lock during I/O
-    validate fr, Enabled, nerdDir
-    MkdirAll(nerdDir/.nerd/traces)
-    fr.WriteTo(buffer)
-    WriteFile(flight_<UTC>.trace)
+    lock; check active recorder and capture pointer; unlock
+    resolve absolute workspace and open adjacent temporary file
+    lock; confirm recorder identity; fr.WriteTo(temp); unlock
+    sync and close temp
+    rename temp to flight_<UTC>_<PID>_<sequence>.trace
+    prune old published traces
     Boot.Info("flight recorder dumped …")
     return path
 

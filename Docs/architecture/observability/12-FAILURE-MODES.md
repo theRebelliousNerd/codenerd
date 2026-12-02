@@ -73,7 +73,7 @@
 | | |
 |--|--|
 | **Symptoms** | Boot WARN about Green Tea; `greentea_gc=false` in structured fields |
-| **Causes** | `GOEXPERIMENT=nogreenteagc` env or build |
+| **Causes** | Green Tea was disabled when building the executable |
 | **Impact** | Different GC behavior/perf than Go 1.26 default |
 | **Mitigation** | Clear experiment if unintended; treat warn as actionable on prod hosts |
 

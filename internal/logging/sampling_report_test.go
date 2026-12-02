@@ -44,3 +44,16 @@ func TestPerformanceSampling_WhenTimingsAreDropped_ShouldCountAndReportThem(t *t
 		t.Errorf("the counts were not restarted after the report: seen=%d dropped=%d", seen, dropped)
 	}
 }
+
+func TestPerformanceSampling_ExcludesTimingsBelowLogLevel(t *testing.T) {
+	resetAllLoggingState(t)
+	ws := newWorkspace(t, `"level":"warn","debug_mode":true,"performance_sampling":0.25`)
+	t.Cleanup(func() { resetAllLoggingState(t) })
+	if err := Initialize(ws); err != nil {
+		t.Fatal(err)
+	}
+	logPerformance(CategoryKernel, "below_log_level", time.Microsecond, nil)
+	if seen, dropped := PerformanceSamplingStats(); seen != 0 || dropped != 0 {
+		t.Fatalf("severity-filtered timing reached the sampler: seen=%d dropped=%d", seen, dropped)
+	}
+}

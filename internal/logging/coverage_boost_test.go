@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -810,7 +809,6 @@ func TestIsLLMIOTracingEnabled_WhenNotInitialized_ShouldReturnFalse(t *testing.T
 
 	// Reset llm io state
 	llmIO = nil
-	llmIOOnce = sync.Once{}
 
 	// With no config/logs dir, tracing should be disabled
 	enabled := IsLLMIOTracingEnabled()
@@ -824,7 +822,6 @@ func TestLogLLMRequest_WhenDisabled_ShouldNotPanic(t *testing.T) {
 	defer resetLoggingState(t)
 
 	llmIO = nil
-	llmIOOnce = sync.Once{}
 
 	LogLLMRequest("test-callsite", "system prompt", "user prompt",
 		[]LLMMessage{{Role: "user", Content: "hello"}}, "gpt-4", 0.7)
@@ -835,7 +832,6 @@ func TestLogLLMResponse_WhenDisabled_ShouldNotPanic(t *testing.T) {
 	defer resetLoggingState(t)
 
 	llmIO = nil
-	llmIOOnce = sync.Once{}
 
 	LogLLMResponse("test-callsite", "response text", 100*time.Millisecond, 50)
 }
@@ -845,7 +841,6 @@ func TestLogLLMError_WhenDisabled_ShouldNotPanic(t *testing.T) {
 	defer resetLoggingState(t)
 
 	llmIO = nil
-	llmIOOnce = sync.Once{}
 
 	LogLLMError("test-callsite", fmt.Errorf("test error"), 50*time.Millisecond)
 }

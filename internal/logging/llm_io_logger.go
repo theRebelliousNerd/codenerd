@@ -36,10 +36,9 @@ type llmIOLogger struct {
 	enabled bool
 }
 
-var (
-	llmIO     *llmIOLogger
-	llmIOOnce sync.Once
-)
+// initMu guards the binding and the current sink pointer. An in-flight write
+// keeps its own sink pointer, whose mutex guards writing and closure.
+var llmIO *llmIOLogger
 
 // LLMMessage represents a single message in the conversation history.
 type LLMMessage struct {
@@ -47,65 +46,59 @@ type LLMMessage struct {
 	Content string
 }
 
-// initLLMIOLogger initializes the LLM I/O logger if trace_llm_io is enabled.
-// Called lazily on first use.
-func initLLMIOLogger() {
-	llmIOOnce.Do(func() {
-		llmIO = &llmIOLogger{}
-
-		configMu.RLock()
-		enabled := config.TraceLLMIO
-		configMu.RUnlock()
-
-		if !enabled || logsDir == "" {
-			llmIO.enabled = false
-			return
+// llmIOForWrite lazily opens the current workspace's trace. Disabled probes
+// before setup leave initialization available. An open failure or an
+// explicit close is remembered until the workspace binding changes.
+func llmIOForWrite() *llmIOLogger {
+	initMu.Lock()
+	defer initMu.Unlock()
+	configMu.RLock()
+	enabled := config.TraceLLMIO
+	configMu.RUnlock()
+	if !enabled || logsDir == "" {
+		return nil
+	}
+	if llmIO != nil {
+		if llmIO.enabled {
+			return llmIO
 		}
+		return nil
+	}
 
-		prefix := currentRunPrefix()
-		if prefix == "" {
-			prefix = time.Now().Format("2006-01-02")
-		}
-		logPath := filepath.Join(logsDir, prefix+"_llm_io.log")
+	llmIO = &llmIOLogger{}
+	prefix := currentRunPrefix()
+	if prefix == "" {
+		prefix = time.Now().Format("2006-01-02")
+	}
+	logPath := filepath.Join(logsDir, prefix+"_llm_io.log")
+	f, err := openRotatingFile(logPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[logging] Failed to open LLM I/O log: %v\n", err)
+		return nil
+	}
+	llmIO.file = f
+	llmIO.logger = log.New(f, "", 0) // Entries format their own headers.
+	llmIO.enabled = true
 
-		// Rotating: a traced run writes the entire prompt package on every
-		// call, so this file outgrows every other log by an order of magnitude.
-		f, err := openRotatingFile(logPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[logging] Failed to open LLM I/O log: %v\n", err)
-			llmIO.enabled = false
-			return
-		}
-
-		llmIO.file = f
-		llmIO.logger = log.New(f, "", 0) // No prefix — we format our own headers
-		llmIO.enabled = true
-
-		redaction := "on"
-		if rawLLMTraceEnabled() {
-			redaction = "OFF (trace_llm_io_raw) — this file may contain credentials"
-		}
-		Get(CategoryBoot).Info("LLM I/O tracing enabled: %s (secret redaction: %s)", logPath, redaction)
-	})
+	redaction := "on"
+	if rawLLMTraceEnabled() {
+		redaction = "OFF (trace_llm_io_raw) — this file may contain credentials"
+	}
+	Get(CategoryBoot).Info("LLM I/O tracing enabled: %s (secret redaction: %s)", logPath, redaction)
+	return llmIO
 }
 
-// resetLLMIOLogger closes the trace and rearms the lazy init. Required when
-// Initialize rebinds to a different workspace: the sync.Once had already fired
-// against the old logs directory, so without this the trace would keep writing
-// into the workspace the operator just overrode.
-func resetLLMIOLogger() {
-	CloseLLMIOLogger()
-	llmIOOnce = sync.Once{}
-	llmIO = nil
+func (l *llmIOLogger) write(text string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.enabled {
+		l.logger.Print(text)
+	}
 }
 
 // IsLLMIOTracingEnabled returns whether LLM I/O tracing is active.
 func IsLLMIOTracingEnabled() bool {
-	initLLMIOLogger()
-	if llmIO == nil {
-		return false
-	}
-	return llmIO.enabled
+	return llmIOForWrite() != nil
 }
 
 // LogLLMRequest logs a full LLM request (system prompt + conversation history + user prompt).
@@ -113,8 +106,8 @@ func IsLLMIOTracingEnabled() bool {
 // callsite identifies where the call originated (e.g., "perception-transducer",
 // "articulation-emitter", "coder-shard").
 func LogLLMRequest(callsite string, systemPrompt string, userPrompt string, history []LLMMessage, model string, temperature float64) {
-	initLLMIOLogger()
-	if llmIO == nil || !llmIO.enabled {
+	sink := llmIOForWrite()
+	if sink == nil {
 		return
 	}
 
@@ -124,9 +117,6 @@ func LogLLMRequest(callsite string, systemPrompt string, userPrompt string, hist
 	systemChars, userChars := len(systemPrompt), len(userPrompt)
 	systemPrompt = redactTrace(systemPrompt)
 	userPrompt = redactTrace(userPrompt)
-
-	llmIO.mu.Lock()
-	defer llmIO.mu.Unlock()
 
 	now := time.Now().Format("15:04:05.000")
 	var sb strings.Builder
@@ -178,7 +168,7 @@ func LogLLMRequest(callsite string, systemPrompt string, userPrompt string, hist
 	sb.WriteString(fmt.Sprintf("TOTAL ESTIMATED TOKENS: ~%d (%d chars)\n", totalChars/4, totalChars))
 	sb.WriteString(fmt.Sprintf("═══ END REQUEST [%s] ═══\n", callsite))
 
-	llmIO.logger.Print(sb.String())
+	sink.write(sb.String())
 }
 
 // LogLLMResponse logs a full LLM response.
@@ -186,16 +176,13 @@ func LogLLMRequest(callsite string, systemPrompt string, userPrompt string, hist
 // callsite identifies where the call originated. duration is how long the API
 // call took. The full raw response is logged without truncation.
 func LogLLMResponse(callsite string, response string, duration time.Duration, tokenEstimate int) {
-	initLLMIOLogger()
-	if llmIO == nil || !llmIO.enabled {
+	sink := llmIOForWrite()
+	if sink == nil {
 		return
 	}
 
 	responseChars := len(response)
 	response = redactTrace(response)
-
-	llmIO.mu.Lock()
-	defer llmIO.mu.Unlock()
 
 	now := time.Now().Format("15:04:05.000")
 	var sb strings.Builder
@@ -210,18 +197,15 @@ func LogLLMResponse(callsite string, response string, duration time.Duration, to
 	sb.WriteString("─── END RESPONSE ───\n")
 	sb.WriteString(fmt.Sprintf("═══ END RESPONSE [%s] ═══\n", callsite))
 
-	llmIO.logger.Print(sb.String())
+	sink.write(sb.String())
 }
 
 // LogLLMError logs a failed LLM call with the error details.
 func LogLLMError(callsite string, err error, duration time.Duration) {
-	initLLMIOLogger()
-	if llmIO == nil || !llmIO.enabled {
+	sink := llmIOForWrite()
+	if sink == nil {
 		return
 	}
-
-	llmIO.mu.Lock()
-	defer llmIO.mu.Unlock()
 
 	now := time.Now().Format("15:04:05.000")
 	// Provider errors echo the request that failed, headers included — this is
@@ -230,13 +214,20 @@ func LogLLMError(callsite string, err error, duration time.Duration) {
 	if err != nil {
 		msg = redactTrace(err.Error())
 	}
-	llmIO.logger.Printf("\n═══ LLM ERROR [%s] @ %s (%dms) ═══\nERROR: %s\n═══ END ERROR [%s] ═══\n",
-		callsite, now, duration.Milliseconds(), msg, callsite)
+	sink.write(fmt.Sprintf("\n═══ LLM ERROR [%s] @ %s (%dms) ═══\nERROR: %s\n═══ END ERROR [%s] ═══\n",
+		callsite, now, duration.Milliseconds(), msg, callsite))
 }
 
 // CloseLLMIOLogger closes the LLM I/O log file.
 // Call during shutdown cleanup.
 func CloseLLMIOLogger() {
+	initMu.Lock()
+	defer initMu.Unlock()
+	closeLLMIOLogger()
+}
+
+// Caller holds initMu.
+func closeLLMIOLogger() {
 	if llmIO != nil && llmIO.file != nil {
 		llmIO.mu.Lock()
 		defer llmIO.mu.Unlock()

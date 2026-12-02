@@ -2,10 +2,12 @@ package logging
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -63,9 +65,8 @@ func LatestAuditLogPath() (string, error) {
 // ReadRecentAuditEvents returns the newest events whose type is in eventTypes,
 // oldest first, capped at limit. An empty eventTypes matches every event.
 //
-// The log reaches tens of megabytes a day — mostly perf_metric and
-// kernel_query — so lines are rejected by substring before being handed to the
-// JSON decoder, and only `limit` events are retained at a time.
+// Match the decoded top-level event type. Only the newest limit matching
+// events are retained.
 func ReadRecentAuditEvents(path string, eventTypes []AuditEventType, limit int) ([]AuditEvent, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -80,53 +81,66 @@ func ReadRecentAuditEvents(path string, eventTypes []AuditEventType, limit int) 
 	}
 	defer f.Close()
 
-	needles := make([]string, 0, len(eventTypes))
+	allowed := make(map[AuditEventType]struct{}, len(eventTypes))
+	quotedTypes := make([][]byte, 0, len(eventTypes))
 	for _, t := range eventTypes {
-		needles = append(needles, fmt.Sprintf(`"event":"%s"`, t))
+		allowed[t] = struct{}{}
+		if t != "" && strings.IndexFunc(string(t), func(c rune) bool {
+			return c != '_' && (c < 'a' || c > 'z')
+		}) == -1 {
+			quotedTypes = append(quotedTypes, []byte(`"`+t+`"`))
+		}
 	}
-
-	matchesType := func(line string) bool {
-		if len(needles) == 0 {
-			return true
-		}
-		for _, n := range needles {
-			if strings.Contains(line, n) {
-				return true
-			}
-		}
-		return false
+	if len(quotedTypes) != len(eventTypes) {
+		quotedTypes = nil
 	}
 
 	// Ring buffer: the newest `limit` matches, so memory stays flat no matter
 	// how large the log grows.
 	ring := make([]AuditEvent, 0, limit)
+	next := 0
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" || line[0] == '#' {
+		line := scanner.Bytes()
+		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
-		if !matchesType(line) {
+		// ASCII event labels must occur literally or use a Unicode escape.
+		// This is only a rejection shortcut. A match anywhere in the
+		// bytes cannot establish the top-level event type.
+		if len(quotedTypes) > 0 && !bytes.Contains(line, []byte(`\u`)) &&
+			!slices.ContainsFunc(quotedTypes, func(quoted []byte) bool { return bytes.Contains(line, quoted) }) {
 			continue
 		}
 
 		var event AuditEvent
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
+		if err := json.Unmarshal(line, &event); err != nil {
 			continue // a torn final line from a live writer is not an error
+		}
+		if len(allowed) > 0 {
+			if _, ok := allowed[event.EventType]; !ok {
+				continue
+			}
 		}
 
 		if len(ring) < limit {
 			ring = append(ring, event)
 			continue
 		}
-		copy(ring, ring[1:])
-		ring[limit-1] = event
+		ring[next] = event
+		next = (next + 1) % limit
 	}
 
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("reading audit log %s: %w", path, err)
+	}
+	if next > 0 {
+		// Rotate the full ring in place to put its oldest entry first.
+		slices.Reverse(ring[:next])
+		slices.Reverse(ring[next:])
+		slices.Reverse(ring)
 	}
 
 	return ring, nil
@@ -152,12 +166,12 @@ func CountAuditEventTypes(path string) (map[AuditEventType]int, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" || line[0] == '#' {
+		line := scanner.Bytes()
+		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
 		var event AuditEvent
-		if err := json.Unmarshal([]byte(line), &event); err != nil {
+		if err := json.Unmarshal(line, &event); err != nil {
 			continue
 		}
 		counts[event.EventType]++

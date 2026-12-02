@@ -161,8 +161,8 @@ func TestGreenTeaStatus(t *testing.T) {
 	if detail == "" {
 		t.Fatal("greenTeaStatus returned empty detail")
 	}
-	if !enabled && !strings.Contains(detail, "nogreenteagc") {
-		t.Errorf("disabled status without nogreenteagc in detail: %q", detail)
+	if !enabled && !strings.Contains(detail, "nogreenteagc") && !strings.Contains(detail, "none") {
+		t.Errorf("disabled status without disabled build experiments in detail: %q", detail)
 	}
 }
 
@@ -212,29 +212,23 @@ func TestShortMetric_EdgeCases(t *testing.T) {
 	}
 }
 
-func TestGreenTeaStatus_NogreenteagcDisables(t *testing.T) {
+func TestGreenTeaStatus_RuntimeEnvironmentCannotChangeCompiledMode(t *testing.T) {
+	t.Setenv("GOEXPERIMENT", "")
+	wantEnabled, wantDetail := greenTeaStatus()
 	t.Setenv("GOEXPERIMENT", "nogreenteagc")
 	enabled, detail := greenTeaStatus()
-	if enabled {
-		t.Fatalf("greenTeaStatus with GOEXPERIMENT=nogreenteagc must report disabled, detail=%q", detail)
-	}
-	if detail == "" {
-		t.Fatal("greenTeaStatus returned empty detail")
+	if enabled != wantEnabled || detail != wantDetail {
+		t.Fatalf("runtime env changed compiled GC evidence: (%v, %q) became (%v, %q)", wantEnabled, wantDetail, enabled, detail)
 	}
 }
 
-func TestGreenTeaStatus_UnrelatedExperimentStaysEnabled(t *testing.T) {
-	t.Setenv("GOEXPERIMENT", "greenteaon")
-	enabled, detail := greenTeaStatus()
-	if detail == "" {
-		t.Fatal("greenTeaStatus returned empty detail")
-	}
-	// A build baked with nogreenteagc stays disabled regardless of env;
-	// otherwise an unrelated experiment flag must keep Green Tea enabled.
-	if !enabled {
-		if strings.Contains(detail, "nogreenteagc") {
-			t.Skip("binary built with GOEXPERIMENT=nogreenteagc, env cannot re-enable")
+func TestGreenTeaBuildMode_UsesActualCompilerFlags(t *testing.T) {
+	for experiment, want := range map[string]bool{
+		"": true, "arenas": true, "nogreenteagc": false, "none": false, "none,greenteagc": true,
+		"greenteagc,nogreenteagc": false,
+	} {
+		if got := greenTeaBuildMode(experiment); got != want {
+			t.Errorf("build GOEXPERIMENT=%q: Green Tea = %v, want %v", experiment, got, want)
 		}
-		t.Fatalf("greenTeaStatus with unrelated GOEXPERIMENT must stay enabled, detail=%q", detail)
 	}
 }

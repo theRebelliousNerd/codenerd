@@ -171,7 +171,7 @@ func (l *Ledger) Verify(kind string) func() {
 			l.verify[kind] = &kindTime{}
 		}
 		l.verify[kind].count++
-	}, func() { l.activeVerify[kind]-- })
+	}, func() { finishKind(l.activeVerify, kind) })
 }
 
 // Repair opens one repair round of the given kind. See the package comment:
@@ -186,7 +186,15 @@ func (l *Ledger) Repair(kind string) func() {
 			l.repair[kind] = &kindTime{}
 		}
 		l.repair[kind].count++
-	}, func() { l.activeRepair[kind]-- })
+	}, func() { finishKind(l.activeRepair, kind) })
+}
+
+func finishKind(active map[string]int, kind string) {
+	if active[kind] == 1 {
+		delete(active, kind)
+	} else {
+		active[kind]--
+	}
 }
 
 // Close freezes the ledger at the current time; later spans record nothing.

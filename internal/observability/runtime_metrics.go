@@ -1,6 +1,6 @@
 // Package observability provides startup runtime diagnostics and trace
-// capture utilities. It is a leaf package: it depends only on the standard
-// library and codenerd/internal/logging.
+// capture utilities. It depends only on the standard library and
+// codenerd/internal/logging.
 //
 // The two main entry points are:
 //
@@ -14,7 +14,6 @@ package observability
 
 import (
 	"fmt"
-	"os"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -77,7 +76,7 @@ func LogStartupMetrics() {
 		}
 	}
 
-	// Detect Green Tea GC status from build info / environment. Green Tea
+	// Detect Green Tea GC status from build info. Green Tea
 	// is the Go 1.26 default but can be disabled via
 	// GOEXPERIMENT=nogreenteagc at build time.
 	gcEnabled, gcDetail := greenTeaStatus()
@@ -151,38 +150,28 @@ func formatSample(s metrics.Sample) (value any, display string) {
 	}
 }
 
-// greenTeaStatus reports whether Green Tea GC is enabled in this binary.
-// It treats the presence of "nogreenteagc" in either the runtime
-// GOEXPERIMENT env or the build-info GOEXPERIMENT setting as the disabled
-// signal. Returns the boolean status and a short human-readable detail
-// string for logging.
+// greenTeaStatus reports the collector the toolchain compiled into this
+// executable. The process's GOEXPERIMENT environment cannot change it.
 func greenTeaStatus() (enabled bool, detail string) {
-	envExp := os.Getenv("GOEXPERIMENT")
-	buildExp := ""
 	if bi, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range bi.Settings {
 			if s.Key == "GOEXPERIMENT" {
-				buildExp = s.Value
-				break
+				return greenTeaBuildMode(s.Value), fmt.Sprintf("build GOEXPERIMENT=%q", s.Value)
 			}
 		}
 	}
+	return true, "toolchain default (no build GOEXPERIMENT recorded)"
+}
 
-	combined := envExp
-	if buildExp != "" {
-		if combined != "" {
-			combined += ","
+func greenTeaBuildMode(experiments string) bool {
+	enabled := true // Green Tea is the default since Go 1.26.
+	for experiment := range strings.SplitSeq(experiments, ",") {
+		switch experiment {
+		case "none", "nogreenteagc":
+			enabled = false
+		case "greenteagc":
+			enabled = true
 		}
-		combined += buildExp
 	}
-
-	// nogreenteagc disables Green Tea; +greenteagc forces it on for older
-	// toolchains. Default in Go 1.26 is on.
-	if strings.Contains(combined, "nogreenteagc") {
-		return false, fmt.Sprintf("GOEXPERIMENT=%q (env=%q build=%q)", combined, envExp, buildExp)
-	}
-	if combined == "" {
-		return true, "default (GOEXPERIMENT unset)"
-	}
-	return true, fmt.Sprintf("GOEXPERIMENT=%q (env=%q build=%q)", combined, envExp, buildExp)
+	return enabled
 }

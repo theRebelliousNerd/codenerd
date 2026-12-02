@@ -64,7 +64,7 @@ Helpers: `hasGoTraceMagic`, `strHasPrefix`.
 | Feature flag env matrix | **No** here (covered partly in `internal/features` tests) |
 | Concurrent Start from two packages | **N/A** single importer |
 | Disk full during dump | **No** |
-| Green Tea force-on/off env matrix | **Partial** — cannot always control process GOEXPERIMENT |
+| Green Tea build flags and runtime env | Build flag parsing and runtime env independence are covered. Alternate toolchain builds remain an integration check. |
 
 ## 4. Gaps and recommendations
 
