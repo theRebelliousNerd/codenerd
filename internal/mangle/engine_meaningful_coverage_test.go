@@ -320,18 +320,18 @@ func TestMeaningful_ParseQueryShape_Table(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			shape, err := parseQueryShape(tt.input)
+			shape, err := parseQueryShapeContext(t.Context(), tt.input)
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("parseQueryShape(%q) should error, got nil", tt.input)
+					t.Fatalf("parseQueryShapeContext(%q) should error, got nil", tt.input)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("parseQueryShape(%q) error = %v", tt.input, err)
+				t.Fatalf("parseQueryShapeContext(%q) error = %v", tt.input, err)
 			}
 			if len(shape.variables) != tt.wantVars {
-				t.Fatalf("parseQueryShape(%q) vars = %d, want %d", tt.input, len(shape.variables), tt.wantVars)
+				t.Fatalf("parseQueryShapeContext(%q) vars = %d, want %d", tt.input, len(shape.variables), tt.wantVars)
 			}
 			if tt.wantVars > 0 {
 				if shape.variables[0].Name != tt.firstName || shape.variables[0].Index != tt.firstIdx {

@@ -131,37 +131,17 @@ func findJSONCandidates(s string) []string {
 	return candidates
 }
 
-// scanJSONString decodes the JSON string value whose opening quote is s[open].
-// It returns the decoded value and the index just past the closing quote.
-// ok is false when the string is unterminated or an escape is truncated.
-//
-// This is the single home for salvage-time string scanning: the surface
-// salvager and the generic field extractor both used to carry their own copy,
-// and both dropped the backslash of any escape they did not know — so a
-// \u00e9 surfaced as the literal text "u00e9".
-func scanJSONString(s string, open int) (val string, end int, ok bool) {
-	return scanJSONStringInner(s, open, false)
-}
-
 // scanJSONStringPrefix decodes as much of the string at s[open] as is
 // complete: it stops before the first truncated escape or the end of input
 // instead of failing the whole value. ok is false when nothing decodable
-// precedes the truncation.
+// precedes the truncation. It is used only for display salvage.
 func scanJSONStringPrefix(s string, open int) (val string, ok bool) {
-	val, _, ok = scanJSONStringInner(s, open, true)
-	return val, ok
-}
-
-// scanJSONStringInner is the shared engine. With prefix=true a truncated
-// escape or end of input ends the value successfully instead of failing it;
-// the salvage path uses that to recover what arrived before truncation.
-func scanJSONStringInner(s string, open int, prefix bool) (val string, end int, ok bool) {
 	var sb strings.Builder
 	i := open + 1
 	for i < len(s) {
 		c := s[i]
 		if c == '"' {
-			return sb.String(), i + 1, true
+			return sb.String(), true
 		}
 		if c != '\\' {
 			r, size := utf8.DecodeRuneInString(s[i:])
@@ -196,10 +176,7 @@ func scanJSONStringInner(s string, open int, prefix bool) (val string, end int, 
 		case 'u':
 			r, size, ok := decodeUnicodeEscape(s, i)
 			if !ok {
-				if !prefix {
-					return "", 0, false
-				}
-				return sb.String(), i, sb.Len() > 0
+				return sb.String(), sb.Len() > 0
 			}
 			sb.WriteRune(r)
 			i += size
@@ -210,10 +187,7 @@ func scanJSONStringInner(s string, open int, prefix bool) (val string, end int, 
 			i += 1 + size
 		}
 	}
-	if prefix {
-		return sb.String(), i, sb.Len() > 0
-	}
-	return "", 0, false
+	return sb.String(), sb.Len() > 0
 }
 
 // decodeUnicodeEscape decodes the \uXXXX (or surrogate pair) at s[i],

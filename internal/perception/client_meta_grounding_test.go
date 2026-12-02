@@ -237,7 +237,7 @@ func TestMetaGrounding_ParsesCitationsAndSearchResults(t *testing.T) {
 	if err := json.Unmarshal([]byte(metaGroundingFixture), &reply); err != nil {
 		t.Fatalf("fixture: %v", err)
 	}
-	text := strings.TrimSpace(responsesAssistantText(&reply))
+	text := strings.TrimSpace(responsesTextFromReply(&reply))
 	assertNoLeakedTrace(t, text)
 	if text != "codeNERD separates creativity from control." {
 		t.Fatalf("text = %q", text)
@@ -610,11 +610,8 @@ func TestMetaGrounding_CommentaryIsNotTheAnswer(t *testing.T) {
 		t.Fatalf("fixture: %v", err)
 	}
 	const want = "The latest release is 3.14.7."
-	if got := responsesAssistantText(&reply); got != want {
-		t.Fatalf("responsesAssistantText = %q, want %q (commentary must not reach the answer)", got, want)
-	}
 	if got := responsesTextFromReply(&reply); got != want {
-		t.Fatalf("responsesTextFromReply = %q, want %q", got, want)
+		t.Fatalf("responsesTextFromReply = %q, want %q (commentary must stay separate)", got, want)
 	}
 	g := responsesGroundingFromReply(&reply)
 	if len(g.Citations) != 1 || g.Citations[0].URL != "https://example.com/downloads" {
@@ -630,8 +627,8 @@ func TestMetaGrounding_SeparateAnswerMessagesAreNotGlued(t *testing.T) {
 		{Type: "message", Role: "assistant", Content: []responsesContent{{Type: "output_text", Text: "First part."}}},
 		{Type: "message", Role: "assistant", Content: []responsesContent{{Type: "output_text", Text: "Second part."}}},
 	}}
-	if got := responsesAssistantText(&reply); got != "First part.\n\nSecond part." {
-		t.Fatalf("responsesAssistantText = %q", got)
+	if got := responsesTextFromReply(&reply); got != "First part.\n\nSecond part." {
+		t.Fatalf("responsesTextFromReply = %q", got)
 	}
 }
 

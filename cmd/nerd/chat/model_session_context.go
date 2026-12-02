@@ -861,8 +861,7 @@ func extractShardSummary(sr *ShardResult) string {
 	// output was REPLACED by "0 pass, 0 fail" in the context handed to the next
 	// turn, rather than falling through to the generic summary below.
 	//
-	// Parse, not ParseOptimistic: a summary that cannot read the output should
-	// say what the output said, not invent one pass.
+	// A summary that cannot read the output keeps the original test text.
 	if sr.ShardType == "tester" {
 		if counts := testoutput.Parse(sr.RawOutput); counts.Parsed {
 			return fmt.Sprintf("%d pass, %d fail", counts.Passed, counts.Failed)

@@ -18,20 +18,20 @@ import (
 // responsesTextFromReply is the answer text of a reply: every non-commentary
 // message item, in order, separated by a blank line.
 func responsesTextFromReply(reply *responsesReply) string {
-	return responsesAnswerText(reply, false)
+	return responsesAnswerText(reply)
 }
 
 // responsesAnswerText joins the output_text of the reply's answer messages.
 // Commentary-phase messages are progress notes between searches, not the
 // answer: concatenated in, they run into the answer mid-sentence. Separate
 // answer messages are kept whole and separated, never glued together.
-func responsesAnswerText(reply *responsesReply, assistantOnly bool) string {
+func responsesAnswerText(reply *responsesReply) string {
 	if reply == nil {
 		return ""
 	}
 	var parts []string
 	for _, item := range reply.Output {
-		if !responsesAnswerItem(item, assistantOnly) {
+		if !responsesAnswerItem(item, false) {
 			continue
 		}
 		var sb strings.Builder
@@ -308,12 +308,6 @@ func responsesGroundingFromReply(reply *responsesReply) responsesGroundingCaptur
 		}
 	}
 	return g
-}
-
-// responsesAssistantText is the visible answer. Reasoning and search-call items
-// are not text, and a non-assistant message is not the answer.
-func responsesAssistantText(reply *responsesReply) string {
-	return responsesAnswerText(reply, true)
 }
 
 // responsesRefusal is the provider's explicit refusal in a reply: the text of

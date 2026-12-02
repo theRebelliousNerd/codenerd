@@ -165,26 +165,26 @@ func TestParseQueryShape_Table(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseQueryShape(tt.query)
+			got, err := parseQueryShapeContext(t.Context(), tt.query)
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("parseQueryShape(%q) expected error, got %+v", tt.query, got)
+					t.Fatalf("parseQueryShapeContext(%q) expected error, got %+v", tt.query, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("parseQueryShape(%q) unexpected error: %v", tt.query, err)
+				t.Fatalf("parseQueryShapeContext(%q) unexpected error: %v", tt.query, err)
 			}
 			var names []string
 			for _, v := range got.variables {
 				names = append(names, v.Name)
 			}
 			if len(names) != len(tt.wantVars) {
-				t.Fatalf("parseQueryShape(%q) vars = %v, want %v", tt.query, names, tt.wantVars)
+				t.Fatalf("parseQueryShapeContext(%q) vars = %v, want %v", tt.query, names, tt.wantVars)
 			}
 			for i := range names {
 				if names[i] != tt.wantVars[i] {
-					t.Fatalf("parseQueryShape(%q) vars = %v, want %v", tt.query, names, tt.wantVars)
+					t.Fatalf("parseQueryShapeContext(%q) vars = %v, want %v", tt.query, names, tt.wantVars)
 				}
 			}
 		})

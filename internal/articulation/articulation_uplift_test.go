@@ -107,24 +107,21 @@ func TestStreamParser_NonStringValueStreamsNothing(t *testing.T) {
 	}
 }
 
-func TestScanJSONString_EscapesAndTruncation(t *testing.T) {
+func TestScanJSONStringPrefix_EscapesAndTruncation(t *testing.T) {
 	raw := `{"k":"a\"b\né\u00e9\ud83d\ude00"}`
 	open := strings.Index(raw, `:"`) + 1
-	val, end, ok := scanJSONString(raw, open)
+	val, ok := scanJSONStringPrefix(raw, open)
 	if !ok {
 		t.Fatal("valid string failed to scan")
 	}
 	if val != "a\"b\néé😀" {
 		t.Errorf("scanned = %q, want decoded escapes", val)
 	}
-	if raw[end-1] != '"' {
-		t.Errorf("end index %d does not sit past the closing quote", end)
+	if val, ok := scanJSONStringPrefix(`"abc`, 0); !ok || val != "abc" {
+		t.Errorf("unterminated string = %q, %v; want abc, true", val, ok)
 	}
-	if _, _, ok := scanJSONString(`{"k":"abc`, strings.Index(`{"k":"abc`, `:"`)+1); ok {
-		t.Error("unterminated string: expected ok=false")
-	}
-	if _, _, ok := scanJSONString(`{"k":"ab\u00`, strings.Index(`{"k":"ab\u00`, `:"`)+1); ok {
-		t.Error("truncated escape: expected ok=false")
+	if _, ok := scanJSONStringPrefix(`"\u00`, 0); ok {
+		t.Error("truncated escape with no preceding display text should not yield a prefix")
 	}
 	if val, ok := scanJSONStringPrefix(`{"k":"ab\u00`, strings.Index(`{"k":"ab\u00`, `:"`)+1); !ok || val != "ab" {
 		t.Errorf("prefix = %q, %v; want ab, true", val, ok)

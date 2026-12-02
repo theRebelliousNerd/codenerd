@@ -208,22 +208,6 @@ func failedTestName(line string, markerAt int) string {
 	return strings.TrimSpace(rest)
 }
 
-// ParseOptimistic is Parse with the legacy convention that
-// unreadable output counts as a single pass.
-//
-// Preserved deliberately and kept separate: a runner this package cannot read
-// should not manufacture a failure that fails a campaign phase. But a caller
-// rendering a summary wants to know it read nothing, so it can show the real
-// output instead of an invented "1 pass" -- which is why Parse reports Parsed
-// and this wrapper is opt-in rather than the default.
-func ParseOptimistic(output string) (passed, failed int) {
-	c := Parse(output)
-	if !c.Parsed || (c.Passed == 0 && c.Failed == 0) {
-		return 1, 0
-	}
-	return c.Passed, c.Failed
-}
-
 // A fallback result word must introduce a status line. Words in prose such
 // as "no tests passed" do not witness a passing test.
 func startsStatus(line, status string) bool {

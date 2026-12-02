@@ -82,17 +82,12 @@ func TestParseDoesNotMatchSubstrings(t *testing.T) {
 	}
 }
 
-func TestParseOptimisticKeepsTheCheckpointConvention(t *testing.T) {
-	// A runner this package cannot read must not manufacture a failure that
-	// fails a campaign phase.
-	p, f := ParseOptimistic("some unrecognizable output")
-	if p != 1 || f != 0 {
-		t.Errorf("unreadable output = %d pass / %d fail, want the optimistic 1/0", p, f)
+func TestParseDistinguishesUnreadableOutputAndKnownCounts(t *testing.T) {
+	if c := Parse("some unrecognizable output"); c.Parsed || c.Passed != 0 || c.Failed != 0 {
+		t.Errorf("unreadable output yielded test evidence: %+v", c)
 	}
-	// But real counts pass through untouched.
-	p, f = ParseOptimistic("--- PASS: A\n--- FAIL: B")
-	if p != 1 || f != 1 {
-		t.Errorf("readable output = %d pass / %d fail, want 1/1", p, f)
+	if c := Parse("--- PASS: A\n--- FAIL: B"); !c.Parsed || c.Passed != 1 || c.Failed != 1 {
+		t.Errorf("readable output = %+v, want one pass and one failure", c)
 	}
 }
 
@@ -248,7 +243,7 @@ func TestParseShouldNotNameMalformedFailMarkers(t *testing.T) {
 	}
 }
 
-func TestParseOptimisticShouldStayOptimisticForSkipOnlyOutput(t *testing.T) {
+func TestParseRecognizesSkipOnlyOutputWithoutCountingPasses(t *testing.T) {
 	c := Parse("--- SKIP: TestDelta (0.00s)")
 	if !c.Parsed {
 		t.Fatal("Parse did not recognise a skip-only line as test output")
@@ -259,11 +254,8 @@ func TestParseOptimisticShouldStayOptimisticForSkipOnlyOutput(t *testing.T) {
 	if len(c.FailedNames) != 0 {
 		t.Errorf("FailedNames = %v, want none for skip-only output", c.FailedNames)
 	}
-	if p, f := ParseOptimistic("--- SKIP: TestDelta (0.00s)"); p != 1 || f != 0 {
-		t.Errorf("ParseOptimistic(skip-only) = %d pass / %d fail, want 1/0", p, f)
-	}
-	if p, f := ParseOptimistic(""); p != 1 || f != 0 {
-		t.Errorf("ParseOptimistic(empty) = %d pass / %d fail, want 1/0", p, f)
+	if empty := Parse(""); empty.Parsed {
+		t.Errorf("empty output was confused with skip-only output: %+v", empty)
 	}
 }
 

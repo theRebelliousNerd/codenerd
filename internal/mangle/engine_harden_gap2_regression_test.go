@@ -234,21 +234,21 @@ func TestParseQueryShape_PrefixSuffix_Table(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			shape, err := parseQueryShape(tt.query)
+			shape, err := parseQueryShapeContext(t.Context(), tt.query)
 			if tt.wantErr != "" {
 				if err == nil {
-					t.Fatalf("parseQueryShape(%q) = nil error, want %q", tt.query, tt.wantErr)
+					t.Fatalf("parseQueryShapeContext(%q) = nil error, want %q", tt.query, tt.wantErr)
 				}
 				if !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("parseQueryShape(%q) error %q does not contain %q", tt.query, err.Error(), tt.wantErr)
+					t.Fatalf("parseQueryShapeContext(%q) error %q does not contain %q", tt.query, err.Error(), tt.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("parseQueryShape(%q) unexpected error: %v", tt.query, err)
+				t.Fatalf("parseQueryShapeContext(%q) unexpected error: %v", tt.query, err)
 			}
 			if len(shape.variables) != tt.wantVars {
-				t.Fatalf("parseQueryShape(%q) vars = %d, want %d", tt.query, len(shape.variables), tt.wantVars)
+				t.Fatalf("parseQueryShapeContext(%q) vars = %d, want %d", tt.query, len(shape.variables), tt.wantVars)
 			}
 			if tt.wantVars > 0 {
 				if shape.variables[0].Name != tt.firstVar || shape.variables[0].Index != tt.firstIdx {

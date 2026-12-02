@@ -205,8 +205,8 @@ func TestHardenGap_ReplaceControlFactsFailClosed(t *testing.T) {
 
 func TestHardenGap_ParseQueryShapeRejectsEmpty(t *testing.T) {
 	for _, q := range []string{"", "   ", ".", "?."} {
-		if _, err := parseQueryShape(q); err == nil {
-			t.Fatalf("parseQueryShape(%q) should fail closed, got nil error", q)
+		if _, err := parseQueryShapeContext(t.Context(), q); err == nil {
+			t.Fatalf("parseQueryShapeContext(%q) should fail closed, got nil error", q)
 		}
 	}
 }

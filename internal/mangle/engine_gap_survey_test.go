@@ -52,7 +52,7 @@ func TestGapSurveyUntestedBranches(t *testing.T) {
 // fail-before-fix table tests):
 //   - evalWithGasLimit gas accounting and limit-exceeded path
 //   - convertValueToTypedTerm type coercions (int64/float/bool/string/nil)
-//   - parseQueryShape / isIdentifier query-shape edge cases
+//   - parseQueryShapeContext / isIdentifier query-shape edge cases
 //   - factToAtomLocked predicate validation and arg encoding
 //   - insertFactLocked fact-limit warn-once path (maybeWarnFactLimit)
 //   - removeFactsLocked / removePredicateLocked / replaceFactsForFileImpl

@@ -1325,10 +1325,6 @@ func queryStorePattern(atom ast.Atom) ast.Atom {
 	return atom
 }
 
-func parseQueryShape(query string) (*queryShape, error) {
-	return parseQueryShapeContext(context.Background(), query)
-}
-
 func parseQueryShapeContext(ctx context.Context, query string) (*queryShape, error) {
 	clean := strings.TrimSpace(query)
 	if clean == "" {
