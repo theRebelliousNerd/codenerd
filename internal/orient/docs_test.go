@@ -180,9 +180,6 @@ func TestCollectDocs_UnreadableTrackedFile(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a mode-000 file")
-	}
 	root := t.TempDir()
 	git(t, root, time.Time{}, "init")
 	writeFile(t, root, "gone.md", "still tracked\n")
@@ -194,10 +191,17 @@ func TestCollectDocs_UnreadableTrackedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	locked := root + string(os.PathSeparator) + "locked.md"
-	if err := os.Chmod(locked, 0); err != nil {
+	// Git still tracks the file path. A directory at that path can be
+	// observed by Lstat but cannot return document bytes through ReadFile.
+	if err := os.Remove(locked); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o644) })
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(locked); err == nil || os.IsNotExist(err) {
+		t.Fatalf("fixture did not produce a present but unreadable document: %v", err)
+	}
 	scan, err := CollectDocs(context.Background(), root, config.DefaultOrientConfig(), nil)
 	if err != nil {
 		t.Fatal(err)

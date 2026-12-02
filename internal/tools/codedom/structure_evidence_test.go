@@ -28,10 +28,7 @@ func TestEvidence_DeleteRefusesWhenTheUsersDirectoryIsUnreadable(t *testing.T) {
 	reg, root := structWorkspace(t, evidenceFixture)
 	run(t, reg, "find_symbol", map[string]any{"name": "Build"}) // warm the index
 	app := filepath.Join(root, "app")
-	if err := os.Chmod(app, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(app, 0o755) })
+	denyDirectoryEnumeration(t, app)
 	before := readText(t, filepath.Join(root, "lib/lib.go"))
 	err := runErr(reg, "delete_element", map[string]any{"path": "lib/lib.go", "ref": "lib.Build"})
 	if err == nil {
@@ -51,10 +48,7 @@ func TestEvidence_CallersOfReportsAnIncompleteObservation(t *testing.T) {
 	reg, root := structWorkspace(t, evidenceFixture)
 	run(t, reg, "callers_of", map[string]any{"symbol": "lib.Build"})
 	app := filepath.Join(root, "app")
-	if err := os.Chmod(app, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(app, 0o755) })
+	restore := denyDirectoryEnumeration(t, app)
 	out := run(t, reg, "callers_of", map[string]any{"symbol": "lib.Build"})
 	if !strings.Contains(out, "app/app.go:5") {
 		t.Fatalf("the last observed call site is kept, not deleted:\n%s", out)
@@ -62,9 +56,7 @@ func TestEvidence_CallersOfReportsAnIncompleteObservation(t *testing.T) {
 	if !strings.Contains(out, "incomplete") || !strings.Contains(out, "app") {
 		t.Fatalf("the answer says what it could not observe:\n%s", out)
 	}
-	if err := os.Chmod(app, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	restore()
 	if out := run(t, reg, "callers_of", map[string]any{"symbol": "lib.Build"}); strings.Contains(out, "incomplete") {
 		t.Fatalf("a restored directory is observed again:\n%s", out)
 	}
@@ -198,10 +190,7 @@ func TestEvidence_UnreferencedSymbolsQualifiesAnIncompleteAnswer(t *testing.T) {
 	reg, root := structWorkspace(t, evidenceFixture)
 	run(t, reg, "unreferenced_symbols", map[string]any{"path": "lib"})
 	app := filepath.Join(root, "app")
-	if err := os.Chmod(app, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(app, 0o755) })
+	denyDirectoryEnumeration(t, app)
 	out := run(t, reg, "unreferenced_symbols", map[string]any{"path": "lib"})
 	if strings.Contains(out, "rows, complete") || !strings.Contains(out, "-- incomplete observation: 1 paths could not be observed: app (") {
 		t.Fatalf("unreferenced_symbols must not certify orphans it could not check:\n%s", out)
