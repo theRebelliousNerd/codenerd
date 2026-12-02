@@ -32,9 +32,8 @@ kernel context, and session state.
   `mapToPromptContext` (`prompt_assembler_adapter.go:51-137`).
 - Schema text for the model: `GetPiggybackSchema`
   (`schema.go:235-240`).
-- Streaming: `StreamParser` (`stream_parser.go:21-35`) with `ProcessChunk`
-  (`stream_parser.go:45-187`), `IsComplete` (`stream_parser.go:196-198`),
-  and `Reset` (`stream_parser.go:201-212`).
+- Streaming display uses `StreamParser.ProcessChunk` (`stream_parser.go:52`).
+  The caller keeps the raw reply for final admission.
 - Kernel safety hook on parsed envelopes: `ApplyConstitutionalOverride`
   (`emitter.go:854-902`); its only production caller is the session
   executor (`internal/session/executor.go:1740`). See

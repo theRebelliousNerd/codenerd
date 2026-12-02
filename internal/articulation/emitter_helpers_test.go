@@ -53,29 +53,29 @@ func TestEnvelopeStateHelpers(t *testing.T) {
 	}
 }
 
-func TestExtractStringField(t *testing.T) {
+func TestPartialDisplayRecoversLegacyRootSummary(t *testing.T) {
 	raw := `{"decision_summary":"thinking about it","other":"x"}`
-	if got := extractStringField(raw, "decision_summary"); got != "thinking about it" {
-		t.Errorf("extractStringField(decision_summary)=%q", got)
+	if got := readPartialDisplay(raw).summary(); got != "thinking about it" {
+		t.Errorf("legacy decision_summary=%q", got)
 	}
-	if got := extractStringField(raw, "missing"); got != "" {
-		t.Errorf("missing field should yield empty, got %q", got)
+	if got := readPartialDisplay(`{"control_packet":{"other":"x"}}`).summary(); got != "" {
+		t.Errorf("missing summary should yield empty, got %q", got)
 	}
 }
 
 func TestTruncatedEnvelopeMessage(t *testing.T) {
-	withSummary := truncatedEnvelopeMessage(`{"control_packet":{"decision_summary":"Fix the nil check in validateToken because the token can be absent.`)
+	withSummary := truncatedEnvelopeMessage(readPartialDisplay(`{"control_packet":{"decision_summary":"Fix the nil check in validateToken because the token can be absent.`).summary())
 	if !strings.Contains(withSummary, "It had decided:") ||
 		!strings.Contains(withSummary, "Fix the nil check in validateToken because the token can be absent.") {
 		t.Errorf("truncated message should surface the decision summary, got %q", withSummary)
 	}
 	// The retired field name is not read: a reply that still carries it gets
 	// the generic fallback, not a recovered summary.
-	if got := truncatedEnvelopeMessage(`{"reasoning_trace":"I was analyzing the bug"}`); strings.Contains(got, "I was analyzing the bug") {
+	if got := truncatedEnvelopeMessage(readPartialDisplay(`{"reasoning_trace":"I was analyzing the bug"}`).summary()); strings.Contains(got, "I was analyzing the bug") {
 		t.Errorf("retired reasoning_trace must not be recovered, got %q", got)
 	}
 	// No decision summary -> generic fallback (does not contain the "had decided" lead-in).
-	if strings.Contains(truncatedEnvelopeMessage(`{}`), "had decided") {
+	if strings.Contains(truncatedEnvelopeMessage(""), "had decided") {
 		t.Error("no-summary message should be the generic fallback")
 	}
 }
@@ -84,7 +84,7 @@ func TestTruncatedEnvelopeMessage(t *testing.T) {
 // truncated envelope that reached only the decision summary is still seen as
 // an envelope, so its control JSON is never shown to the user as a reply.
 func TestLooksLikePartialEnvelope_DecisionSummary(t *testing.T) {
-	if !looksLikePartialEnvelope(`{"decision_summary":"Read the file first because`) {
+	if !readPartialDisplay(`{"decision_summary":"Read the file first because`).envelope {
 		t.Error("a partial envelope opening with decision_summary must be recognised")
 	}
 }
@@ -129,36 +129,34 @@ func TestStabilize_UpdateDetailPredicateAndFallback(t *testing.T) {
 }
 
 func TestStabilize_LooksLikePartialEnvelopeNegatives(t *testing.T) {
-	if looksLikePartialEnvelope("just a plain reply") {
+	if readPartialDisplay("just a plain reply").envelope {
 		t.Error("plain text must not look like a partial envelope")
 	}
-	if looksLikePartialEnvelope(`{"surface_response":"hi"}`) {
-		// Complete single-key envelope without control markers is not the
-		// truncated-envelope salvage path trigger.
-		t.Error("envelope without control markers must not trigger salvage path")
+	if readPartialDisplay(`{"other":"control_packet"}`).envelope {
+		t.Error("an unrelated JSON value must not trigger salvage")
 	}
-	if !looksLikePartialEnvelope("   ```json\n{\"control_packet\":") {
+	if !readPartialDisplay("   ```json\n{\"control_packet\":").envelope {
 		t.Error("fenced partial envelope must be recognised despite leading whitespace")
 	}
 }
 
 func TestStabilize_SalvageSurfaceShortAndMissing(t *testing.T) {
-	if got := salvageSurfaceFromPartial(`{"control_packet":{}}`); got != "" {
+	if got := readPartialDisplay(`{"control_packet":{}}`).surface; got != "" {
 		t.Errorf("missing surface key must yield empty, got %q", got)
 	}
 	// Truncated mid-string with fewer than 8 usable runes is not surfaced;
 	// showing a 2-char fragment would be noise, not help.
-	if got := salvageSurfaceFromPartial(`{"surface_response":"hi`); got != "" {
+	if got := readPartialDisplay(`{"surface_response":"hi`).surface; got != "" {
 		t.Errorf("short truncated fragment must yield empty, got %q", got)
 	}
-	if got := salvageSurfaceFromPartial(`{"surface_response":"hello world, this is a longer reply`); !strings.HasSuffix(got, "[…truncated]") {
+	if got := readPartialDisplay(`{"surface_response":"hello world, this is a longer reply`).surface; !strings.HasSuffix(got, "[…truncated]") {
 		t.Errorf("long truncated fragment must carry truncation marker, got %q", got)
 	}
 }
 
 func TestStabilize_TruncatedEnvelopeMessageRuneCut(t *testing.T) {
 	long := strings.Repeat("é", 700)
-	msg := truncatedEnvelopeMessage(`{"decision_summary":"` + long + `"}`)
+	msg := truncatedEnvelopeMessage(long)
 	if !strings.Contains(msg, "It had decided:") {
 		t.Errorf("long summary should keep decided lead-in, got %q", msg[:80])
 	}

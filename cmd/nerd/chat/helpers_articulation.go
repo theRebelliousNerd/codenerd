@@ -337,7 +337,12 @@ func articulateWithConversation(ctx context.Context, client perception.LLMClient
 				}
 				fullBuilder.WriteString(chunk)
 				if surfaceChunk := parser.ProcessChunk(chunk); surfaceChunk != "" {
-					streamChan <- surfaceChunk
+					select {
+					case streamChan <- surfaceChunk:
+					case <-ctx.Done():
+						err = ctx.Err()
+						break streamLoop
+					}
 				}
 			case thought, ok := <-tChan:
 				if !ok {

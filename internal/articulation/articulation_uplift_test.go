@@ -131,23 +131,19 @@ func TestScanJSONString_EscapesAndTruncation(t *testing.T) {
 	}
 }
 
-func TestFindKeyOutsideStrings_SkipsDecoys(t *testing.T) {
+func TestPartialDisplaySkipsDecoyStrings(t *testing.T) {
 	raw := `{"decision_summary":"note: \"surface_response\": \"decoy\" here","surface_response":"real"}`
-	idx := findKeyOutsideStrings(raw, "surface_response")
-	if idx == -1 {
-		t.Fatal("real key not found")
+	if got := readPartialDisplay(raw).surface; got != "real" {
+		t.Errorf("matched %q, want real surface", got)
 	}
-	if !strings.HasPrefix(raw[idx:], `"surface_response":"real"`) {
-		t.Errorf("matched at %d: %.40q; want the real key", idx, raw[idx:])
-	}
-	if got := findKeyOutsideStrings(`{"a":"no key here"}`, "surface_response"); got != -1 {
-		t.Errorf("absent key matched at %d", got)
+	if got := readPartialDisplay(`{"a":"no key here"}`).surface; got != "" {
+		t.Errorf("absent key matched %q", got)
 	}
 }
 
 func TestSalvageSurface_SkipsDecoyAndDecodesEscapes(t *testing.T) {
 	raw := `{"control_packet":{"decision_summary":"say \"surface_response\": \"decoy\""},"surface_response":"caf\u00e9 au lait is ready and`
-	got := salvageSurfaceFromPartial(raw)
+	got := readPartialDisplay(raw).surface
 	if !strings.HasPrefix(got, "café au lait") || !strings.HasSuffix(got, "[…truncated]") {
 		t.Errorf("salvaged = %q, want the café prefix with truncation marker", got)
 	}
@@ -257,5 +253,60 @@ func TestStreamParser_HoldsSplitRune(t *testing.T) {
 	full := append([]string{`{"surface_response":"`}, append(chunks, `"}`)...)
 	if out, _ := feed(t, full); out != raw {
 		t.Errorf("streamed = %q, want %q", out, raw)
+	}
+}
+
+func TestStreamParser_MatchesBatchReplacementForMalformedUTF8(t *testing.T) {
+	raw := "{\"surface_response\":\"A界" + string([]byte{0xff, 0xe2, 0x82}) + "z\"}"
+	parsed, err := NewResponseProcessor().Process(raw)
+	if err != nil || parsed.Surface != "A界���z" {
+		t.Fatalf("batch=%+v, %v, want standard JSON replacement per invalid byte", parsed, err)
+	}
+	for split := 0; split <= len(raw); split++ {
+		if got, _ := feed(t, []string{raw[:split], raw[split:]}); got != parsed.Surface {
+			t.Fatalf("split %d streamed %q, want %q", split, got, parsed.Surface)
+		}
+	}
+}
+
+func TestStreamParser_RetainsOnlyPendingTokenFromLargeChunk(t *testing.T) {
+	p := NewStreamParser()
+	const start = `{"control_packet":{"decision_summary":"`
+	large := start + strings.Repeat("a", 2<<20) + `"},"surf`
+	if got := p.ProcessChunk(large); got != "" || p.pending != `"surf` {
+		t.Fatalf("first display length=%d, pending length=%d, want only the incomplete key", len(got), len(p.pending))
+	}
+	if got := p.ProcessChunk(`ace_response":"界\uD83D`); got != "界" || p.pending != `\uD83D` {
+		t.Fatalf("display=%q pending=%q, want one rune and pending high surrogate", got, p.pending)
+	}
+	if got := p.ProcessChunk(`\uDE00"}`); got != "😀" || p.pending != "" {
+		t.Fatalf("display=%q pending=%q, want final pair and no retained token", got, p.pending)
+	}
+}
+
+func TestResponseProcessor_PartialRecoveryUsesOnlyDefinedDisplayPaths(t *testing.T) {
+	for _, tc := range []struct{ name, raw, want string }{
+		{"non-string standalone surface", `{"surface_response":null}`, "Please ask again"},
+		{"non-string surface", `{"surface_response":null,"control_packet":{"decision_summary":"actual summary"`, "actual summary"},
+		{"nested surface", `{"control_packet":{"surface_response":"decoy","decision_summary":"actual summary"`, "actual summary"},
+		{"non-string summary", `{"control_packet":{"decision_summary":["decoy"],"private":"decoy"`, "Please ask again"},
+		{"unrelated nested summary", `{"control_packet":{"tool_requests":[{"decision_summary":"decoy"}]`, "Please ask again"},
+		{"escaped and case-folded root", "```json\n" + `{"CONTROL_\u0070ACKET":{"DECISION_SUMMARY":"actual summary"`, "actual summary"},
+		{"escaped surface", `{"control_packet":{},"SURFACE_\u0072ESPONSE":"actual surface"`, "actual surface"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NewResponseProcessor().Process(tc.raw)
+			if err != nil || !strings.Contains(got.Surface, tc.want) || strings.Contains(got.Surface, "decoy") || strings.Contains(got.Surface, "control_packet") || got.Admission != AdmissionMalformed {
+				t.Fatalf("result=%+v, %v, want only defined display text %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestResponseProcessor_PlainFallbackKeepsDisplayValidUTF8(t *testing.T) {
+	want := "plain � response"
+	got, err := NewResponseProcessor().Process("plain " + string([]byte{0xff}) + " response")
+	if err != nil || got.Surface != want || got.Admission != AdmissionPlainOnly {
+		t.Fatalf("plain fallback=%+v, %v, want %q", got, err, want)
 	}
 }

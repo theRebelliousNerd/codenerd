@@ -131,45 +131,6 @@ func findJSONCandidates(s string) []string {
 	return candidates
 }
 
-// findKeyOutsideStrings locates the first `"key"` occurrence that is not
-// inside a JSON string literal and is followed (past optional whitespace) by
-// a colon — i.e. a real object key, not a mention inside reasoning text. It
-// returns the index of the opening quote, or -1. A strings.Index for the key
-// would happily match a decoy the model quoted inside another string and
-// salvage the wrong value.
-func findKeyOutsideStrings(s, key string) int {
-	needle := `"` + key + `"`
-	inString := false
-	escape := false
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if escape {
-			escape = false
-			continue
-		}
-		if inString {
-			if b == '\\' {
-				escape = true
-			} else if b == '"' {
-				inString = false
-			}
-			continue
-		}
-		if b == '"' {
-			if strings.HasPrefix(s[i:], needle) {
-				rest := s[i+len(needle):]
-				trimmed := strings.TrimLeft(rest, " \t\r\n")
-				if strings.HasPrefix(trimmed, ":") {
-					return i
-				}
-			}
-			inString = true
-			continue
-		}
-	}
-	return -1
-}
-
 // scanJSONString decodes the JSON string value whose opening quote is s[open].
 // It returns the decoded value and the index just past the closing quote.
 // ok is false when the string is unterminated or an escape is truncated.
@@ -203,8 +164,9 @@ func scanJSONStringInner(s string, open int, prefix bool) (val string, end int, 
 			return sb.String(), i + 1, true
 		}
 		if c != '\\' {
-			sb.WriteByte(c)
-			i++
+			r, size := utf8.DecodeRuneInString(s[i:])
+			sb.WriteRune(r)
+			i += size
 			continue
 		}
 		// Escape sequence.
@@ -242,10 +204,10 @@ func scanJSONStringInner(s string, open int, prefix bool) (val string, end int, 
 			sb.WriteRune(r)
 			i += size
 		default:
-			// Unknown escape: keep the byte, drop the backslash, matching
-			// encoding/json's tolerance for invalid escapes.
-			sb.WriteByte(e)
-			i += 2
+			// Unknown escape: this is a display-only prefix, not valid JSON.
+			r, size := utf8.DecodeRuneInString(s[i+1:])
+			sb.WriteRune(r)
+			i += 1 + size
 		}
 	}
 	if prefix {

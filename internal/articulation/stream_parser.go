@@ -22,18 +22,15 @@ const maxStreamKeyBytes = len(surfaceKeyName)*6 + 2
 // arrived surface text (already-decoded: escapes resolved, complete runes
 // only).
 //
-// Single-owner and stateful: one parser per stream, one goroutine. The parser
-// retains the full stream in memory — the caller already holds the same bytes
-// for the final authoritative parse, so the parser shares the caller's bound
-// rather than inventing its own.
+// Single-owner and stateful: one parser per stream, one goroutine. The caller
+// retains the original reply for final admission; only an incomplete key,
+// escape, or rune crosses a chunk boundary here.
 type StreamParser struct {
-	buffer             strings.Builder
-	markerFound        bool
-	colonFound         bool
-	inSurface          bool
-	escape             bool
-	completed          bool
-	lastDetectionIndex int
+	pending     string
+	markerFound bool
+	colonFound  bool
+	inSurface   bool
+	completed   bool
 	// Structural tracking for the pre-surface scan: depth counts object braces
 	// outside strings, arrayDepth excludes array values, and topLevelExpectKey
 	// accepts surface_response only in a top-level object key position.
@@ -53,83 +50,60 @@ func NewStreamParser() *StreamParser {
 // text. Returns "" when the chunk holds no new surface bytes (still inside
 // the control packet, or the surface already completed).
 func (p *StreamParser) ProcessChunk(chunk string) string {
-	if p.completed {
+	if p.completed || chunk == "" {
 		return ""
 	}
-	p.buffer.WriteString(chunk)
-	data := p.buffer.String()
-	end := len(data)
-
+	if p.pending == "" {
+		return p.process(chunk)
+	}
 	var out strings.Builder
-	i := p.lastDetectionIndex
-loop:
-	for ; i < len(data); i++ {
+	// Join only enough bytes to finish a pending token, even if the provider
+	// delivers the rest of the reply in one large chunk.
+	for p.pending != "" && chunk != "" && !p.completed {
+		n := min(len(chunk), maxStreamKeyBytes-len(p.pending))
+		prefix := p.pending + chunk[:n]
+		p.pending = ""
+		out.WriteString(p.process(prefix))
+		chunk = chunk[n:]
+	}
+	if !p.completed && chunk != "" {
+		out.WriteString(p.process(chunk))
+	}
+	return out.String()
+}
+
+func (p *StreamParser) process(data string) string {
+	var out strings.Builder
+	for i := 0; i < len(data); i++ {
 		c := data[i]
 
 		if p.inSurface {
-			if p.escape {
-				// Escape sequences resolve here, including \uXXXX — which
-				// may be split across chunks. When the bytes are not all
-				// here yet, rewind to the backslash and wait for more.
-				switch c {
-				case '"', '\\', '/':
-					out.WriteByte(c)
-					p.escape = false
-				case 'b':
-					out.WriteByte('\b')
-					p.escape = false
-				case 'f':
-					out.WriteByte('\f')
-					p.escape = false
-				case 'n':
-					out.WriteByte('\n')
-					p.escape = false
-				case 'r':
-					out.WriteByte('\r')
-					p.escape = false
-				case 't':
-					out.WriteByte('\t')
-					p.escape = false
-				case 'u':
-					// \uXXXX may be split across chunks, and a high surrogate
-					// may be waiting on its pair. decodeStreamEscape decides:
-					// hold (rewind to the backslash) or emit (advance past
-					// the consumed bytes).
-					consumed, r, hold := decodeStreamEscape(data, i-1)
-					if hold {
-						p.escape = false
-						end = i - 1
-						break loop
-					}
-					out.WriteRune(r)
-					p.escape = false
-					i += consumed - 2 // -2: loop's i++ plus the consumed 'u'
-				default:
-					out.WriteByte(c)
-					p.escape = false
-				}
-				continue
-			}
-			if c == '\\' {
-				p.escape = true
-				continue
-			}
-			if c == '"' {
+			switch c {
+			case '"':
 				p.inSurface = false
 				p.completed = true
-				i++
-				break
+				return out.String()
+			case '\\':
+				consumed, r, hold := streamSurfaceEscape(data[i:])
+				if hold {
+					p.pending = strings.Clone(data[i:])
+					return out.String()
+				}
+				out.WriteRune(r)
+				i += consumed - 1
+			default:
+				if c < utf8.RuneSelf {
+					out.WriteByte(c)
+					continue
+				}
+				if !utf8.FullRuneInString(data[i:]) {
+					p.pending = strings.Clone(data[i:])
+					return out.String()
+				}
+				r, size := utf8.DecodeRuneInString(data[i:])
+				out.WriteRune(r)
+				i += size - 1
 			}
-			// A multi-byte rune split across chunks must not emit half: the
-			// renderer would flash invalid UTF-8 for a frame. Hold position —
-			// the bytes stay buffered and the next chunk completes them. (If
-			// the stream ends mid-rune the tail is dropped from the live
-			// channel, but GetFullBuffer stays whole for the final parse.)
-			if c >= 0x80 && !utf8.FullRuneInString(data[i:]) {
-				end = i
-				break loop
-			}
-			out.WriteByte(c)
 			continue
 		}
 
@@ -169,8 +143,8 @@ loop:
 			if p.depth == 1 && p.arrayDepth == 0 && p.topLevelExpectKey {
 				name, closed, complete := scanStreamKey(data[i:])
 				if !complete {
-					end = i
-					break loop
+					p.pending = strings.Clone(data[i:])
+					return out.String()
 				}
 				p.topLevelExpectKey = false
 				if closed > 0 && strings.EqualFold(name, surfaceKeyName) {
@@ -230,8 +204,34 @@ loop:
 		}
 	}
 
-	p.lastDetectionIndex = end
 	return out.String()
+}
+
+// streamSurfaceEscape decodes an escape or waits for just the bytes it needs.
+func streamSurfaceEscape(data string) (size int, r rune, hold bool) {
+	if len(data) < 2 {
+		return 0, 0, true
+	}
+	switch data[1] {
+	case 'u':
+		return decodeStreamEscape(data, 0)
+	case 'b':
+		return 2, '\b', false
+	case 'f':
+		return 2, '\f', false
+	case 'n':
+		return 2, '\n', false
+	case 'r':
+		return 2, '\r', false
+	case 't':
+		return 2, '\t', false
+	default:
+		if !utf8.FullRuneInString(data[1:]) {
+			return 0, 0, true
+		}
+		r, size := utf8.DecodeRuneInString(data[1:])
+		return size + 1, r, false
+	}
 }
 
 // scanStreamKey reads the string literal that opens data (data[0] is its

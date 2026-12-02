@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"codenerd/internal/perception"
 	"codenerd/internal/types"
@@ -33,6 +34,56 @@ func (c *terminalScriptClient) CompleteWithStreaming(ctx context.Context, _, _ s
 }
 
 const terminalTestEnvelope = `{"control_packet":{"intent_classification":{"category":"query","verb":"explain","target":"x","confidence":0.9},"mangle_updates":[],"memory_operations":[]},"surface_response":"all done"}`
+
+type displayBackpressureClient struct {
+	*MockLLMClient
+	sent chan struct{}
+}
+
+func (c *displayBackpressureClient) CompleteWithStreaming(ctx context.Context, _, _ string, _ bool) (<-chan string, <-chan types.StreamResult) {
+	body := make(chan string)
+	done := make(chan types.StreamResult)
+	go func() {
+		defer close(done)
+		defer close(body)
+		select {
+		case body <- terminalTestEnvelope:
+			close(c.sent)
+		case <-ctx.Done():
+		}
+	}()
+	return body, done
+}
+
+func TestArticulateWithConversation_CancelsBlockedDisplayForwarding(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &displayBackpressureClient{MockLLMClient: NewMockLLMClient(), sent: make(chan struct{})}
+	intent := perception.Intent{Category: "/query", Verb: "/explain", Target: "x"}
+	display := make(chan string, 1)
+	display <- "renderer still behind"
+	defer func() { <-display }()
+	result := make(chan error, 1)
+	go func() {
+		_, err := articulateWithConversation(ctx, client, intent,
+			payloadForArticulation(intent, nil), nil, "sys", &ConversationContext{}, display, nil)
+		result <- err
+	}()
+	select {
+	case <-client.sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("articulation did not receive the provider chunk")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("articulation error = %v, want cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("articulation stayed blocked on the renderer after cancellation")
+	}
+}
 
 func articulateScripted(t *testing.T, finish *types.StreamResult) (*ArticulationOutput, error) {
 	t.Helper()

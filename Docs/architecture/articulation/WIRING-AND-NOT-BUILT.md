@@ -103,6 +103,22 @@ Every chunk partition of a valid envelope must emit exactly its decoded top-leve
 
 | Gap ID | Capability | Current state / deficiency | Target | Severity | Phase | Dependencies | Exit criteria |
 |---|---|---|---|---|---|---|---|
-| GAP-ARTICULATION-STREAM-PARTITIONS | Streaming envelope partition invariance | `StreamParser.ProcessChunk` carries incomplete top-level surface-key state across chunks (`internal/articulation/stream_parser.go:47`). | Required contract above | P1 | Implemented; focused tests passed; aggregate verification pending | Existing package interfaces | All split positions and byte-at-a-time input match the nonstream ResponseProcessor surface, with malformed/nested/non-string negative controls. |
+| GAP-ARTICULATION-STREAM-PARTITIONS | Streaming envelope partition invariance | `StreamParser.ProcessChunk` carries incomplete top-level surface-key state across chunks (`internal/articulation/stream_parser.go:52`). | Required contract above | P1 | Implemented; focused tests passed; aggregate verification pending | Existing package interfaces | All split positions and byte-at-a-time input match the nonstream ResponseProcessor surface, with malformed/nested/non-string negative controls. |
 
 **Verified current:** `TestStreamParser_RecognizesSurfaceKeyAcrossChunkBoundaries` (`internal/articulation/articulation_uplift_test.go:42`), `TestStreamParser_IgnoresDecoyMarker` (`:29`), and `TestStreamParser_NonStringValueStreamsNothing` (`:89`) pass in the focused articulation suite. The full articulation package and focused race suite also pass; the separate chat-consumer round trip remains outside this contract's verification.
+## GAP-ARTICULATION-SURFACE-RECOVERY
+
+The exit condition is exact accepted text for every stream split, valid UTF-8
+for malformed input, bounded pending bytes on a large preamble, and a host
+notice when a malformed envelope lacks a recoverable root surface string.
+Implemented in `internal/articulation/stream_parser.go:52` and
+`internal/articulation/partial_display.go:25`.
+
+## GAP-ARTICULATION-DISPLAY-CANCELLATION
+
+The chat renderer's backpressure must respect the articulation context. An
+owner cancellation stops forwarding even when the display channel is full.
+The chat caller must return cancellation after receiving a provider surface
+chunk while no renderer is draining it.
+Implemented in `cmd/nerd/chat/helpers_articulation.go:339` and exercised by
+`cmd/nerd/chat/stream_terminal_test.go:58`.

@@ -5,13 +5,31 @@ What is wired, dead, or assumed: WIRING-AND-NOT-BUILT.md.
 
 ## Inbound: text to envelope
 
-1. `ResponseProcessor.Process` (`emitter.go:178-360`) tries three parses in
-   order: `parseJSON` (`emitter.go:533-603`) for a bare envelope,
-   `parseMarkdownWrappedJSON` (`emitter.go:606-629`) for fenced JSON, and
-   `extractEmbeddedJSON` (`emitter.go:632-687`), which scans candidates
-   with `findJSONCandidates` (`json_scanner.go:37-132`, called at
-   `emitter.go:638`) and locates keys outside string literals with
-   `findKeyOutsideStrings` (`json_scanner.go:140-171`).
+### Stream and partial display contract
+
+Live display uses the final decoder's UTF-8 reading of complete surface
+strings. The parser keeps only a bounded incomplete token between chunks.
+The caller remains responsible for retaining the original reply for final
+admission. A malformed envelope may display only the quoted value of its
+root `surface_response` member, or the host's fallback notice. Recovery uses
+decoded, case-insensitive member names and never substitutes a sibling key,
+an array item or a nested field for the surface. A decision-summary excerpt
+comes only from its defined control-member path or the legacy root spelling.
+The text recovered here is display only.
+
+`StreamParser.ProcessChunk` retains only the unfinished token and decodes raw
+UTF-8 using the same replacement behavior as the final JSON reader
+(`internal/articulation/stream_parser.go:52`). `readPartialDisplay` walks the
+root and control object member positions and recovers text only from the
+defined fields (`internal/articulation/partial_display.go:25`). The chat
+caller retains the complete reply and can cancel while forwarding provisional
+surface text (`cmd/nerd/chat/helpers_articulation.go:339`).
+
+1. `ResponseProcessor.Process` (`emitter.go:116`) tries `parseJSON`
+   (`emitter.go:537`) for a bare envelope, `parseMarkdownWrappedJSON`
+   (`emitter.go:592`) for fenced JSON, then `extractEmbeddedJSON`
+   (`emitter.go:618`) for candidates collected by `findJSONCandidates`
+   (`json_scanner.go:37`).
 2. Unknown-field rejection: `checkUnknownFields` (`emitter.go:503-530`)
    against `schemaAllowedKeys` (`emitter.go:458-499`).
 3. Caps and filters: `applyCaps` (`emitter.go:370-444`) bounds surface
@@ -34,10 +52,10 @@ Placeholder and refusal detection is a separate pre-pass:
 `emitter.go:1023-1027`, recorded on `ProcessedLLMResponse`
 (`emitter.go:1012-1018`).
 
-Truncated output is salvaged, not dropped: `looksLikePartialEnvelope`
-(`emitter.go:19-27`) detects a cut-off envelope,
-`salvageSurfaceFromPartial` (`emitter.go:34-64`) recovers the surface, and
-`truncatedEnvelopeMessage` (`emitter.go:70-81`) labels the fallback.
+When typed parsing fails, `readPartialDisplay` (`partial_display.go:25`)
+recovers only an identified display field. `truncatedEnvelopeMessage`
+(`emitter.go:19`) gives a host notice when a malformed envelope has no
+readable surface.
 
 The package's own LLM entries never require strict JSON:
 `processLLMResponse` (`emitter.go:1086-1132`) hardcodes
@@ -89,11 +107,8 @@ builders `WithSessionContext` (`1175-1178`), `WithIntent` (`1181-1184`),
 
 ## Streaming
 
-`StreamParser.ProcessChunk` (`stream_parser.go:45-187`) accumulates text;
-`GetFullBuffer` (`191-193`) reads it back, `IsComplete` (`196-198`)
-reports a balanced envelope, `Reset` (`201-212`) clears state.
-String and escape correctness comes from `scanJSONString*`
-(`json_scanner.go:181-255`), `decodeUnicodeEscape` (`260-279`),
-`decodeStreamEscape` (`291-316`), and `parseHex4` (`319-340`).
+`StreamParser.ProcessChunk` (`stream_parser.go:52`) emits provisional text
+incrementally. The chat caller retains the original reply for final admission.
+Incremental Unicode escapes use `decodeStreamEscape` (`json_scanner.go:253`).
 
 Verified: 2026-09-20 · branch `main`, working tree clean · commit `456e5217`.

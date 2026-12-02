@@ -12,106 +12,27 @@ import (
 	"codenerd/internal/types"
 )
 
-// looksLikePartialEnvelope reports whether a raw response appears to be a
-// piggyback envelope that the LLM started emitting but failed to complete.
-// We detect this by looking for JSON-start markers plus characteristic
-// envelope field names. Used to short-circuit the fallback path which
-// would otherwise dump the bare control_packet to the user.
-func looksLikePartialEnvelope(s string) bool {
-	trimmed := strings.TrimLeft(s, " \t\r\n")
-	if !strings.HasPrefix(trimmed, "{") && !strings.HasPrefix(trimmed, "```") {
-		return false
-	}
-	return strings.Contains(trimmed, `"control_packet"`) ||
-		strings.Contains(trimmed, `"decision_summary"`) ||
-		strings.Contains(trimmed, `"intent_classification"`)
-}
-
-// salvageSurfaceFromPartial scans a malformed/truncated piggyback envelope
-// for a usable surface_response value. The key lookup skips mentions quoted
-// inside other strings, and the value scan shares scanJSONString with the
-// field extractor, so escapes — including \uXXXX — decode the same
-// everywhere. Returns "" if no usable value can be extracted.
-func salvageSurfaceFromPartial(raw string) string {
-	keyIdx := findKeyOutsideStrings(raw, "surface_response")
-	if keyIdx == -1 {
-		return ""
-	}
-	colonIdx := strings.IndexByte(raw[keyIdx:], ':')
-	if colonIdx == -1 {
-		return ""
-	}
-	colonIdx += keyIdx
-	quoteIdx := strings.IndexByte(raw[colonIdx:], '"')
-	if quoteIdx == -1 {
-		return ""
-	}
-	open := colonIdx + quoteIdx
-
-	if val, _, ok := scanJSONString(raw, open); ok {
-		return strings.TrimSpace(val)
-	}
-
-	// Closing quote never appeared — output was truncated mid-string. If we
-	// got at least a few meaningful characters, return what we have; the
-	// user is better off seeing the partial message than the raw envelope.
-	if val, ok := scanJSONStringPrefix(raw, open); ok {
-		salvaged := strings.TrimSpace(val)
-		if len(salvaged) >= 8 {
-			return salvaged + " […truncated]"
-		}
-	}
-	return ""
-}
-
 // truncatedEnvelopeMessage builds a friendly user-facing message when the
 // model produced a partial envelope with no recoverable surface_response.
 // If a decision_summary was captured before truncation, we surface it so
 // the user has some idea what the model had decided.
-func truncatedEnvelopeMessage(raw string) string {
-	summary := extractStringField(raw, "decision_summary")
+func truncatedEnvelopeMessage(summary string) string {
 	if summary != "" {
 		// Rune cut: a byte cut can split a multi-byte rune and hand the
 		// user invalid UTF-8 in the one message meant to reassure them.
 		// The summary is meant to be two sentences; the cut only bounds a
 		// model that ignored that, and is marked with an ellipsis.
-		if runes := []rune(summary); len(runes) > 600 {
-			summary = string(runes[:600]) + "…"
+		count := 0
+		for index := range summary {
+			if count == 600 {
+				summary = summary[:index] + "…"
+				break
+			}
+			count++
 		}
-		return "_The model's response was cut off before it could write a reply (likely an output-token limit). It had decided:_\n\n> " + summary
+		return "_The model's response did not contain a readable reply. It had decided:_\n\n> " + summary
 	}
-	return "_The model's response was cut off before it could write a reply (likely an output-token limit). Please ask again — possibly more narrowly._"
-}
-
-// extractStringField pulls the value of a JSON string field out of a possibly
-// malformed/truncated envelope. Used by truncatedEnvelopeMessage to recover
-// decision_summary. Returns "" if not found or the value is non-string. Shares
-// the key lookup and value scan with the surface salvager.
-func extractStringField(raw, field string) string {
-	keyIdx := findKeyOutsideStrings(raw, field)
-	if keyIdx == -1 {
-		return ""
-	}
-	colonIdx := strings.IndexByte(raw[keyIdx:], ':')
-	if colonIdx == -1 {
-		return ""
-	}
-	colonIdx += keyIdx
-	quoteIdx := strings.IndexByte(raw[colonIdx:], '"')
-	if quoteIdx == -1 {
-		return ""
-	}
-	open := colonIdx + quoteIdx
-
-	// A truncated envelope ends mid-value; the prefix scan recovers what
-	// arrived instead of failing the whole field.
-	if val, _, ok := scanJSONString(raw, open); ok {
-		return strings.TrimSpace(val)
-	}
-	if val, ok := scanJSONStringPrefix(raw, open); ok {
-		return strings.TrimSpace(val)
-	}
-	return ""
+	return "_The model's response did not contain a readable reply. Please ask again — possibly more narrowly._"
 }
 
 // =============================================================================
@@ -328,24 +249,20 @@ func (rp *ResponseProcessor) Process(rawResponse string) (*ArticulationResult, e
 			stats.FallbackParses++
 		})
 
-		// Salvage path: if the raw text looks like a piggyback envelope
-		// (LLM started emitting JSON but never finished), we should not
-		// dump the bare control_packet to the user. That's the
-		// "{control_packet:..., tool_requests:" blob they were seeing.
-		// Try to extract surface_response heuristically; if that fails,
-		// substitute a friendly "model output was truncated" message
-		// with whatever reasoning we can recover.
-		if looksLikePartialEnvelope(raw) {
+		// A malformed envelope may contribute only its display fields.
+		// Otherwise show the host notice, never the raw control object.
+		if display := readPartialDisplay(raw); display.envelope {
 			result.Admission = AdmissionMalformed
-			if salvaged := salvageSurfaceFromPartial(raw); salvaged != "" {
+			if salvaged := display.surface; salvaged != "" {
 				result.Surface = salvaged
 				result.Warnings = append(result.Warnings, "Recovered surface_response from partial JSON envelope")
 			} else {
-				friendly := truncatedEnvelopeMessage(raw)
+				friendly := truncatedEnvelopeMessage(display.summary())
 				result.Surface = friendly
-				result.Warnings = append(result.Warnings, "Model response was truncated before surface_response — showing fallback message")
+				result.Warnings = append(result.Warnings, "No readable surface_response in malformed envelope — showing fallback message")
 			}
 		} else {
+			result.Surface = strings.ToValidUTF8(result.Surface, "\uFFFD")
 			result.Warnings = append(result.Warnings, "No valid JSON found, using raw response as surface")
 		}
 
