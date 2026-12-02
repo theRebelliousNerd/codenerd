@@ -26,3 +26,15 @@ listed in [13-INIT-AND-REORIENTATION.md](13-INIT-AND-REORIENTATION.md). Neither
 source inspection nor file creation establishes passing behavior.
 
 The running-session hook can publish the exact public fact delta atomically through `RefreshResult.Apply` (`internal/orient/snapshot.go:258`). No caller in the incremental scanner was edited by C2a.
+
+### History and freshness entry paths
+
+Init measures the captured history (`internal/init/phase_orient.go:137`).
+Workspace boot and incremental world refresh enter the same orientation
+refresh (`internal/system/orientation_refresh_boot.go:22`,
+`internal/world/incremental_scan.go:797`). The isolated freshness policy
+runs before whole-engine refresh
+(`internal/orient/snapshot.go:480`). Init artifacts and incremental
+transaction projection are covered by
+`internal/init/orientation_test.go:124` and
+`internal/world/orientation_scan_test.go:118`.

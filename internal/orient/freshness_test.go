@@ -3,10 +3,10 @@ package orient
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"codenerd/internal/config"
@@ -62,7 +62,7 @@ func TestRefreshStalenessPolicy(t *testing.T) {
 
 // Boot constructs several workspace kernels in one process, and each used to
 // re-run all of Refresh. The memo may serve the second unchanged call, but a
-// document edit (a different stat identity) must invalidate it and reach the
+// document edit with restored metadata must invalidate it and reach the
 // freshness rules again.
 func TestRefreshUnchangedMemoizedAndEditInvalidates(t *testing.T) {
 	ctx := context.Background()
@@ -95,7 +95,15 @@ func TestRefreshUnchangedMemoizedAndEditInvalidates(t *testing.T) {
 			t.Fatalf("unchanged refresh %d = %+v, want a no-stale result", i, out)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "DESIGN.md"), []byte("# Design, changed\nMore.\n"), 0o644); err != nil {
+	path := filepath.Join(root, "DESIGN.md")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("# Rework\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	out, err := Refresh(ctx, root, nil)
@@ -147,11 +155,11 @@ func TestRefreshUncommittedDeletionIsARemovedDocument(t *testing.T) {
 }
 
 func TestRefreshHistoryDeltaPreservesDays(t *testing.T) {
-	base, _, err := factsFromGitLog(strings.NewReader(commitMarker+"aaaa|1767225600\nA\tDESIGN.md\n"), false)
+	base, _, err := parseHistoryFixture(commitMarker+"aaaa|1767225600\nA\tDESIGN.md\n", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	delta, _, err := factsFromGitLog(strings.NewReader(commitMarker+"bbbb|1767225601\nM\tDESIGN.md\nA\tnew.go\n"), false)
+	delta, _, err := parseHistoryFixture(commitMarker+"bbbb|1767225601\nM\tDESIGN.md\nA\tnew.go\n", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,5 +277,107 @@ func TestRefreshNewCommitAnswersSurvive(t *testing.T) {
 	}
 	if digests != 1 {
 		t.Fatalf("body digest census=%d want=1", digests)
+	}
+}
+
+func TestRefreshHistoryRangeDetectsRenameHiddenByEndpoints(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	runGit(t, root, "init")
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("initial.go", "package fixture\nfunc FromOldIdentity() {}\n")
+	write("DESIGN.md", "# Design\nAn orientation fixture.\n")
+	runGit(t, root, "add", "--all")
+	runGit(t, root, "commit", "-m", "initial")
+	baseline, err := Measure(ctx, root, config.DefaultOrientConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := baseline.Engine(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err := baseline.Save(root, engine); err != nil {
+		t.Fatal(err)
+	}
+
+	runGit(t, root, "mv", "initial.go", "renamed.go")
+	runGit(t, root, "commit", "-m", "rename")
+	write("initial.go", "package fixture\nconst NewIdentity = 1\n")
+	runGit(t, root, "add", "--", "initial.go")
+	runGit(t, root, "commit", "-m", "reuse the previous name")
+
+	out, err := Refresh(ctx, root, nil)
+	if err != nil || !out.Refreshed {
+		t.Fatalf("refresh = %+v, %v", out, err)
+	}
+	refreshed, err := LoadSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := ScanHistory(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, want := indexHist(refreshed.Facts), indexHist(full.Facts)
+	if got["initial.go"] != want["initial.go"] || got["renamed.go"] != want["renamed.go"] ||
+		want["initial.go"].commits != 1 || want["renamed.go"].commits != 2 {
+		t.Fatalf("delta diverged from whole history: got %v, want %v", got, want)
+	}
+}
+
+func TestRefreshHistoryDeepensWithoutHeadChange(t *testing.T) {
+	ctx := context.Background()
+	source := t.TempDir()
+	runGit(t, source, "init")
+	for _, name := range []string{"old.go", "middle.go", "recent.go"} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte("package fixture\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, source, "add", name)
+		runGit(t, source, "commit", "-m", name)
+	}
+	remotePath := filepath.ToSlash(source)
+	if filepath.VolumeName(source) != "" {
+		remotePath = "/" + remotePath
+	}
+	remote := (&url.URL{Scheme: "file", Path: remotePath}).String()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "shallow")
+	runGit(t, parent, "clone", "--depth=1", remote, root)
+	baseline, err := Measure(ctx, root, config.DefaultOrientConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := baseline.Engine(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err := baseline.Save(root, engine); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := Refresh(ctx, root, nil); err != nil || out.Refreshed {
+		t.Fatalf("unchanged shallow orientation = %+v, %v", out, err)
+	}
+	runGit(t, root, "fetch", "--deepen=1", "origin")
+
+	out, err := Refresh(ctx, root, nil)
+	if err != nil || !out.Refreshed || len(out.Stale) != 1 || types.ExtractString(out.Stale[0].Args[0]) != "/history_boundary_changed" {
+		t.Fatalf("same-head deepening refresh = %+v, %v", out, err)
+	}
+	got, err := LoadSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Head != baseline.Head || indexHist(got.Facts)["middle.go"].commits != 1 ||
+		findArg(got.Facts, "repo_span", 2) != "2" || findArg(got.Facts, "repo_span", 3) != "/yes" {
+		t.Fatalf("snapshot missed newly reachable history at %s: %v", got.Head, indexHist(got.Facts))
 	}
 }

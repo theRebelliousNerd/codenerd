@@ -109,3 +109,13 @@ from the `knowledge_atom_row` and `knowledge_atom_origin_gone` measurements
 same base (`TestPolicy_MirroredCopiesAreOneKnowledgeSource`,
 `TestEcosystemKnowledgeByAgent_SharedParagraphIsOneRow`,
 `TestKnowledgeRefreshFoldsMirrorCopiesAndRetiresGoneSources`).
+
+### Git history and document identity
+
+The history reader consumes NUL-delimited Git paths and counts a path once
+per commit. Tracked-document enumeration preserves the same path identity
+(`internal/orient/history.go:69`, `:225`, `internal/orient/docs.go:208`).
+Refresh tests the actual commit range for renames. A rename inside the range
+or a new shallow boundary triggers a pinned full measurement
+(`internal/orient/snapshot.go:516`, `internal/orient/freshness_test.go:283`,
+`:335`).

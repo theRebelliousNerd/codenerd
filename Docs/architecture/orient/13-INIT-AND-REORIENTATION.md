@@ -50,3 +50,16 @@ Acceptance commands (authored, not run by this author-only lane):
 Source seams: `Initialize` (`internal/init/initializer.go:469`) invokes
 `runOrientation` (`internal/init/phase_orient.go:38`); `Measure` (`internal/orient/snapshot.go:77`) collects the shared census; `Refresh` (`internal/orient/snapshot.go:281`) derives freshness and replaces measurements.
 These are source witnesses. Runtime exits remain unexecuted.
+
+### Warm freshness reuse
+
+A warm orientation check may reuse the last Mangle freshness decision only for
+the same snapshot, head, tracked paths and document bytes. Compare document
+digests with the bodies actually observed for that decision. An equal-size
+rewrite with a restored mtime still reaches the freshness rules.
+
+A Git shallow-boundary change invalidates history even when HEAD and document
+bytes are unchanged. Measure Git's boundary across refresh, and let Mangle
+derive the stale reason. Rebuild history at the captured head rather than
+merging old day witnesses across the changed boundary. A legacy snapshot
+without the boundary observation establishes a new history baseline once.

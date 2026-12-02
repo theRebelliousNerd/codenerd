@@ -206,7 +206,7 @@ func collectDocBodies(ctx context.Context, root string, cfg config.OrientConfig,
 // out, so the freshness rules see it as removed (freshness.mg) instead of
 // every refresh failing to read it.
 func trackedDocs(ctx context.Context, root string) ([]string, error) {
-	cmd := gitCmd(ctx, root, "-c", "core.quotePath=false", "-c", "safe.directory=*", "ls-files", "-z")
+	cmd := gitCmd(ctx, root, "-c", "safe.directory=*", "ls-files", "-z", "--deduplicate")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("orient docs: git ls-files: %w", err)
@@ -216,8 +216,8 @@ func trackedDocs(ctx context.Context, root string) ([]string, error) {
 		if len(raw) == 0 {
 			continue
 		}
-		p := cleanGitPath(string(raw))
-		if p == "" || !isDocPath(p) {
+		p := string(raw)
+		if !isDocPath(p) {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p))); err != nil {

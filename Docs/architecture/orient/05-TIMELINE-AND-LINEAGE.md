@@ -116,3 +116,13 @@ embedder must preserve or remeasure unchanged embedding diagnostics. C3 cannot
 claim those integration gates from source authoring. Ollama's existing batch
 interface also remains the backend owner's responsibility; C3 bounds interface
 calls and does not claim a measured native GPU batch throughput.
+
+### History path and range identity
+
+Measure the path bytes Git emits in its NUL-delimited name-status protocol.
+Whitespace, literal backslashes and delimiters inside a path stay part of its
+identity. Each observed commit contributes at most once per canonical path.
+For refresh, inspect the commits in the disjoint history range itself; a range
+containing a rename requires whole-history remeasurement even if the endpoint
+trees have the same names. Simple advances reuse the range already read for
+that check.

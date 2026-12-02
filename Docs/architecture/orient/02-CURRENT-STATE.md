@@ -43,3 +43,15 @@ The existing incremental scan does not yet call the new refresh API. Changed
 roles remain pending until an LLM-capable pass transduces them. The typed
 orientation section is not registered on the live `UserConfig` in this tree;
 its scoped reader is `LoadOrientConfig` (`internal/config/orient.go:97`).
+
+### Freshness inputs
+
+Initial measurement and refresh read the committed history at a captured
+HEAD and observe Git's shallow boundary
+(`internal/orient/history.go:107`, `:123`). Warm reuse compares the actual
+tracked-document digests and the current boundary
+(`internal/orient/snapshot.go:70`). The freshness policy publishes a distinct
+history-boundary stale reason
+(`internal/orient/freshness.mg:19`). Regression fixtures exercise a
+same-size document rewrite and a fetch that deepens a still-shallow clone
+(`internal/orient/freshness_test.go:67`, `:335`).

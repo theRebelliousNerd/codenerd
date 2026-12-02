@@ -2,7 +2,10 @@ package orient
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -56,38 +59,38 @@ func ScanHistory(ctx context.Context, root string) (*History, error) {
 			Empty:   true,
 		}, nil
 	}
-	cmd := gitCmd(ctx, root,
-		"-c", "core.quotePath=false",
-		"-c", "safe.directory=*",
-		"--no-pager", "log",
-		"--name-status", "--find-renames",
-		"--format=format:"+commitMarker+"%H|%ct",
-	)
-	stdout, err := cmd.StdoutPipe()
+	rows, err := readHistory(ctx, root, "HEAD", shallow)
 	if err != nil {
 		return nil, err
+	}
+	return &History{Facts: rows.facts, Shallow: shallow, Commits: rows.commits}, nil
+}
+
+func readHistory(ctx context.Context, root, revision string, shallow bool) (historyRows, error) {
+	cmd := gitCmd(ctx, root, "-c", "safe.directory=*", "--no-pager", "log",
+		"-z", "--name-status", "--find-renames", "--topo-order", "--no-color", "--no-show-signature",
+		"--format=tformat:%x00"+commitMarker+"%H|%ct", revision, "--")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return historyRows{}, err
 	}
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("orient history: git log: %w", err)
+		return historyRows{}, fmt.Errorf("orient history: git log: %w", err)
 	}
-	facts, n, err := factsFromGitLog(stdout, shallow)
+	rows, err := factsFromGitLog(stdout, shallow)
 	if err != nil {
 		_ = cmd.Process.Kill()
 	}
 	waitErr := cmd.Wait()
 	if err != nil {
-		return nil, err
+		return historyRows{}, err
 	}
 	if waitErr != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = waitErr.Error()
-		}
-		return nil, fmt.Errorf("orient history: git log: %s", msg)
+		return historyRows{}, fmt.Errorf("orient history: git log: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
 	}
-	return &History{Facts: facts, Shallow: shallow, Commits: n}, nil
+	return rows, nil
 }
 
 func ensureWorkTree(ctx context.Context, root string) error {
@@ -97,6 +100,33 @@ func ensureWorkTree(ctx context.Context, root string) error {
 		return fmt.Errorf("orient history: %s is not a git work tree", root)
 	}
 	return nil
+}
+
+const fullHistoryBoundary = "full"
+
+func historyBoundary(ctx context.Context, root string) (string, error) {
+	cmd := gitCmd(ctx, root, "-c", "safe.directory=*", "rev-parse", "--path-format=absolute", "--git-path", "shallow")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("orientation history boundary: %w", err)
+	}
+	data, err := os.ReadFile(strings.TrimRight(string(out), "\r\n"))
+	if errors.Is(err, os.ErrNotExist) || err == nil && len(data) == 0 {
+		return fullHistoryBoundary, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("orientation history boundary: %w", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+func measureHistoryAt(ctx context.Context, root, head, boundary string) ([]types.Fact, error) {
+	shallow := boundary != fullHistoryBoundary
+	if head == "" {
+		return spanFacts(0, 0, 0, shallow), nil
+	}
+	rows, err := readHistory(ctx, root, head, shallow)
+	return rows.facts, err
 }
 
 func isShallow(ctx context.Context, root string) (bool, error) {
@@ -153,20 +183,37 @@ func withEnv(base []string, kv map[string]string) []string {
 }
 
 type statusChange struct {
-	code  string
-	paths []string
+	code       byte
+	path, dest string
 }
 
 type pendingCommit struct {
-	hash    string
 	unix    int64
 	changes []statusChange
 }
 
 type fileRec struct {
 	first, last int64
-	commits     map[string]struct{}
+	commits     int64
 	days        map[int64]struct{}
+}
+
+type historyRows struct {
+	facts   []types.Fact
+	commits int
+	renamed bool
+}
+
+// splitGitLog uses Git's NUL separator, including for paths that look like
+// status or marker tokens. Protocol order disambiguates the tokens.
+func splitGitLog(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexByte(data, 0); i >= 0 {
+		return i + 1, data[:i], nil
+	}
+	if atEOF && len(data) != 0 {
+		return 0, nil, io.ErrUnexpectedEOF
+	}
+	return 0, nil, nil
 }
 
 // factsFromGitLog parses `git log --name-status --find-renames` output in
@@ -175,18 +222,23 @@ type fileRec struct {
 // each rename records "this historical name is that newer path", and older
 // commits then resolve through the map. Copies are not chained; a copy is
 // a new file. A rename back to an earlier name does not close a cycle.
-func factsFromGitLog(r io.Reader, shallow bool) ([]types.Fact, int, error) {
+func factsFromGitLog(r io.Reader, shallow bool) (historyRows, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	sc.Split(splitGitLog)
 	canon := map[string]string{}
 	files := map[string]*fileRec{}
 	monthCommits := map[monthKey]int{}
 	var total int
+	var renamed bool
 	var firstUnix, lastUnix int64
 	var have bool
 	var cur *pendingCommit
 
 	resolve := func(p string) string {
+		if _, ok := canon[p]; !ok {
+			return p
+		}
 		seen := map[string]bool{}
 		for {
 			if seen[p] {
@@ -210,38 +262,34 @@ func factsFromGitLog(r io.Reader, shallow bool) ([]types.Fact, int, error) {
 		}
 		canon[old] = head
 	}
-	flush := func() error {
+	flush := func() {
 		if cur == nil {
-			return nil
+			return
 		}
 		for _, ch := range cur.changes {
-			if strings.HasPrefix(ch.code, "R") && len(ch.paths) >= 2 {
-				link(ch.paths[0], ch.paths[1])
+			if ch.code == 'R' {
+				renamed = true
+				link(ch.path, ch.dest)
 			}
 		}
 		touched := map[string]struct{}{}
 		for _, ch := range cur.changes {
-			var p string
-			switch {
-			case (strings.HasPrefix(ch.code, "R") || strings.HasPrefix(ch.code, "C")) && len(ch.paths) >= 2:
-				p = resolve(ch.paths[1])
-			case len(ch.paths) >= 1:
-				p = resolve(ch.paths[0])
+			p := ch.path
+			if ch.dest != "" {
+				p = ch.dest
 			}
-			if p != "" {
-				touched[p] = struct{}{}
-			}
+			touched[resolve(p)] = struct{}{}
 		}
 		for p := range touched {
 			rec := files[p]
 			if rec == nil {
-				rec = &fileRec{commits: map[string]struct{}{}, days: map[int64]struct{}{}}
+				rec = &fileRec{days: map[int64]struct{}{}}
 				files[p] = rec
 			}
-			rec.commits[cur.hash] = struct{}{}
+			rec.commits++
 			day := cur.unix / 86400
 			rec.days[day] = struct{}{}
-			if len(rec.commits) == 1 {
+			if rec.commits == 1 {
 				rec.first, rec.last = cur.unix, cur.unix
 			} else {
 				if cur.unix < rec.first {
@@ -263,42 +311,48 @@ func factsFromGitLog(r io.Reader, shallow bool) ([]types.Fact, int, error) {
 		}
 		have = true
 		cur = nil
-		return nil
 	}
 
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		token := sc.Text()
+		if token == "" {
 			continue
 		}
-		if strings.HasPrefix(line, commitMarker) {
-			if err := flush(); err != nil {
-				return nil, 0, err
-			}
-			hash, unix, err := parseMarker(line)
+		if strings.HasPrefix(token, commitMarker) {
+			flush()
+			_, unix, err := parseMarker(token)
 			if err != nil {
-				return nil, 0, err
+				return historyRows{}, err
 			}
-			cur = &pendingCommit{hash: hash, unix: unix}
+			cur = &pendingCommit{unix: unix}
 			continue
 		}
 		if cur == nil {
-			return nil, 0, fmt.Errorf("orient history: status line before any commit: %s", line)
+			return historyRows{}, fmt.Errorf("orient history: status %q before any commit", token)
 		}
-		ch, err := parseStatus(line)
-		if err != nil {
-			return nil, 0, err
+		code := strings.TrimPrefix(token, "\n")
+		if code == "" || !strings.ContainsRune("ACDMRTUXB", rune(code[0])) {
+			return historyRows{}, fmt.Errorf("orient history: bad name-status token %q", token)
+		}
+		ch := statusChange{code: code[0]}
+		ch.path = readGitPath(sc)
+		if ch.code == 'R' || ch.code == 'C' {
+			ch.dest = readGitPath(sc)
+		}
+		if ch.path == "" || ((ch.code == 'R' || ch.code == 'C') && ch.dest == "") {
+			if err := sc.Err(); err != nil {
+				return historyRows{}, fmt.Errorf("orient history: read path: %w", err)
+			}
+			return historyRows{}, fmt.Errorf("orient history: status %q names too few paths", code)
 		}
 		cur.changes = append(cur.changes, ch)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, 0, fmt.Errorf("orient history: read git log: %w", err)
+		return historyRows{}, fmt.Errorf("orient history: read git log: %w", err)
 	}
-	if err := flush(); err != nil {
-		return nil, 0, err
-	}
+	flush()
 	if !have {
-		return spanFacts(0, 0, 0, shallow), 0, nil
+		return historyRows{facts: spanFacts(0, 0, 0, shallow)}, nil
 	}
 	facts := make([]types.Fact, 0, len(files)+8)
 	facts = append(facts, spanFacts(firstUnix, lastUnix, total, shallow)...)
@@ -312,13 +366,20 @@ func factsFromGitLog(r io.Reader, shallow bool) ([]types.Fact, int, error) {
 				p,
 				rec.first,
 				rec.last,
-				int64(len(rec.commits)),
+				rec.commits,
 				int64(len(rec.days)),
 			},
 		})
 	}
 	facts = append(facts, monthFacts(firstUnix, lastUnix, monthCommits, files)...)
-	return facts, total, nil
+	return historyRows{facts: facts, commits: total, renamed: renamed}, nil
+}
+
+func readGitPath(sc *bufio.Scanner) string {
+	if !sc.Scan() {
+		return ""
+	}
+	return sc.Text()
 }
 
 func parseMarker(line string) (string, int64, error) {
@@ -332,47 +393,6 @@ func parseMarker(line string) (string, int64, error) {
 		return "", 0, fmt.Errorf("orient history: commit time %q: %w", ts, err)
 	}
 	return hash, unix, nil
-}
-
-func parseStatus(line string) (statusChange, error) {
-	tab := strings.IndexByte(line, '\t')
-	if tab <= 0 {
-		return statusChange{}, fmt.Errorf("orient history: bad status line %q", line)
-	}
-	code := line[:tab]
-	parts := strings.Split(line[tab+1:], "\t")
-	paths := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = cleanGitPath(p)
-		if p == "" {
-			continue
-		}
-		paths = append(paths, p)
-	}
-	if len(paths) == 0 {
-		return statusChange{}, fmt.Errorf("orient history: status line names no path: %q", line)
-	}
-	return statusChange{code: code, paths: paths}, nil
-}
-
-func cleanGitPath(p string) string {
-	p = strings.TrimSpace(p)
-	if len(p) >= 2 && p[0] == '"' && p[len(p)-1] == '"' {
-		if u, err := strconv.Unquote(p); err == nil {
-			p = u
-		} else {
-			p = p[1 : len(p)-1]
-		}
-	}
-	p = strings.ReplaceAll(p, "\\", "/")
-	p = strings.TrimPrefix(p, "./")
-	for strings.HasPrefix(p, "/") {
-		p = p[1:]
-	}
-	if p == "." {
-		return ""
-	}
-	return p
 }
 
 type monthKey struct {

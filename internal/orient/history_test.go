@@ -14,6 +14,19 @@ import (
 	"codenerd/internal/types"
 )
 
+func parseHistoryFixture(text string, shallow bool) ([]types.Fact, int, error) {
+	var wire strings.Builder
+	for line := range strings.SplitSeq(text, "\n") {
+		if line == "" {
+			continue
+		}
+		wire.WriteString(strings.ReplaceAll(line, "\t", "\x00"))
+		wire.WriteByte(0)
+	}
+	rows, err := factsFromGitLog(strings.NewReader(wire.String()), shallow)
+	return rows.facts, rows.commits, err
+}
+
 func TestFactsFromGitLog_RenameCopyAndGap(t *testing.T) {
 	t.Parallel()
 	// Newest first. a.md is renamed to b.md, then (in an older commit) added.
@@ -27,7 +40,7 @@ func TestFactsFromGitLog_RenameCopyAndGap(t *testing.T) {
 		"A\treadme.md",
 		"",
 	}, "\n")
-	facts, n, err := factsFromGitLog(strings.NewReader(log), false)
+	facts, n, err := parseHistoryFixture(log, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +92,7 @@ func TestFactsFromGitLog_CopyDoesNotStitch(t *testing.T) {
 		"A\told.md",
 		"",
 	}, "\n")
-	facts, _, err := factsFromGitLog(strings.NewReader(log), false)
+	facts, _, err := parseHistoryFixture(log, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +118,7 @@ func TestFactsFromGitLog_RenameChainAndBack(t *testing.T) {
 		"A\ta.md",
 		"",
 	}, "\n")
-	facts, _, err := factsFromGitLog(strings.NewReader(chain), false)
+	facts, _, err := parseHistoryFixture(chain, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +145,7 @@ func TestFactsFromGitLog_RenameChainAndBack(t *testing.T) {
 		"A\ta.md",
 		"",
 	}, "\n")
-	facts, _, err = factsFromGitLog(strings.NewReader(back), false)
+	facts, _, err = parseHistoryFixture(back, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,10 +158,10 @@ func TestFactsFromGitLog_RenameChainAndBack(t *testing.T) {
 	}
 }
 
-func TestFactsFromGitLog_QuotedPathAndEmpty(t *testing.T) {
+func TestFactsFromGitLog_SpaceAndEmpty(t *testing.T) {
 	t.Parallel()
-	log := "---ORIENT---h|100\nA\t\"docs/my file.md\"\n"
-	facts, n, err := factsFromGitLog(strings.NewReader(log), true)
+	log := "---ORIENT---h|100\nA\tdocs/my file.md\n"
+	facts, n, err := parseHistoryFixture(log, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,14 +175,14 @@ func TestFactsFromGitLog_QuotedPathAndEmpty(t *testing.T) {
 	if got := findArg(facts, "repo_span", 3); got != "/yes" {
 		t.Fatalf("shallow %s", got)
 	}
-	facts, n, err = factsFromGitLog(strings.NewReader(""), false)
+	facts, n, err = parseHistoryFixture("", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 || findArg(facts, "repo_span", 2) != "0" {
 		t.Fatalf("empty log %+v", facts)
 	}
-	if _, _, err := factsFromGitLog(strings.NewReader("---ORIENT---nope\n"), false); err == nil {
+	if _, _, err := parseHistoryFixture("---ORIENT---nope\n", false); err == nil {
 		t.Fatal("bad marker")
 	}
 }
@@ -388,4 +401,34 @@ func TestChunkAndHeadings(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "%s", "")
+}
+
+func TestGitHistoryAndDocumentsPreserveVerbatimPathIdentity(t *testing.T) {
+	root := t.TempDir()
+	git(t, root, time.Time{}, "init")
+	path := "  notes\\history\tline\n.md"
+	paths := []string{path, "---ORIENT---file.go", "space.go "}
+	for _, name := range paths {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("# Text\n"), 0o644); err != nil {
+			t.Skipf("filesystem cannot create fixture path %q: %v", name, err)
+		}
+	}
+	git(t, root, time.Time{}, "add", "--all")
+	git(t, root, time.Time{}, "commit", "-m", "verbatim identity")
+
+	ctx := context.Background()
+	observed, err := ScanHistory(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := indexHist(observed.Facts)
+	for _, name := range paths {
+		if history[name].commits != 1 {
+			t.Errorf("history omitted %q: %v", name, history)
+		}
+	}
+	docs, err := trackedDocs(ctx, root)
+	if err != nil || len(docs) != 1 || docs[0] != path {
+		t.Fatalf("tracked docs = %q, %v", docs, err)
+	}
 }

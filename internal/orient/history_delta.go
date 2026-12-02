@@ -1,40 +1,10 @@
 package orient
 
 import (
-	"context"
-	"fmt"
-	"strings"
 	"time"
 
 	"codenerd/internal/types"
 )
-
-// historyDelta shares the whole-history parser. Only the new commits are read.
-func historyDelta(ctx context.Context, root, from, to string, shallow bool) ([]types.Fact, error) {
-	cmd := gitCmd(ctx, root, "-c", "core.quotePath=false", "-c", "safe.directory=*", "--no-pager", "log",
-		"--name-status", "--find-renames", "--format=format:"+commitMarker+"%H|%ct", from+".."+to)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	rows, _, parseErr := factsFromGitLog(stdout, shallow)
-	if parseErr != nil {
-		_ = cmd.Process.Kill()
-	}
-	waitErr := cmd.Wait()
-	if parseErr != nil {
-		return nil, parseErr
-	}
-	if waitErr != nil {
-		return nil, fmt.Errorf("orientation history delta: %w: %s", waitErr, stderr.String())
-	}
-	return rows, nil
-}
 
 func mergeHistory(base, delta []types.Fact) []types.Fact {
 	type deltaFile struct {

@@ -112,3 +112,9 @@ The gap resolution sequence follows strict dependency ordering:
    Extend Kahn topological sorting across the unit graph, implementing `start_from(Kind)` direction seeding and parametric ranking (`what_next`). Wire `/next`, `nerd next`, and intent parsing. Enforce the spec-first completion obligation in `coder_safety.mg`. Deploy durable orphan classification through `kernelClarification` and `.nerd/orientation/answers.json`.
 7. **Phase 7: Atomic Transactional Refactoring** (`GAP-ORIENT-22`)
    Generalize `repointAndDelete` into polyglot multi-file `CleanupTransaction` with method repointing, cross-file moves, AST syntax validation, post-commit build/test verification, and automatic rollback on regression.
+
+| Gap | Former behavior | Required exit | State |
+|---|---|---|---|
+| GAP-ORIENT-HISTORY-IDENTITY | Line parsing trimmed or rewrote Git paths. Endpoint diffs could miss renames inside a range. | A Git fixture preserves whitespace and path delimiters; refresh history equals full measurement after a rename within a net-unchanged range. | Closed with package verification |
+| GAP-ORIENT-FRESHNESS-MEMO-IDENTITY | Warm freshness trusted document size and mtime even when the bytes changed. | A memoized refresh detects a same-size rewrite after restored mtime and applies the normal changed-role policy. | Closed with package verification |
+| GAP-ORIENT-HISTORY-BOUNDARY | A shallow fetch could change available history while preserving HEAD and document bytes. | Warm refresh with the same HEAD detects deepening and publishes the whole reachable history at the new boundary. | Closed with package verification |

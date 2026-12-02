@@ -37,22 +37,17 @@ type Snapshot struct {
 var snapshotMu sync.Mutex
 
 // refreshMemo is the last successful Refresh decision for one exact set of
-// inputs: snapshot file identity, HEAD, and tracked-document stat identity.
+// inputs: snapshot file identity, HEAD, and tracked-document content digests.
 // Workspace kernels are constructed repeatedly in one process (the action
 // kernel plus shard kernels); without this, every construction reparsed the
 // snapshot and re-ran the orientation program only to re-derive "not stale."
 // Guarded by snapshotMu, which Refresh holds for its whole body.
 type refreshMemo struct {
-	snapshotSize int64
-	snapshotMod  int64
-	head         string
-	docs         map[string]refreshDocStat
-	pending      []types.Fact
-}
-
-type refreshDocStat struct {
-	size int64
-	mod  int64
+	snapshot os.FileInfo
+	head     string
+	boundary string
+	docs     map[string]string
+	pending  []types.Fact
 }
 
 var refreshMemos = map[string]refreshMemo{}
@@ -82,7 +77,7 @@ func cachedRefresh(ctx context.Context, root string) (*RefreshResult, bool, erro
 		return nil, false, nil
 	}
 	info, err := os.Stat(snapshotPath(root))
-	if err != nil || info.Size() != memo.snapshotSize || info.ModTime().UnixNano() != memo.snapshotMod {
+	if err != nil || !os.SameFile(info, memo.snapshot) || info.Size() != memo.snapshot.Size() || !info.ModTime().Equal(memo.snapshot.ModTime()) {
 		return miss()
 	}
 	if _, err := os.Stat(filepath.Join(root, ".nerd", "orientation", "orientation.mg")); err != nil {
@@ -93,6 +88,13 @@ func cachedRefresh(ctx context.Context, root string) (*RefreshResult, bool, erro
 		return nil, false, err
 	}
 	if head != memo.head {
+		return miss()
+	}
+	boundary, err := historyBoundary(ctx, root)
+	if err != nil {
+		return nil, false, err
+	}
+	if boundary != memo.boundary {
 		return miss()
 	}
 	paths, err := trackedDocs(ctx, root)
@@ -107,33 +109,25 @@ func cachedRefresh(ctx context.Context, root string) (*RefreshResult, bool, erro
 		if !ok {
 			return miss()
 		}
-		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(p)))
-		if err != nil || info.Size() != want.size || info.ModTime().UnixNano() != want.mod {
+		body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+		if err != nil || documentDigest(string(body)) != want {
 			return miss()
 		}
 	}
 	return &RefreshResult{Pending: cloneFactRows(memo.pending)}, true, nil
 }
 
-func rememberRefresh(root, head string, paths []string, pending []types.Fact) {
+func rememberRefresh(root, head, boundary string, digests map[string]string, pending []types.Fact) {
 	info, err := os.Stat(snapshotPath(root))
 	if err != nil {
 		return
 	}
-	docs := make(map[string]refreshDocStat, len(paths))
-	for _, p := range paths {
-		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(p)))
-		if err != nil {
-			return
-		}
-		docs[p] = refreshDocStat{size: info.Size(), mod: info.ModTime().UnixNano()}
-	}
 	refreshMemos[root] = refreshMemo{
-		snapshotSize: info.Size(),
-		snapshotMod:  info.ModTime().UnixNano(),
-		head:         head,
-		docs:         docs,
-		pending:      cloneFactRows(pending),
+		snapshot: info,
+		head:     head,
+		boundary: boundary,
+		docs:     digests,
+		pending:  cloneFactRows(pending),
 	}
 }
 
@@ -183,7 +177,11 @@ func Measure(ctx context.Context, root string, cfg config.OrientConfig, emb embe
 	if err != nil {
 		return nil, err
 	}
-	history, err := ScanHistory(ctx, root)
+	boundary, err := historyBoundary(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	history, err := measureHistoryAt(ctx, root, before, boundary)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +191,7 @@ func Measure(ctx context.Context, root string, cfg config.OrientConfig, emb embe
 	}
 	sources, discErr := Discover(root)
 	s := &Snapshot{Head: before, Config: cfg.WithDefaults(), Bodies: docs.Bodies, Sources: sources}
-	s.Facts = append(s.Facts, history.Facts...)
+	s.Facts = append(s.Facts, history...)
 	s.Facts = append(s.Facts, docs.Facts...)
 	s.Facts = append(s.Facts, Facts(sources)...)
 	s.Notes = append(s.Notes, docs.SimilarityNote)
@@ -204,7 +202,10 @@ func Measure(ctx context.Context, root string, cfg config.OrientConfig, emb embe
 		s.Notes = append(s.Notes, "Unreadable tracked document: "+p)
 	}
 	s.Facts = append(s.Facts, DocTieFacts(tiePaths(s.Facts))...)
-	s.Facts = append(s.Facts, types.Fact{Predicate: "oriented_head", Args: []any{before}})
+	s.Facts = append(s.Facts,
+		types.Fact{Predicate: "oriented_head", Args: []any{before}},
+		types.Fact{Predicate: "oriented_history_boundary", Args: []any{boundary}})
+
 	for p, body := range s.Bodies {
 		s.Facts = append(s.Facts, types.Fact{Predicate: "oriented_document", Args: []any{p, documentDigest(body)}})
 	}
@@ -212,8 +213,12 @@ func Measure(ctx context.Context, root string, cfg config.OrientConfig, emb embe
 	if err != nil {
 		return nil, err
 	}
-	if before != after {
-		return nil, fmt.Errorf("repository HEAD changed during orientation; retry on a stable revision")
+	afterBoundary, err := historyBoundary(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if before != after || afterBoundary != boundary {
+		return nil, fmt.Errorf("repository history changed during orientation; retry on a stable revision")
 	}
 	return s, nil
 }
@@ -434,12 +439,20 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 	if err != nil {
 		return nil, err
 	}
+	boundary, err := historyBoundary(ctx, root)
+	if err != nil {
+		return nil, err
+	}
 	paths, err := trackedDocs(ctx, root)
 	if err != nil {
 		return nil, err
 	}
 	bodies := map[string]string{}
-	observed := []types.Fact{{Predicate: "current_repo_head", Args: []any{head}}}
+	digests := make(map[string]string, len(paths))
+	observed := []types.Fact{
+		{Predicate: "current_repo_head", Args: []any{head}},
+		{Predicate: "current_history_boundary", Args: []any{boundary}},
+	}
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -449,7 +462,8 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 			return nil, fmt.Errorf("observe tracked document %s: %w", p, err)
 		}
 		bodies[p] = string(body)
-		observed = append(observed, types.Fact{Predicate: "current_document", Args: []any{p, documentDigest(string(body))}})
+		digests[p] = documentDigest(bodies[p])
+		observed = append(observed, types.Fact{Predicate: "current_document", Args: []any{p, digests[p]}})
 	}
 	// Staleness first, over only the freshness relations. Building the full
 	// orientation engine here asserted and evaluated the entire snapshot
@@ -458,7 +472,7 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 	var baseline []types.Fact
 	for _, row := range s.Facts {
 		switch row.Predicate {
-		case "oriented_head", "oriented_document", "orient_role_pending":
+		case "oriented_head", "oriented_history_boundary", "oriented_document", "orient_role_pending":
 			baseline = append(baseline, row)
 		}
 	}
@@ -469,7 +483,7 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 	out := &RefreshResult{Stale: decision.stale, Changed: decision.changed}
 	if len(out.Stale) == 0 {
 		out.Pending = decision.pending
-		rememberRefresh(root, head, paths, out.Pending)
+		rememberRefresh(root, head, boundary, digests, out.Pending)
 		return out, nil
 	}
 	// Stale: the pre-refresh projection is what the last refresh saved, and
@@ -500,32 +514,38 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 			historyRows = append(historyRows, row)
 		}
 	}
-	if head != s.Head {
-		ancestor := gitCmd(ctx, root, "-c", "safe.directory=*", "merge-base", "--is-ancestor", s.Head, head).Run() == nil
-		diff, diffErr := gitCmd(ctx, root, "-c", "safe.directory=*", "diff", "--name-status", "--find-renames", s.Head, head).Output()
-		renames := strings.HasPrefix(string(diff), "R") || strings.Contains(string(diff), "\nR")
-		if s.Head == "" || head == "" || !ancestor || diffErr != nil || renames || !hasDayWitness(historyRows) {
-			h, err := ScanHistory(ctx, root)
+	boundaryChanged := false
+	for _, row := range out.Stale {
+		if types.ExtractString(row.Args[0]) == "/history_boundary_changed" {
+			boundaryChanged = true
+			break
+		}
+	}
+	if head != s.Head || boundaryChanged {
+		canUseDelta := !boundaryChanged && s.Head != "" && head != "" && hasDayWitness(historyRows) &&
+			gitCmd(ctx, root, "-c", "safe.directory=*", "merge-base", "--is-ancestor", s.Head, head).Run() == nil
+		if canUseDelta {
+			delta, err := readHistory(ctx, root, s.Head+".."+head, boundary != fullHistoryBoundary)
 			if err != nil {
 				return nil, err
 			}
-			historyRows = h.Facts
-			s.Notes = append(s.Notes, "History remeasured: rewritten, renamed, unborn or pre-delta snapshot.")
-		} else {
-			shallow, err := isShallow(ctx, root)
+			if !delta.renamed {
+				historyRows = mergeHistory(historyRows, delta.facts)
+			}
+			canUseDelta = !delta.renamed
+		}
+		if !canUseDelta {
+			h, err := measureHistoryAt(ctx, root, head, boundary)
 			if err != nil {
 				return nil, err
 			}
-			delta, err := historyDelta(ctx, root, s.Head, head, shallow)
-			if err != nil {
-				return nil, err
-			}
-			historyRows = mergeHistory(historyRows, delta)
+			historyRows = h
+			s.Notes = append(s.Notes, "History remeasured: rewritten, renamed, boundary changed, unborn or pre-delta snapshot.")
 		}
 	}
 	var kept []types.Fact
 	for _, row := range s.Facts {
-		if strings.HasPrefix(row.Predicate, "repo_") || row.Predicate == "oriented_head" || row.Predicate == "oriented_document" || row.Predicate == "doc_tie" {
+		if strings.HasPrefix(row.Predicate, "repo_") || row.Predicate == "oriented_head" || row.Predicate == "oriented_history_boundary" || row.Predicate == "oriented_document" || row.Predicate == "doc_tie" {
 			continue
 		}
 		if (row.Predicate == "doc_role_claim" || row.Predicate == "doc_theme" || row.Predicate == "orient_role_pending") && changed[types.ExtractString(row.Args[0])] {
@@ -597,13 +617,18 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 	}
 	s.Head, s.Bodies = head, bodies
 	s.Facts = append(kept, historyRows...)
-	s.Facts = append(s.Facts, types.Fact{Predicate: "oriented_head", Args: []any{head}})
-	for p, body := range bodies {
-		s.Facts = append(s.Facts, types.Fact{Predicate: "oriented_document", Args: []any{p, documentDigest(body)}})
+	s.Facts = append(s.Facts,
+		types.Fact{Predicate: "oriented_head", Args: []any{head}},
+		types.Fact{Predicate: "oriented_history_boundary", Args: []any{boundary}})
+	for p, digest := range digests {
+		s.Facts = append(s.Facts, types.Fact{Predicate: "oriented_document", Args: []any{p, digest}})
 	}
 	s.Facts = append(s.Facts, DocTieFacts(tiePaths(s.Facts))...)
 	if after, err := Head(ctx, root); err != nil || after != head {
 		return nil, fmt.Errorf("HEAD changed during orientation refresh")
+	}
+	if afterBoundary, err := historyBoundary(ctx, root); err != nil || afterBoundary != boundary {
+		return nil, fmt.Errorf("history boundary changed during orientation refresh")
 	}
 	fresh, err := s.Engine(ctx)
 	if err != nil {
@@ -650,7 +675,7 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 		return nil, err
 	}
 	out.Refreshed = true
-	rememberRefresh(root, head, paths, out.Pending)
+	rememberRefresh(root, head, boundary, digests, out.Pending)
 	return out, nil
 }
 
