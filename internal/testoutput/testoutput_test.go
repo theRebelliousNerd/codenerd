@@ -378,6 +378,8 @@ func TestParse_GenericSubstringsDoNotCountViaCaller(t *testing.T) {
 		"unpassed check",
 		"no tests passed",
 		"compilation passed, no tests were run",
+		"ok  \twork/pkg\t0.040s",
+		"ok\twork/pkg\t(cached)",
 		"checking whether the previous request failed",
 	}
 	for _, input := range cases {

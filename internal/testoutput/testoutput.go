@@ -65,6 +65,10 @@ func Parse(output string) Counts {
 		case (strings.HasPrefix(lower, "ok ") || strings.HasPrefix(lower, "ok\t")) && strings.HasSuffix(lower, "[no tests to run]"),
 			(strings.HasPrefix(lower, "? ") || strings.HasPrefix(lower, "?\t")) && strings.HasSuffix(lower, "[no test files]"):
 			fallback.Parsed = true
+		case goPackagePass(lower):
+			// The package succeeded. A non-verbose "ok" reports no count
+			// of individual tests, so callers can show the original output.
+			continue
 		case strings.HasPrefix(trimmed, "FAIL\t"):
 			groupFailed = true
 		case strings.HasPrefix(lower, "test suites:"):
@@ -101,6 +105,21 @@ func Parse(output string) Counts {
 		result.Failed, result.Parsed = 1, true
 	}
 	return result
+}
+
+func goPackagePass(line string) bool {
+	if !strings.HasPrefix(line, "ok ") && !strings.HasPrefix(line, "ok\t") {
+		return false
+	}
+	fields := strings.Fields(line)
+	if len(fields) != 3 {
+		return false
+	}
+	if fields[2] == "(cached)" {
+		return true
+	}
+	_, err := time.ParseDuration(fields[2])
+	return err == nil
 }
 
 func goMarker(line, mark string) bool {

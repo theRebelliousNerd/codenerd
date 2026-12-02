@@ -1,6 +1,9 @@
 package campaign
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseTestOutput(t *testing.T) {
 	cr := &CheckpointRunner{}
@@ -101,5 +104,12 @@ func TestParseTestOutput_WhenSummaryMixesBoth_ShouldPreferFailure(t *testing.T) 
 	_, f := cr.parseTestOutput("1 failed, 3 passed\n")
 	if f != 1 {
 		t.Errorf("failed=%d, want 1 on a mixed summary line", f)
+	}
+}
+
+func TestFailureSummaryRetainsUnnamedFailures(t *testing.T) {
+	summary := testFailureSummary("suite", "exit 1", "--- FAIL: TestKnown (0.01s)\nTests: 3 failed, 2 passed")
+	if !strings.Contains(summary, "3 failed / 2 passed") || !strings.Contains(summary, "TestKnown") {
+		t.Fatalf("summary lost evidence: %q", summary)
 	}
 }

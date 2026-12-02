@@ -1140,15 +1140,9 @@ func testFailureSummary(target, runErr, output string) string {
 	var sb strings.Builder
 	counts := testoutput.Parse(output)
 	if counts.Parsed && counts.Failed > 0 {
-		// Named failures are authoritative: the generic line matcher also
-		// counts package summary lines ("FAIL\tpkg"), so the raw count can
-		// exceed the number of tests that actually broke.
-		failed := counts.Failed
+		// The runner may report more failures than it names.
 		names := counts.FailedNames
-		if len(names) > 0 {
-			failed = len(names)
-		}
-		fmt.Fprintf(&sb, "%d failed / %d passed in %s", failed, counts.Passed, target)
+		fmt.Fprintf(&sb, "%d failed / %d passed in %s", counts.Failed, counts.Passed, target)
 		const maxNames = 8
 		shown := names
 		if len(shown) > maxNames {

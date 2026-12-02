@@ -195,3 +195,5 @@ files by base name, and found no dependents for any Go file
 
 Plain test reports preserve explicit numeric outcomes, including mixed and zero
 counts. Go verbose markers identify individual tests. A passing test checkpoint requires a successful process, at least one reported passing test, and no reported failure. A quiet, empty or skip-only run leaves the checkpoint unverified. A fresh, complete Jest report takes precedence over text output and retains suite-level failures.
+
+A successful Go package summary without individual test results supplies no test count. When a runner names only some reported failures, campaign repair summaries retain both the reported count and the available names.
