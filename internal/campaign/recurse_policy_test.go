@@ -224,6 +224,8 @@ func TestRecursePolicy_ImprovementKeptOnlyOnAMeasuredMove(t *testing.T) {
 		{"extend adds a tested capability", ratchetInput{Improve: "extend", Changed: true, Gates: pass, Before: m(10, 300, 5000), After: m(11, 340, 5000)}, ratchetKeep},
 		{"extend that breaks a gate", ratchetInput{Improve: "extend", Changed: true, Gates: []ratchetGate{{Gate: "build", Before: verdictPass, After: verdictFail, AfterCount: 1}}, Before: m(10, 300, 5000), After: m(11, 340, 5000)}, ratchetRevert},
 		{"a fix that deletes the failing test", ratchetInput{TargetID: "t", TargetOK: true, Changed: true, Gates: pass, Before: m(10, 300, 5000), After: m(9, 300, 5000)}, ratchetRevert},
+		{"resolved fix loses test census", ratchetInput{TargetID: "t", TargetOK: true, Changed: true, Gates: pass, Before: m(10, 300, 5000), After: map[string]int{gates.MetricCoverage: 5000}}, ratchetRevert},
+		{"simplify loses only lines", ratchetInput{Improve: "simplify", Changed: true, Gates: pass, Before: m(10, 300, 5000), After: map[string]int{gates.MetricTests: 10, gates.MetricCoverage: 5000}}, ratchetRevert},
 		{"a fix that keeps the tests", ratchetInput{TargetID: "t", TargetOK: true, Changed: true, Gates: pass, Before: m(10, 300, 5000), After: m(10, 301, 4900)}, ratchetKeep},
 	}
 	for i, tc := range cases {

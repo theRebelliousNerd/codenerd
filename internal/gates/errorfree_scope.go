@@ -21,7 +21,11 @@ import (
 func InScope(f lintreport.Finding, patterns []string) bool {
 	dir := path.Dir(f.File)
 	for _, p := range patterns {
-		p = strings.TrimPrefix(strings.TrimSpace(p), "./")
+		p = strings.TrimSpace(p)
+		if p == "./..." {
+			return true
+		}
+		p = strings.TrimPrefix(p, "./")
 		if base, ok := strings.CutSuffix(p, "/..."); ok {
 			if base == "." || base == "" || dir == base || strings.HasPrefix(dir, base+"/") {
 				return true

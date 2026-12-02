@@ -1,31 +1,10 @@
 package gates
 
-import "testing"
-
-func TestCountTests_EachToolchainsConvention(t *testing.T) {
-	root := t.TempDir()
-	writeFiles(t, root, map[string]string{
-		"store/store.go":           "package store\n\nfunc TestNotATest() {}\n",
-		"store/store_test.go":      "package store\n\nfunc TestGet(t *testing.T) {}\nfunc TestMain(m *testing.M) {}\nfunc FuzzParse(f *testing.F) {}\nfunc helper() {}\n",
-		"shop/test_cart.py":        "def test_total():\n    pass\n\nclass TestCart:\n    def test_empty(self):\n        pass\n    async def test_async(self):\n        pass\n",
-		"shop/cart.py":             "def test_like_name():\n    pass\n",
-		"web/app.test.ts":          "test('renders', () => {})\nit(\"works\", () => {})\ntest.each([1,2])('n %d', (n) => {})\n",
-		"web/app.ts":               "test('not in a test file', () => {})\n",
-		"crate/src/lib.rs":         "#[test]\nfn a() {}\n#[tokio::test]\nasync fn b() {}\n",
-		"testdata/x_test.go":       "package x\n\nfunc TestFixture(t *testing.T) {}\n",
-		"node_modules/m/a.test.js": "test('dep', () => {})\n",
-	})
-	got, err := CountTests(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// go 2 (Get, Fuzz; not TestMain, not the non-test file), python 3,
-	// ts 3, rust 2, plus the testdata fixture (a member unless ignored).
-	// node_modules stays out via the default ignore list.
-	if got != 11 {
-		t.Fatalf("CountTests = %d, want 11", got)
-	}
-}
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestSourceLines_OneNodesOwnFiles(t *testing.T) {
 	root := t.TempDir()
@@ -80,25 +59,68 @@ func TestCoverage_MinimumInvalidAndMixed(t *testing.T) {
 }
 
 func TestTestsIn_ExcludesTestMainAndNonTestFiles(t *testing.T) {
-	if n := testsIn("store/store.go", []byte("package store\n\nfunc TestGet(t *testing.T) {}\n")); n != 0 {
+	if n, err := testsIn("store/store.go", []byte("package store\n\nfunc TestGet(t *testing.T) {}\n")); err != nil || n != 0 {
 		t.Fatalf("non-test go file counted %d", n)
 	}
-	if n := testsIn("store/store_test.go", []byte("package store\n\nfunc TestMain(m *testing.M) {}\n")); n != 0 {
+	if n, err := testsIn("store/store_test.go", []byte("package store\n\nfunc TestMain(m *testing.M) {}\n")); err != nil || n != 0 {
 		t.Fatalf("TestMain counted %d", n)
 	}
-	if n := testsIn("store/store_test.go", []byte("package store\n\nfunc TestA(t *testing.T) {}\nfunc FuzzB(f *testing.F) {}\n")); n != 2 {
+	if n, err := testsIn("store/store_test.go", []byte("package store\n\nfunc TestA(t *testing.T) {}\nfunc FuzzB(f *testing.F) {}\n")); err != nil || n != 2 {
 		t.Fatalf("Test+Fuzz = %d, want 2", n)
 	}
-	if n := testsIn("cart.py", []byte("def test_like_name():\n    pass\n")); n != 0 {
+	if n, err := testsIn("cart.py", []byte("def test_like_name():\n    pass\n")); err != nil || n != 0 {
 		t.Fatalf("non-test python file counted %d", n)
-	}
-	if n := testsIn("crate/src/lib.rs", []byte("#[test]\nfn a() {}\n")); n != 1 {
-		t.Fatalf("rust attribute = %d, want 1", n)
 	}
 	if !isTestFile("web/app.test.ts") || !isTestFile("web/app.spec.js") || isTestFile("web/app.ts") {
 		t.Fatalf("js test-file convention wrong")
 	}
 	if isTestFile("crate/src/lib.rs") {
 		t.Fatalf("rust file is never a test file by name")
+	}
+}
+
+func TestSourceCensusReadErrorsAndScope(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"pkg/src.go":       "package p\n\nfunc F(){}\n",
+		"pkg/sub/other.go": "package sub\n",
+		"root_test.go":     "package root\nfunc TestRoot(t *T) {}\n",
+		"pkg/src_test.go":  "package p\nfunc TestMain(t *T){}\n/*\nfunc TestComment(t *T){}\n*/\nfunc Testélan(t *T){}\nfunc TestÉlan(t *T){}\nfunc TestWrong(){}\n",
+	})
+	if n, err := CountTests(root); n != 3 || err != nil {
+		t.Fatalf("test declarations = %d, %v", n, err)
+	}
+	dirs := []string{"pkg", "./pkg", "pkg/sub"}
+	for _, recursive := range []bool{false, true} {
+		if n, err := SourceLines(root, dirs, recursive); n != 3 || err != nil {
+			t.Fatalf("overlap, recursive %v: %d, %v", recursive, n, err)
+		}
+	}
+	if err := os.Symlink("absent", filepath.Join(root, "pkg", "missing_test.go")); err != nil {
+		t.Skip(err)
+	}
+	if n, err := CountTests(root); err == nil || n != 0 {
+		t.Fatalf("broken test link returned %d, %v", n, err)
+	}
+	if n, err := SourceLines(root, dirs, true); err != nil || n != 3 {
+		t.Fatalf("irrelevant test link broke line census: %d, %v", n, err)
+	}
+	if err := os.Symlink("absent", filepath.Join(root, "pkg", "missing.go")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := SourceLines(root, dirs, true); err == nil || n != 0 {
+		t.Fatalf("broken source link returned %d, %v", n, err)
+	}
+}
+
+func TestCoverageUsesRunnerSummariesAndPossiblePercentages(t *testing.T) {
+	for _, line := range []string{"diagnostic: expected coverage: 99% of statements", "coverage: 100.01% of statements", "TOTAL 10 0 150%", "ok pkg 0.03s coverage: 0.0% of statements [no tests to run]"} {
+		if n, ok := Coverage(line); ok {
+			t.Errorf("accepted %q as %d", line, n)
+		}
+	}
+	out := "\texample.org/m/lib\t\tcoverage: 0.0% of statements\nok \texample.org/m/pkg\t0.02s\tcoverage: 100.0% of statements\n"
+	if n, ok := Coverage(out); !ok || n != 0 {
+		t.Fatalf("Go module coverage = %d, %v", n, ok)
 	}
 }

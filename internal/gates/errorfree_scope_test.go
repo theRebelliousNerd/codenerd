@@ -26,6 +26,11 @@ func TestSnapshot_RestrictToAndOverlay(t *testing.T) {
 		{Gate: "staticcheck", Label: "G4", Status: MeasurePass, Count: 0, Findings: []lintreport.Finding{}, Scope: []string{"./a"}},
 		{Gate: "gofmt", Label: "G10", Status: MeasurePass, Findings: []lintreport.Finding{}},
 	}}
+	whole := Snapshot{Gates: []Measurement{{Gate: "staticcheck", Status: MeasurePass, Scope: []string{"./..."}}}}
+	all, _ := base.RestrictTo(whole).Gate("staticcheck")
+	if all.Status != MeasureFail || all.Count != 3 {
+		t.Fatalf("whole-tree pattern lost findings: %+v", all)
+	}
 	before := base.RestrictTo(after)
 	sc, _ := before.Gate("staticcheck")
 	if sc.Count != 1 || sc.Findings[0].File != "a/a.go" || sc.Status != MeasureFail {

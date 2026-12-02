@@ -383,3 +383,7 @@ CPU averaged 2.27 process CPU seconds, down from 2.64. Wall time varied
 under load.
 The existing two-second regression gate passed eight consecutive runs without
 a threshold change (`internal/core/derivation_map_test.go:119`, `:142`).
+
+Recurse distinguishes missing after-measurements from numeric movement. Its
+guard rules consult the missing metric by name when judging a cycle
+(`internal/core/defaults/policy/recurse.mg`).

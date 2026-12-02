@@ -101,10 +101,11 @@ func Command(ctx context.Context, root string, g Gate, node string) (*exec.Cmd, 
 
 // boundedBuffer keeps the first and last limit/2 bytes written to it.
 type boundedBuffer struct {
-	limit   int
-	head    bytes.Buffer
-	tail    []byte
-	dropped int
+	limit     int
+	head      bytes.Buffer
+	tail      []byte
+	tailStart int // oldest retained byte after the tail wraps
+	dropped   int
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
@@ -118,10 +119,21 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return n, nil
 	}
-	b.tail = append(b.tail, p...)
-	if over := len(b.tail) - (b.limit - half); over > 0 {
-		b.dropped += over
-		b.tail = append(b.tail[:0], b.tail[over:]...)
+	tailLimit := max(0, b.limit-half)
+	if len(p) >= tailLimit {
+		b.dropped += len(b.tail) + len(p) - tailLimit
+		b.tail = append(b.tail[:0], p[len(p)-tailLimit:]...)
+		b.tailStart = 0
+		return n, nil
+	}
+	take := min(tailLimit-len(b.tail), len(p))
+	b.tail = append(b.tail, p[:take]...)
+	p = p[take:]
+	if len(p) > 0 {
+		b.dropped += len(p)
+		first := copy(b.tail[b.tailStart:], p)
+		copy(b.tail, p[first:])
+		b.tailStart = (b.tailStart + len(p)) % tailLimit
 	}
 	return n, nil
 }
@@ -130,5 +142,5 @@ func (b *boundedBuffer) String() string {
 	if b.dropped == 0 {
 		return b.head.String() + string(b.tail)
 	}
-	return fmt.Sprintf("%s\n... [%d bytes dropped] ...\n%s", b.head.String(), b.dropped, b.tail)
+	return fmt.Sprintf("%s\n... [%d bytes dropped] ...\n%s%s", b.head.Bytes(), b.dropped, b.tail[b.tailStart:], b.tail[:b.tailStart])
 }

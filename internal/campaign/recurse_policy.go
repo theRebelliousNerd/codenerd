@@ -230,20 +230,18 @@ func (p *recursePolicy) ratchet(in ratchetInput) (string, error) {
 			break
 		}
 	}
-	for _, m := range sortedMetricNames(in.Before) {
-		if strings.HasPrefix(m, gates.MetricCoverage+":") {
-			afterVal, ok := in.After[m]
-			if !ok {
-				afterVal = -1
-			}
-			facts = append(facts, core.Fact{Predicate: "recurse_metric", Args: []interface{}{in.Cycle, "/" + gates.MetricCoverage, in.Before[m], afterVal}})
+	for _, name := range sortedMetricNames(in.Before) {
+		if name == gates.MetricCoverage && hasGateCoverage {
 			continue
 		}
-		if m == gates.MetricCoverage && hasGateCoverage {
-			continue
+		metric := name
+		if strings.HasPrefix(name, gates.MetricCoverage+":") {
+			metric = gates.MetricCoverage
 		}
-		if after, ok := in.After[m]; ok {
-			facts = append(facts, core.Fact{Predicate: "recurse_metric", Args: []interface{}{in.Cycle, "/" + m, in.Before[m], after}})
+		if after, ok := in.After[name]; ok {
+			facts = append(facts, core.Fact{Predicate: "recurse_metric", Args: []interface{}{in.Cycle, "/" + metric, in.Before[name], after}})
+		} else {
+			facts = append(facts, core.Fact{Predicate: "recurse_metric_missing", Args: []interface{}{in.Cycle, "/" + metric}})
 		}
 	}
 	for _, g := range in.Gates {
@@ -283,7 +281,7 @@ func (p *recursePolicy) ratchet(in ratchetInput) (string, error) {
 // ratchetInputs are the predicates one cycle's judgment is asserted as.
 var ratchetInputs = map[string]struct{}{
 	"recurse_ratchet_changed": {}, "recurse_ratchet_target": {}, "recurse_ratchet_gate": {},
-	"recurse_ratchet_forbidden": {}, "recurse_improve": {}, "recurse_metric": {},
+	"recurse_ratchet_forbidden": {}, "recurse_improve": {}, "recurse_metric": {}, "recurse_metric_missing": {},
 	"recurse_ratchet_tested":  {},
 	"recurse_cycle_snapshots": {}, "gate_snapshot": {}, "gate_measured": {}, "gate_finding": {},
 	"gate_domain": {}, "gate_unenumerated": {}, "gate_comparison": {},

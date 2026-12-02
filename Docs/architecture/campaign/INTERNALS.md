@@ -205,3 +205,11 @@ Plain test reports preserve explicit numeric outcomes, including mixed and zero
 counts. Go verbose markers identify individual tests. A passing test checkpoint requires a successful process, at least one reported passing test, and no reported failure. A quiet, empty or skip-only run leaves the checkpoint unverified. A fresh, complete Jest report takes precedence over text output and retains suite-level failures.
 
 A successful Go package summary without individual test results supplies no test count. When a runner names only some reported failures, campaign repair summaries retain both the reported count and the available names.
+
+### Recurse measurement availability
+
+An unavailable census logs its acquisition error. When a measured guard loses
+its after value, the ratchet receives an explicit missing measurement. Loss of
+a test-count guard blocks adoption, and loss of a coverage guard blocks an
+improvement. Partial output cannot establish the minimum of a coverage report.
+The journal identifies measurements that became unavailable.

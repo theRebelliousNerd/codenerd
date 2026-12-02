@@ -980,6 +980,7 @@ func (r *recurseRun) measure(ctx context.Context, g gates.Gate, nodeID string, n
 		findingPath:   map[string]string{},
 		allFindingIDs: map[string]bool{},
 	}
+	var combined strings.Builder
 	for i, path := range paths {
 		res := gates.Run(ctx, r.root, g, path)
 		run.invocations = append(run.invocations, res)
@@ -1025,7 +1026,11 @@ func (r *recurseRun) measure(ctx context.Context, g gates.Gate, nodeID string, n
 		// Combine: the first failure's command is the check, every run's
 		// output is the evidence, and one unverified run leaves the whole
 		// node unverified.
-		run.result.Output += "\n" + res.Output
+		if i == 1 {
+			combined.WriteString(run.result.Output)
+		}
+		combined.WriteByte('\n')
+		combined.WriteString(res.Output)
 		if run.result.Passed && !res.Passed {
 			run.result.Argv, run.result.ExitCode = res.Argv, res.ExitCode
 		}
@@ -1033,6 +1038,10 @@ func (r *recurseRun) measure(ctx context.Context, g gates.Gate, nodeID string, n
 		if run.result.Err == nil {
 			run.result.Err = res.Err
 		}
+	}
+	if len(paths) > 1 {
+		run.result.Output = combined.String()
+		run.result.Truncated = run.truncated
 	}
 	if r.cfg.Mission != nil && snapshot != "" {
 		if after, err := evidence.Snapshot(ctx, r.root); err == nil && after == snapshot {
@@ -1792,10 +1801,14 @@ func (r *recurseRun) metrics(node SubsystemNode, own []gates.Gate, runs map[stri
 	m := map[string]int{}
 	if n, err := gates.CountTests(r.root); err == nil {
 		m[gates.MetricTests] = n
+	} else {
+		r.logf("recurse test count unavailable: %v", err)
 	}
 	if !node.CrossCutting && len(node.Paths) > 0 {
 		if n, err := gates.SourceLines(r.root, node.Paths, slices.Contains(node.Languages, "rust")); err == nil {
 			m[gates.MetricLines] = n
+		} else {
+			r.logf("recurse source lines for %s unavailable: %v", node.ID, err)
 		}
 	}
 	hasCov := false
@@ -1804,7 +1817,8 @@ func (r *recurseRun) metrics(node SubsystemNode, own []gates.Gate, runs map[stri
 		if g.Kind != gates.Test {
 			continue
 		}
-		if cov, ok := gates.Coverage(runs[gateKey(g.ID, node.ID)].result.Output); ok {
+		run := runs[gateKey(g.ID, node.ID)]
+		if cov, ok := run.coverage(g); ok {
 			m[gates.MetricCoverage+":"+g.ID] = cov
 			if !hasCov || cov < minCov {
 				minCov = cov
@@ -1816,6 +1830,29 @@ func (r *recurseRun) metrics(node SubsystemNode, own []gates.Gate, runs map[stri
 		m[gates.MetricCoverage] = minCov
 	}
 	return m
+}
+
+// coverage requires a usable report from each invocation of a collapsed node.
+func (run gateRun) coverage(g gates.Gate) (int, bool) {
+	if run.truncated || run.result.Truncated || !run.result.Passed || run.result.Unverified() {
+		return 0, false
+	}
+	invocations := run.invocations
+	if len(invocations) == 0 {
+		invocations = []gates.Result{run.result}
+	}
+	lowest := 10000
+	for _, res := range invocations {
+		if res.Truncated || !res.Passed || res.Unverified() || g.NoTests(res.ExitCode) || strings.Contains(res.Output, " bytes dropped] ...") {
+			return 0, false
+		}
+		cov, ok := gates.Coverage(res.Output)
+		if !ok {
+			return 0, false
+		}
+		lowest = min(lowest, cov)
+	}
+	return lowest, true
 }
 
 // metricsDelta renders before and after for the journal: "tests 10->12".
@@ -1833,6 +1870,8 @@ func metricsDelta(before, after map[string]int) string {
 		}
 		if a, ok := after[name]; ok {
 			parts = append(parts, fmt.Sprintf("%s %d->%d", name, before[name], a))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s %d->unavailable", name, before[name]))
 		}
 	}
 	return strings.Join(parts, ", ")

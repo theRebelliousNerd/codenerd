@@ -570,3 +570,31 @@ func TestRecurseCargoInheritedDependencyClosure(t *testing.T) {
 		}
 	})
 }
+
+func TestRecurseCoverageRequiresCompleteSuccessfulRun(t *testing.T) {
+	r := &recurseRun{root: t.TempDir()}
+	node := SubsystemNode{ID: "pkg"}
+	g := gates.Gate{ID: "test", Kind: gates.Test, OKExitCodes: []int{0, 5}, NoTestsExitCodes: []int{5}}
+	for _, res := range []gates.Result{{Passed: true, Truncated: true}, {ExitCode: 1}, {Passed: true, ExitCode: 5}} {
+		res.Output = "TOTAL 10 0 100%\n"
+		m := r.metrics(node, []gates.Gate{g}, map[string]gateRun{gateKey(g.ID, node.ID): {result: res}})
+		if _, ok := m[gates.MetricCoverage]; ok {
+			t.Errorf("unverified report supplied coverage: %+v", res)
+		}
+	}
+}
+
+func TestRecurseCoverageNeedsEveryCollapsedPackage(t *testing.T) {
+	g := gates.Gate{Kind: gates.Test, OKExitCodes: []int{0, 5}, NoTestsExitCodes: []int{5}}
+	first := gates.Result{Passed: true, Output: "TOTAL 10 0 100%"}
+	run := gateRun{result: first, invocations: []gates.Result{first, {Passed: true, Output: "TOTAL 10 4 60%"}}}
+	if got, ok := run.coverage(g); !ok || got != 6000 {
+		t.Fatalf("package minimum = %d, %v", got, ok)
+	}
+	for _, second := range []gates.Result{{Passed: true, Output: "success"}, {Passed: true, Truncated: true, Output: "TOTAL 10 5 50%"}, {Passed: true, ExitCode: 5, Output: "TOTAL 0 0 100%"}} {
+		run.invocations[1] = second
+		if got, ok := run.coverage(g); ok {
+			t.Errorf("incomplete package supplied aggregate %d", got)
+		}
+	}
+}

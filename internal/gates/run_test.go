@@ -1,9 +1,11 @@
 package gates
 
 import (
+	"bytes"
 	"codenerd/internal/build"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strings"
@@ -210,4 +212,37 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestBoundedGateOutputMatchesUnboundedStream(t *testing.T) {
+	for _, limit := range []int{0, 1, 2, 7, 40, 4096} {
+		b := boundedBuffer{limit: limit}
+		var all string
+		for _, piece := range []string{"", "a", "bcd", strings.Repeat("xy", 20000), "tail", "z", "another tail"} {
+			n, err := b.Write([]byte(piece))
+			if err != nil || n != len(piece) {
+				t.Fatalf("write %d, %v", n, err)
+			}
+			all += piece
+			want := all
+			if len(all) > limit {
+				want = fmt.Sprintf("%s\n... [%d bytes dropped] ...\n%s", all[:limit/2], len(all)-limit, all[len(all)-(limit-limit/2):])
+			}
+			if got := b.String(); got != want {
+				t.Fatalf("retained wrong head/tail (limit=%d, written=%d)", limit, len(all))
+			}
+		}
+	}
+}
+
+func BenchmarkGateOutputAfterTruncation(b *testing.B) {
+	chunk := bytes.Repeat([]byte("x"), 128)
+	buf := boundedBuffer{limit: 1 << 20}
+	buf.Write(bytes.Repeat(chunk, (1<<20)/len(chunk)))
+	b.ReportAllocs()
+	b.SetBytes(int64(len(chunk)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		buf.Write(chunk)
+	}
 }

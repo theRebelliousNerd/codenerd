@@ -101,6 +101,7 @@ Decl recurse_guard_metric(Metric) bound [/name].
 Decl recurse_improve_guard_metric(Metric) bound [/name].
 Decl recurse_metric_moved(Cycle, Metric, Direction) bound [/number, /name, /name].
 Decl recurse_improved(Cycle) bound [/number].
+Decl recurse_guard_unavailable(Cycle) bound [/number].
 Decl recurse_metric_regressed(Cycle) bound [/number].
 Decl recurse_cycle_succeeds(Cycle) bound [/number].
 
@@ -313,7 +314,8 @@ recurse_cycle_keeps(Cycle) :-
     recurse_cycle_succeeds(Cycle),
     !recurse_cycle_worse(Cycle),
     !recurse_cycle_refused(Cycle),
-    !recurse_metric_regressed(Cycle).
+    !recurse_metric_regressed(Cycle),
+    !recurse_guard_unavailable(Cycle).
 
 recurse_ratchet(Cycle, /refuse) :-
     recurse_cycle_refused(Cycle).
@@ -387,6 +389,15 @@ recurse_improved(Cycle) :-
 # may lower coverage.
 recurse_guard_metric(/tests).
 recurse_improve_guard_metric(/coverage).
+
+recurse_guard_unavailable(Cycle) :-
+    recurse_metric_missing(Cycle, Metric),
+    recurse_guard_metric(Metric).
+
+recurse_guard_unavailable(Cycle) :-
+    recurse_improve(Cycle, Angle),
+    recurse_metric_missing(Cycle, Metric),
+    recurse_improve_guard_metric(Metric).
 
 recurse_metric_regressed(Cycle) :-
     recurse_guard_metric(Metric),

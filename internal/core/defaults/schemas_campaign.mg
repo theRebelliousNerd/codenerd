@@ -566,3 +566,6 @@ Decl requires_resource(TaskID, Resource) bound [/string, /string].
 
 # task_sub_campaign(TaskID, SubCampaignID) - /campaign_ref target
 Decl task_sub_campaign(TaskID, SubCampaignID) bound [/string, /string].
+
+# A previously observed recurse metric could not be measured after the attempt.
+Decl recurse_metric_missing(Cycle, Metric) bound [/number, /name].
