@@ -280,3 +280,37 @@ func TestMissionJudgmentsCannotBeWrittenByTheModel(t *testing.T) {
 		}
 	}
 }
+
+func TestMissionBeginCanonicalizesBothWorkspaceSpellings(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "mission-alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("directory alias unavailable: %v", err)
+	}
+	k, err := core.NewRealKernelWithWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newMission := func() *RecurseMission {
+		return &RecurseMission{
+			Text: "Measure the checked-out workspace", Limits: config.DefaultMissionConfig(),
+			Deliberator:       &deliberation.Service{Workspace: root, Session: "workspace-identity", Kernel: k},
+			QuiesceBackground: func(context.Context) (func(), error) { return func() {}, nil },
+		}
+	}
+	other := newMission()
+	if _, release, err := other.begin(t.Context(), t.TempDir()); err == nil {
+		release()
+		t.Fatal("a different directory was admitted as the mission workspace")
+	}
+	mission := newMission()
+	_, release, err := mission.begin(t.Context(), alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil || mission.Deliberator.Workspace != canonical {
+		t.Fatalf("mission workspace=%q after alias admission; canonical=%q err=%v", mission.Deliberator.Workspace, canonical, err)
+	}
+}

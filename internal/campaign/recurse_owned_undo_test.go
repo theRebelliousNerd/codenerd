@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -237,5 +238,33 @@ func TestRecurseCycles_IncorporatesPreExistingHumanEditInVisitedNode(t *testing.
 	}
 	if len(stillDirty) != 0 {
 		t.Fatalf("expected human edit in web/helper.go to be incorporated into web's kept commit, got dirty=%v", stillDirty)
+	}
+}
+
+func TestUndoOwnedReportsAliasedPathWithSpacesOnce(t *testing.T) {
+	const path = "store/retained file.txt"
+	root := recurseFixture(t, map[string]string{path: "original"})
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace alias")
+	if err := os.Symlink(canonical, alias); err != nil {
+		t.Skipf("directory alias unavailable: %v", err)
+	}
+	const humanEdit = "later human edit"
+	write(t, root, path, humanEdit)
+	r := &recurseRun{root: canonical, git: recurseGit{root: canonical}}
+	report, err := r.undoOwned(t.Context(), nil, []observation.FileWrite{{
+		Path: filepath.Join(alias, filepath.FromSlash(path)), Before: known("original"), After: known("attempt"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "left in place: " + path + " (changed since the attempt wrote it)"; report != want {
+		t.Fatalf("retained edit report = %q, want %q", report, want)
+	}
+	if got := mustRead(t, root, path); got != humanEdit {
+		t.Fatalf("reporting changed the later edit: %q", got)
 	}
 }

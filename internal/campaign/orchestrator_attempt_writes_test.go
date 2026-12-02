@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,8 +67,7 @@ func TestUndoAttemptWrites_PutsBackOnlyWhatTheAttemptStillOwns(t *testing.T) {
 	if got := read("unread.go"); got != "attempt" {
 		t.Errorf("unread.go = %q: a path with no known preimage must be left alone", got)
 	}
-	slices.Sort(left)
-	if len(left) != 2 || !strings.Contains(left[0], "sibling.go (changed since") || !strings.Contains(left[1], "unread.go (what it held before") {
+	if len(left) != 2 || !strings.Contains(left[0].String(), "sibling.go (changed since") || !strings.Contains(left[1].String(), "unread.go (what it held before") {
 		t.Errorf("left = %v, want sibling.go and unread.go named with their reasons", left)
 	}
 }

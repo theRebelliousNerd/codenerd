@@ -87,11 +87,14 @@ func executableIdentity(path string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
+	selected, err := os.Stat(abs)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve Go executable %q: %w", path, err)
+		return "", "", err
 	}
-	f, err := os.Open(resolved)
+	if !selected.Mode().IsRegular() {
+		return "", "", fmt.Errorf("Go executable is not a regular file: %s", abs)
+	}
+	f, err := os.Open(abs)
 	if err != nil {
 		return "", "", err
 	}
@@ -100,8 +103,12 @@ func executableIdentity(path string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if !before.Mode().IsRegular() {
-		return "", "", fmt.Errorf("Go executable is not a regular file: %s", resolved)
+	if !sameExecutableFile(selected, before) {
+		return "", "", errors.New("Go executable changed while its file was being opened")
+	}
+	resolved, err := executablePathFromOpen(abs, f)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve Go executable %q: %w", path, err)
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
@@ -111,10 +118,23 @@ func executableIdentity(path string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || before.Mode() != after.Mode() {
+	if !sameExecutableFile(before, after) {
 		return "", "", errors.New("Go executable changed while its identity was being read")
 	}
+	// Pin the path that still names the bytes read through the handle.
+	// An alias replacement must not change which executable we later invoke.
+	current, err := os.Stat(resolved)
+	if err != nil {
+		return "", "", err
+	}
+	if !sameExecutableFile(after, current) {
+		return "", "", errors.New("Go executable path changed while its identity was being read")
+	}
 	return resolved, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func sameExecutableFile(a, b fs.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && a.Mode() == b.Mode()
 }
 
 func LoadContract(path string) (Contract, error) {

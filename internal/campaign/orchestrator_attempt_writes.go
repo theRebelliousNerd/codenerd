@@ -224,7 +224,11 @@ func (o *Orchestrator) undoFailedAttempt(task *Task, snapshot taskExecutionSnaps
 		}
 	}
 	err := cause
-	left, undoErr := undoAttemptWrites(outside)
+	held, undoErr := undoAttemptWrites(outside)
+	left := make([]string, 0, len(held))
+	for _, write := range held {
+		left = append(left, write.String())
+	}
 	if len(inside) > 0 {
 		var insideLeft []string
 		snapshot, insideLeft = filterSnapshotForConcurrentWrites(snapshot, inside)
@@ -299,12 +303,21 @@ func filterSnapshotForConcurrentWrites(snapshot taskExecutionSnapshot, inside []
 	return snapshot, left
 }
 
+type heldAttemptWrite struct {
+	path   string
+	reason string
+}
+
+func (w heldAttemptWrite) String() string {
+	return w.path + " (" + w.reason + ")"
+}
+
 // undoAttemptWrites puts each path the attempt wrote back as it was before
 // the attempt -- when it still holds what the attempt left. A path another
 // writer has changed since is left as it is and named, rather than undone
 // over a sibling's work; so is a path whose earlier content was never read.
 // It returns the paths it left.
-func undoAttemptWrites(writes []observation.FileWrite) (left []string, err error) {
+func undoAttemptWrites(writes []observation.FileWrite) (left []heldAttemptWrite, err error) {
 	// One span per path: the first record's Before is the state before the
 	// attempt, the last record's After is what the attempt left.
 	type span struct{ before, after observation.FileState }
@@ -322,23 +335,23 @@ func undoAttemptWrites(writes []observation.FileWrite) (left []string, err error
 	for _, path := range order {
 		s := spans[path]
 		if !s.before.Known {
-			left = append(left, path+" (what it held before the attempt is unknown)")
+			left = append(left, heldAttemptWrite{path: path, reason: "what it held before the attempt is unknown"})
 			continue
 		}
 		if !s.after.Known || !holds(path, s.after) {
-			left = append(left, path+" (changed since the attempt wrote it)")
+			left = append(left, heldAttemptWrite{path: path, reason: "changed since the attempt wrote it"})
 			continue
 		}
 		if s.before.Exists {
 			if werr := os.WriteFile(path, []byte(s.before.Content), 0o644); werr != nil {
 				errs = append(errs, werr)
-				left = append(left, path+" (could not be restored)")
+				left = append(left, heldAttemptWrite{path: path, reason: "could not be restored"})
 			}
 			continue
 		}
 		if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			errs = append(errs, rerr)
-			left = append(left, path+" (could not be removed)")
+			left = append(left, heldAttemptWrite{path: path, reason: "could not be removed"})
 		}
 	}
 	return left, errors.Join(errs...)

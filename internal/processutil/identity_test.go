@@ -105,8 +105,12 @@ func TestIdentityCleansTrailingSeparator(t *testing.T) {
 	if d1 != d2 {
 		t.Fatalf("trailing separator changed dir: %q vs %q", d1, d2)
 	}
-	if d1 != filepath.Clean(nested) {
-		t.Fatalf("dir = %q, want cleaned %q", d1, filepath.Clean(nested))
+	want, err := filepath.EvalSymlinks(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1 != filepath.Clean(want) {
+		t.Fatalf("dir = %q, want canonical %q", d1, filepath.Clean(want))
 	}
 }
 

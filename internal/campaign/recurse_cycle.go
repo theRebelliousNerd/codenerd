@@ -2244,15 +2244,19 @@ func (r *recurseRun) undoOwned(ctx context.Context, untrackedBefore map[string]b
 		return "", nil
 	}
 	var parts []string
-	for _, h := range held {
-		if rel, rerr := filepath.Rel(r.root, h); rerr == nil && !strings.HasPrefix(rel, "..") {
-			h = filepath.ToSlash(rel)
-		}
-		parts = append(parts, h)
-	}
 	seen := map[string]bool{}
-	for _, p := range parts {
-		seen[strings.Fields(p)[0]] = true
+	for _, h := range held {
+		// Canonicalize the file itself, before adding its diagnostic prose.
+		// The write may have used a different spelling of the workspace.
+		if path, pathErr := tools.CanonicalWorkspaceRoot(h.path); pathErr == nil {
+			if rel, relErr := filepath.Rel(r.root, path); relErr == nil && filepath.IsLocal(rel) {
+				h.path = filepath.ToSlash(rel)
+			}
+		}
+		if !seen[h.path] {
+			seen[h.path] = true
+			parts = append(parts, h.String())
+		}
 	}
 	for _, p := range stillChanged {
 		if !seen[p] {

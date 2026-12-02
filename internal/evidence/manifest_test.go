@@ -58,9 +58,13 @@ func TestChangedPathsNamesAddedRemovedEditedAndModeChanges(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "add_test.go")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(root, "go.mod"), 0644); err != nil {
+	modulePath := filepath.Join(root, "go.mod")
+	// Windows implements chmod through the read-only attribute rather than
+	// POSIX group and other permission bits.
+	if err := os.Chmod(modulePath, 0444); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(modulePath, 0600) })
 	if err := os.MkdirAll(filepath.Join(root, ".nerd", "agents"), 0700); err != nil {
 		t.Fatal(err)
 	}

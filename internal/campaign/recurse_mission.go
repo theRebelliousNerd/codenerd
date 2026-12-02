@@ -103,8 +103,15 @@ func (m *RecurseMission) begin(ctx context.Context, root string) (context.Contex
 	if m.QuiesceBackground == nil {
 		return nil, nil, fmt.Errorf("mission requires host knowledge-refresh quiescence")
 	}
+	root, err := tools.CanonicalWorkspaceRoot(root)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve mission workspace: %w", err)
+	}
 	serviceRoot, err := tools.CanonicalWorkspaceRoot(m.Deliberator.Workspace)
-	if err != nil || filepath.Clean(serviceRoot) != filepath.Clean(root) {
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve deliberation workspace: %w", err)
+	}
+	if serviceRoot != root {
 		return nil, nil, fmt.Errorf("mission and deliberation workspaces differ")
 	}
 	m.Deliberator.Workspace = root

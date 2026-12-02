@@ -1169,7 +1169,12 @@ func TestWithTaskMutationSnapshot_KeepsCompilingWritesOnTestOnlyVerificationFail
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			// Production observations carry canonical absolute paths. Match
+			// that identity when the runner's TempDir uses a short alias.
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			existing := filepath.Join(dir, "existing.go")
 			const original = "package sample\n// original\n"
 			const edited = "package sample\n// edited\n"
@@ -1182,7 +1187,7 @@ func TestWithTaskMutationSnapshot_KeepsCompilingWritesOnTestOnlyVerificationFail
 			task.Type = TaskTypeFileModify
 			task.WriteSet = []string{existing}
 
-			_, err := orch.withTaskMutationSnapshot(task, func() (any, error) {
+			_, err = orch.withTaskMutationSnapshot(task, func() (any, error) {
 				if err := os.WriteFile(existing, []byte(edited), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -1215,9 +1220,16 @@ func TestRollback_RestoresCapturedFileMode(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(script, 0o755); err != nil {
+	// Keep the read-only attribute meaningful on Windows and compare the
+	// actual mode that the host can observe rather than forcing POSIX bits.
+	if err := os.Chmod(script, 0o555); err != nil {
 		t.Fatal(err)
 	}
+	before, err := os.Stat(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(script, 0o755) })
 	orch := newSnapshotTestOrchestrator()
 	orch.workspace = dir
 	task := &orch.campaign.Phases[0].Tasks[0]
@@ -1237,7 +1249,7 @@ func TestRollback_RestoresCapturedFileMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("script not restored: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o755 {
-		t.Fatalf("restored mode = %o, want 755", got)
+	if got, want := info.Mode().Perm(), before.Mode().Perm(); got != want {
+		t.Fatalf("restored mode = %o, want captured %o", got, want)
 	}
 }
