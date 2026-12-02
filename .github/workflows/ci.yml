@@ -185,6 +185,15 @@ jobs:
         run: go run ./cmd/tools/predicate_corpus_builder -check
       - name: Exercise the PowerShell corpus wrapper
         run: ./build/test_prompt_corpus_wrapper.ps1
+      - name: Verify Windows process-tree cancellation
+        shell: pwsh
+        run: |
+          $case = 'TestWindowsVerificationCancelJoinsDescendants'
+          $output = go test -v -tags sqlite_vec -count=1 -run "^$case$" ./internal/session
+          $code = $LASTEXITCODE
+          $output
+          if ($code -ne 0) { exit $code }
+          if (-not ($output -match "^--- PASS: $case \(")) { throw "Missing passing test $case" }
       - name: Test through Windows path aliases
         run: ./scripts/test_windows_path_identity.ps1 -Full
 
