@@ -3,7 +3,9 @@ package typesafe
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 )
 
 // Usage is the billable size of one request. Input tokens are the cost; output
@@ -26,15 +28,22 @@ func (r *Response) UnmarshalJSON(b []byte) error {
 	var wire struct {
 		Model   string                     `json:"model"`
 		Answers map[string]json.RawMessage `json:"answers"`
-		Usage   *Usage                     `json:"usage"`
+		Usage   struct {
+			InputTokens  *int `json:"input_tokens"`
+			OutputTokens *int `json:"output_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(b, &wire); err != nil {
 		return err
 	}
-	if wire.Usage == nil || len(wire.Answers) == 0 {
-		return fmt.Errorf("reply lacks answers or usage")
+	in, out := wire.Usage.InputTokens, wire.Usage.OutputTokens
+	if in == nil || out == nil || *in < 0 || *out < 0 || *in > math.MaxInt-*out {
+		return fmt.Errorf("reply lacks valid input and output usage")
 	}
-	*r = Response{Model: wire.Model, Usage: *wire.Usage, answers: wire.Answers}
+	if len(wire.Answers) == 0 {
+		return fmt.Errorf("reply lacks answers")
+	}
+	*r = Response{Model: wire.Model, Usage: Usage{InputTokens: *in, OutputTokens: *out}, answers: wire.Answers}
 	return nil
 }
 
@@ -96,7 +105,7 @@ func (r *Response) Noul(name string) (float64, error) {
 	if err := r.answer(name, "noul", &a); err != nil {
 		return 0, err
 	}
-	if a.Noul == nil || *a.Noul < 0 || *a.Noul > 1 {
+	if !isProbability(a.Noul) {
 		return 0, fmt.Errorf("typesafe: answer %q has no probability in [0,1]", name)
 	}
 	return *a.Noul, nil
@@ -105,32 +114,60 @@ func (r *Response) Noul(name string) (float64, error) {
 // Choice returns the selected option and its distribution.
 func (r *Response) Choice(name string) (ChoiceAnswer, error) {
 	var a struct {
-		Choice        string             `json:"choice"`
-		Confidence    *float64           `json:"confidence"`
-		Probabilities map[string]float64 `json:"probabilities"`
+		Choice        string              `json:"choice"`
+		Confidence    *float64            `json:"confidence"`
+		Probabilities map[string]*float64 `json:"probabilities"`
 	}
 	if err := r.answer(name, "choice", &a); err != nil {
 		return ChoiceAnswer{}, err
 	}
-	if a.Choice == "" || a.Confidence == nil || len(a.Probabilities) == 0 {
-		return ChoiceAnswer{}, fmt.Errorf("typesafe: answer %q lacks a choice, confidence or probabilities", name)
+	probs, valid := validDistribution(a.Probabilities)
+	if !valid || !isProbability(a.Confidence) || a.Choice == "" || a.Probabilities[a.Choice] == nil {
+		return ChoiceAnswer{}, fmt.Errorf("typesafe: answer %q has invalid choice, confidence or probabilities", name)
 	}
-	return ChoiceAnswer{Choice: a.Choice, Confidence: *a.Confidence, Probabilities: a.Probabilities}, nil
+	return ChoiceAnswer{Choice: a.Choice, Confidence: *a.Confidence, Probabilities: probs}, nil
 }
 
 // Score returns the expected score and the level distribution.
 func (r *Response) Score(name string) (ScoreAnswer, error) {
 	var a struct {
-		Score         *float64           `json:"score"`
-		Confidence    *float64           `json:"confidence"`
-		Legend        map[string]any     `json:"legend"`
-		Probabilities map[string]float64 `json:"probabilities"`
+		Score         *float64            `json:"score"`
+		Confidence    *float64            `json:"confidence"`
+		Legend        map[string]any      `json:"legend"`
+		Probabilities map[string]*float64 `json:"probabilities"`
 	}
 	if err := r.answer(name, "score", &a); err != nil {
 		return ScoreAnswer{}, err
 	}
-	if a.Score == nil || a.Confidence == nil || len(a.Legend) == 0 || len(a.Probabilities) == 0 {
-		return ScoreAnswer{}, fmt.Errorf("typesafe: answer %q lacks a score, confidence, legend or probabilities", name)
+	probs, valid := validDistribution(a.Probabilities)
+	if !valid || !isProbability(a.Confidence) || a.Score == nil ||
+		len(a.Legend) != len(probs) || len(probs) > maxScoreLevels ||
+		*a.Score < 0 || *a.Score > float64(len(probs)-1) {
+		return ScoreAnswer{}, fmt.Errorf("typesafe: answer %q has invalid score, confidence, legend or probabilities", name)
 	}
-	return ScoreAnswer{Score: *a.Score, Confidence: *a.Confidence, Legend: a.Legend, Probabilities: a.Probabilities}, nil
+	for i := range len(probs) {
+		key := strconv.Itoa(i)
+		if _, ok := probs[key]; !ok || a.Legend[key] == nil {
+			return ScoreAnswer{}, fmt.Errorf("typesafe: answer %q lacks score level %s", name, key)
+		}
+	}
+	return ScoreAnswer{Score: *a.Score, Confidence: *a.Confidence, Legend: a.Legend, Probabilities: probs}, nil
+}
+
+func isProbability(p *float64) bool {
+	return p != nil && *p >= 0 && *p <= 1
+}
+
+func validDistribution(wire map[string]*float64) (map[string]float64, bool) {
+	if len(wire) == 0 {
+		return nil, false
+	}
+	probs := make(map[string]float64, len(wire))
+	for key, p := range wire {
+		if !isProbability(p) {
+			return nil, false
+		}
+		probs[key] = *p
+	}
+	return probs, true
 }

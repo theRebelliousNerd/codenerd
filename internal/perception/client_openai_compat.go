@@ -570,8 +570,6 @@ func (c *OpenAICompatClient) executeChat(ctx context.Context, reqBody OpenAIRequ
 		attemptStart := time.Now()
 		resp, err := doProviderRequest(c.httpClient, req)
 		if err != nil {
-			// The endpoint may have received the request before its response was lost.
-			usage.NoteUnknownUsage(ctx)
 			lastErr = fmt.Errorf("request failed: %w", err)
 			// Log it. A transport-level failure was the one retry path with no
 			// log line at all, while 429s and retryable statuses both logged —
@@ -884,8 +882,6 @@ func (c *OpenAICompatClient) CompleteWithStreaming(ctx context.Context, systemPr
 
 			resp, err := doProviderRequest(c.httpClient, req)
 			if err != nil {
-				// A received setup request may have lost its response before headers.
-				usage.NoteUnknownUsage(ctx)
 				lastErr = fmt.Errorf("request failed: %w", err)
 				if sleepErr := sleepCtx(ctx, retryDelay(nil, attempt)); sleepErr != nil {
 					w.Fail(sleepErr)

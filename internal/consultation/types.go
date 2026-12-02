@@ -72,31 +72,33 @@ const (
 // Artifact is the reusable content of one specialist computation. It is
 // immutable once published; consumers receive copies through Response.
 type Artifact struct {
-	ContentKey      string
-	Specialist      string
-	Raw             string
-	Advice          string
-	Confidence      float64 // the model's self-reported claim, 0-1; not calibration
-	References      []string
-	Caveats         []string
-	ParseStatus     ParseStatus
-	ComputeDuration time.Duration
-	CreatedAt       time.Time
+	ContentKey         string
+	Specialist         string
+	Raw                string
+	Advice             string
+	Confidence         float64 // the model's self-reported claim, 0-1
+	ConfidenceReported bool
+	References         []string
+	Caveats            []string
+	ParseStatus        ParseStatus
+	ComputeDuration    time.Duration
+	CreatedAt          time.Time
 }
 
 // Response is one consumer's receipt for an Artifact.
 type Response struct {
-	RequestID   string
-	Requester   string
-	Specialist  string
-	ContentKey  string
-	Raw         string
-	Advice      string
-	Confidence  float64
-	References  []string
-	Caveats     []string
-	ParseStatus ParseStatus
-	Reuse       ReuseKind
+	RequestID          string
+	Requester          string
+	Specialist         string
+	ContentKey         string
+	Raw                string
+	Advice             string
+	Confidence         float64
+	ConfidenceReported bool
+	References         []string
+	Caveats            []string
+	ParseStatus        ParseStatus
+	Reuse              ReuseKind
 	// ComputeDuration is the original computation's duration. A coalesced
 	// consumer did not pay it again; WaitDuration is what it waited.
 	ComputeDuration time.Duration
@@ -106,20 +108,21 @@ type Response struct {
 
 func (a *Artifact) receipt(req Request, reuse ReuseKind, wait time.Duration) *Response {
 	return &Response{
-		RequestID:       req.RequestID,
-		Requester:       req.Requester,
-		Specialist:      a.Specialist,
-		ContentKey:      a.ContentKey,
-		Raw:             a.Raw,
-		Advice:          a.Advice,
-		Confidence:      a.Confidence,
-		References:      append([]string(nil), a.References...),
-		Caveats:         append([]string(nil), a.Caveats...),
-		ParseStatus:     a.ParseStatus,
-		Reuse:           reuse,
-		ComputeDuration: a.ComputeDuration,
-		WaitDuration:    wait,
-		DeliveredAt:     time.Now(),
+		RequestID:          req.RequestID,
+		Requester:          req.Requester,
+		Specialist:         a.Specialist,
+		ContentKey:         a.ContentKey,
+		Raw:                a.Raw,
+		Advice:             a.Advice,
+		Confidence:         a.Confidence,
+		ConfidenceReported: a.ConfidenceReported,
+		References:         append([]string(nil), a.References...),
+		Caveats:            append([]string(nil), a.Caveats...),
+		ParseStatus:        a.ParseStatus,
+		Reuse:              reuse,
+		ComputeDuration:    a.ComputeDuration,
+		WaitDuration:       wait,
+		DeliveredAt:        time.Now(),
 	}
 }
 

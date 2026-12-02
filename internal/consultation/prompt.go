@@ -74,12 +74,12 @@ func parseArtifact(key, specialist, result string, duration time.Duration) *Arti
 		ContentKey:      key,
 		Specialist:      specialist,
 		Raw:             result,
-		Confidence:      0.7, // default when the reply names none
 		ParseStatus:     ParseUnstructured,
 		ComputeDuration: duration,
 		CreatedAt:       time.Now(),
 	}
 
+	var confidenceSeen bool
 	var section string
 	var content strings.Builder
 	flush := func() {
@@ -89,7 +89,7 @@ func parseArtifact(key, specialist, result string, duration time.Duration) *Arti
 		section = ""
 		content.Reset()
 	}
-	for _, line := range strings.Split(result, "\n") {
+	for line := range strings.SplitSeq(result, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if rest, ok := cutField(trimmed, "ADVICE:"); ok {
 			flush()
@@ -103,8 +103,11 @@ func parseArtifact(key, specialist, result string, duration time.Duration) *Arti
 			// swallowed every following line, so a reply continuing with
 			// REASONING never parsed its confidence at all.
 			flush()
-			if conf, ok := parseConfidence(rest); ok {
-				a.Confidence = conf
+			if confidenceSeen {
+				a.Confidence, a.ConfidenceReported = 0, false
+			} else {
+				a.Confidence, a.ConfidenceReported = parseConfidence(rest)
+				confidenceSeen = true
 			}
 			continue
 		}
@@ -161,7 +164,7 @@ func applySection(a *Artifact, section, content string) {
 
 // parseConfidence reads a confidence onto the 0-1 scale. The prompt asks for
 // 0-100, but models also write ratios ("0.85") and out-of-range values; the
-// first must not parse as zero and the second must not escape the scale.
+// first is accepted and an invalid value is missing evidence.
 func parseConfidence(content string) (float64, bool) {
 	content, percent := strings.CutSuffix(strings.TrimSpace(content), "%")
 	f, err := strconv.ParseFloat(strings.TrimSpace(content), 64)
@@ -171,11 +174,8 @@ func parseConfidence(content string) (float64, bool) {
 	if percent || f > 1 {
 		f /= 100
 	}
-	if f < 0 {
-		f = 0
-	}
-	if f > 1 {
-		f = 1
+	if f < 0 || f > 1 {
+		return 0, false
 	}
 	return f, true
 }

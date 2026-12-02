@@ -656,3 +656,52 @@ func TestQuestion_MarshalShapesAndNullLevel(t *testing.T) {
 		t.Errorf("null level: %v", err)
 	}
 }
+
+func TestAsk_AnswerAccessorsRejectContradictoryEvidence(t *testing.T) {
+	body := `{"usage":{"input_tokens":0,"output_tokens":0},"answers":{
+		"choice":{"type":"choice","choice":"missing","confidence":0.7,"probabilities":{"actual":1}},
+		"bad_confidence":{"type":"choice","choice":"actual","confidence":1.2,"probabilities":{"actual":1}},
+		"null_probability":{"type":"choice","choice":"actual","confidence":0.7,"probabilities":{"actual":null}},
+		"outside_score":{"type":"score","score":2,"confidence":0.7,"legend":{"0":"a","1":"b"},"probabilities":{"0":0.1,"1":0.9}},
+		"missing_level":{"type":"score","score":1,"confidence":0.7,"legend":{"0":"a","1":"b"},"probabilities":{"0":0.1,"2":0.9}},
+		"bad_probability":{"type":"score","score":1,"confidence":0.7,"legend":{"0":"a","1":"b"},"probabilities":{"0":-0.2,"1":1.2}}
+	}}`
+	c, _ := newTestClient(t, reply(http.StatusOK, body), nil)
+	resp, err := c.Ask(context.Background(), "state", testQuestions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"choice", "bad_confidence", "null_probability"} {
+		if _, err := resp.Choice(name); err == nil {
+			t.Errorf("accepted invalid choice %q", name)
+		}
+	}
+	for _, name := range []string{"outside_score", "missing_level", "bad_probability"} {
+		if _, err := resp.Score(name); err == nil {
+			t.Errorf("accepted invalid score %q", name)
+		}
+	}
+}
+
+func TestAsk_AcceptsRoundedProbabilitiesAndTiedChoice(t *testing.T) {
+	body := `{"model":"jev-1.14.0","usage":{"input_tokens":5,"output_tokens":0},"answers":{
+		"choice":{"type":"choice","choice":"b","confidence":0.28,"probabilities":{"a":0.50,"b":0.50,"c":0.00}},
+		"score":{"type":"score","score":1.01,"confidence":0.00,"legend":{"0":"a","1":"b","2":"c"},"probabilities":{"0":0.33,"1":0.33,"2":0.33}}
+	}}`
+	c, _ := newTestClient(t, reply(http.StatusOK, body), nil)
+	resp, err := c.Ask(t.Context(), "state", map[string]Question{
+		"choice": Choice{Instructions: "choose", Criteria: map[string]any{"a": nil, "b": nil, "c": nil}},
+		"score":  Score{Instructions: "score", Criteria: []any{"a", "b", "c"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice, err := resp.Choice("choice")
+	if err != nil || choice.Choice != "b" || choice.Probabilities["c"] != 0 {
+		t.Fatalf("tied choice with rounded zero was rejected: %+v, %v", choice, err)
+	}
+	score, err := resp.Score("score")
+	if err != nil || score.Score != 1.01 || len(score.Probabilities) != 3 {
+		t.Fatalf("rounded distribution was rejected: %+v, %v", score, err)
+	}
+}

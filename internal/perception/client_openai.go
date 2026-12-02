@@ -290,12 +290,11 @@ func (c *OpenAIClient) finalize(req *responsesRequest, force bool) error {
 func (c *OpenAIClient) execute(ctx context.Context, req responsesRequest, op string) (*responsesReply, error) {
 	c.throttle()
 	start := time.Now()
-	reply, err := postResponses(ctx, c.endpoint(), req)
+	reply, err := postResponses(ctx, c.endpoint(), req, op)
 	if err != nil {
 		return nil, err
 	}
 	if reply.Usage != nil {
-		reportUsage(ctx, req.Model, ProviderOpenAI, op, reply.Usage.metadata())
 		logResponsesUsage(ProviderOpenAI, reply, start)
 	}
 	return reply, nil

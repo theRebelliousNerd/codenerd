@@ -11,6 +11,7 @@ import (
 
 	"codenerd/internal/logging"
 	"codenerd/internal/types"
+	"codenerd/internal/usage"
 )
 
 // CompleteWithStreaming streams a completion over Responses server-sent
@@ -103,6 +104,7 @@ func (c *OpenAIClient) openStream(ctx context.Context, req *responsesRequest) (*
 		if resp.StatusCode == http.StatusOK {
 			return resp, nil
 		}
+		usage.NoteUnknownUsage(ctx)
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
 		bodyStr := strings.TrimSpace(string(raw))

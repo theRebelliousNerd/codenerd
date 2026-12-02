@@ -178,16 +178,7 @@ func TestAgentSynchronizerSyncAll_FailsClosedOnInvalidAgentYAML(t *testing.T) {
 	}
 
 	dbPath := filepath.Join(root, ".nerd", "shards", "brokenagent_knowledge.db")
-	db, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		t.Fatalf("open agent db: %v", err)
-	}
-	defer db.Close()
-	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM prompt_atoms").Scan(&count); err != nil {
-		t.Fatalf("count prompt atoms: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("partial invalid document persisted %d atoms", count)
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("invalid agent created a database: %v", err)
 	}
 }

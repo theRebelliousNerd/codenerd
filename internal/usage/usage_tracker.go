@@ -1010,6 +1010,10 @@ func RecordFromContext(ctx context.Context, r Report) {
 	if t := FromContext(ctx); t != nil {
 		t.Record(ctx, r)
 	}
+	if r.Usage.HasNegativeCounts() {
+		NoteUnknownUsage(ctx)
+		return
+	}
 	// This is what lets the broker learn the provider's actual counts for a
 	// single request; see observer.go for why it lives here rather than in
 	// each provider client.

@@ -134,6 +134,9 @@ func importanceRecord(resp *typesafe.Response, name, contentHash string) (prompt
 		return prompt.ImportanceRecord{}, err
 	}
 	n := len(prompt.ImportanceMeanings())
+	if len(ans.Legend) != n {
+		return prompt.ImportanceRecord{}, fmt.Errorf("score answer %s has %d levels, want %d", name, len(ans.Legend), n)
+	}
 	probs := make([]float64, n)
 	for i := range n {
 		p, ok := ans.Probabilities[strconv.Itoa(i)]
@@ -145,7 +148,7 @@ func importanceRecord(resp *typesafe.Response, name, contentHash string) (prompt
 	return prompt.ImportanceRecord{
 		ContentHash:   contentHash,
 		Level:         level,
-		Score:         roundTo(ans.Score, 3),
+		Score:         ans.Score,
 		Probabilities: probs,
 	}, nil
 }

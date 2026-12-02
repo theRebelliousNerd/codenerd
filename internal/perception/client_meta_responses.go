@@ -81,14 +81,11 @@ func (c *OpenAICompatClient) executeResponses(ctx context.Context, reqBody respo
 	start := time.Now()
 	reply, err := postResponses(ctx, responsesEndpoint{
 		httpClient: c.httpClient, baseURL: c.baseURL, apiKey: c.apiKey, provider: c.vendor,
-	}, reqBody)
+	}, reqBody, op)
 	if err != nil {
 		return nil, err
 	}
 	if reply.Usage != nil {
-		// Reasoning tokens are billed as output and reported inside it; the
-		// sub-count travels with the report so both consumers see it.
-		reportUsage(ctx, c.model, c.vendor, op, reply.Usage.metadata())
 		logResponsesUsage(c.vendor, reply, start)
 	}
 	return reply, nil

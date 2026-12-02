@@ -167,6 +167,20 @@ func (l *AtomLoader) ParseYAML(path string) ([]*PromptAtom, error) {
 	if err != nil {
 		return nil, err
 	}
+	return loadedYAMLAtoms(path, parsed, migrations), nil
+}
+
+// ParseYAMLData parses a caller-owned file snapshot and resolves content files
+// through the supplied reader, so source identity can track exactly what was read.
+func (l *AtomLoader) ParseYAMLData(path string, data []byte, readContent AtomContentReader) ([]*PromptAtom, error) {
+	parsed, migrations, err := ParsePromptAtomYAML(data, path, readContent)
+	if err != nil {
+		return nil, err
+	}
+	return loadedYAMLAtoms(path, parsed, migrations), nil
+}
+
+func loadedYAMLAtoms(path string, parsed []ParsedPromptAtom, migrations []AtomSchemaMigration) []*PromptAtom {
 	logAtomMigrations(migrations)
 	atoms := make([]*PromptAtom, 0, len(parsed))
 	source := AtomSourceFile(path)
@@ -174,7 +188,7 @@ func (l *AtomLoader) ParseYAML(path string) ([]*PromptAtom, error) {
 		record.Atom.SourceFile = source
 		atoms = append(atoms, record.Atom)
 	}
-	return atoms, nil
+	return atoms
 }
 
 // AtomSourceFile is how a loaded file is recorded in prompt_atoms.source_file:
@@ -233,6 +247,12 @@ func (l *AtomLoader) storeAtoms(ctx context.Context, db *sql.DB, atoms []*Prompt
 // ReplaceAtoms stores the provided prompt atoms transactionally after pruning the
 // existing prompt atom set in the target database.
 func (l *AtomLoader) ReplaceAtoms(ctx context.Context, db *sql.DB, atoms []*PromptAtom) error {
+	return l.ReplaceAtomsWithMetadata(ctx, db, atoms, nil)
+}
+
+// ReplaceAtomsWithMetadata lets a corpus owner publish its source metadata in
+// the same transaction. The callback must use the supplied transaction.
+func (l *AtomLoader) ReplaceAtomsWithMetadata(ctx context.Context, db *sql.DB, atoms []*PromptAtom, writeMetadata func(*sql.Tx) error) error {
 	// 1. Process Embeddings BEFORE starting the transaction
 	// This prevents holding open database transactions while waiting on network I/O
 	var embeddings [][]float32
@@ -267,6 +287,9 @@ func (l *AtomLoader) ReplaceAtoms(ctx context.Context, db *sql.DB, atoms []*Prom
 			embeddings, err = l.embeddingEngine.EmbedBatch(ctx, textsToEmbed)
 		}
 
+		if err == nil && len(embeddings) != len(atoms) {
+			err = fmt.Errorf("got %d vectors for %d atoms", len(embeddings), len(atoms))
+		}
 		if err != nil {
 			logging.Get(logging.CategoryStore).Warn("Failed to generate batch embeddings: %v", err)
 			embeddings = make([][]float32, len(atoms)) // Fallback to empty embeddings
@@ -290,10 +313,6 @@ func (l *AtomLoader) ReplaceAtoms(ctx context.Context, db *sql.DB, atoms []*Prom
 	}
 
 	// 3. Batch Insert using SQLite Multi-row Insert (Chunking)
-	if len(atoms) == 0 {
-		return tx.Commit()
-	}
-
 	// SQLite maximum variables per query is 32766, but 999 is safer for older versions.
 	// We have 17 columns per atom insert. So max chunk size is 999 / 17 = 58 (55 x 17 = 935 stays under 999)
 	chunkSize := 55
@@ -382,6 +401,11 @@ func (l *AtomLoader) ReplaceAtoms(ctx context.Context, db *sql.DB, atoms []*Prom
 
 	if err := flushTags(); err != nil {
 		return fmt.Errorf("batch insert tags failed: %w", err)
+	}
+	if writeMetadata != nil {
+		if err := writeMetadata(tx); err != nil {
+			return fmt.Errorf("write atom metadata: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

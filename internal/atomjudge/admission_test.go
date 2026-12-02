@@ -2,8 +2,11 @@ package atomjudge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,9 +18,20 @@ import (
 // readings answers the atomicity questions with fixed Score positions and
 // covers probabilities.
 func readings(known, concerns, padding, covers float64) *fakeAsker {
-	return &fakeAsker{answer: func(name string, _ typesafe.Question) string {
+	return &fakeAsker{answer: func(name string, question typesafe.Question) string {
 		score := func(v float64) string {
-			return fmt.Sprintf(`{"type":"score","score":%g,"confidence":0.5,"legend":{"0":"a"},"probabilities":{"0":1}}`, v)
+			legend := map[string]any{}
+			probabilities := map[string]float64{}
+			for i, criterion := range question.(typesafe.Score).Criteria {
+				level := strconv.Itoa(i)
+				legend[level] = criterion
+				probabilities[level] = math.Max(0, 1-math.Abs(float64(i)-v))
+			}
+			b, _ := json.Marshal(map[string]any{
+				"type": "score", "score": v, "confidence": 0.5,
+				"legend": legend, "probabilities": probabilities,
+			})
+			return string(b)
 		}
 		switch {
 		case name == QuestionKnown:
@@ -254,7 +268,7 @@ func TestAdmission_CheckRejectsBadInput(t *testing.T) {
 func TestAdmission_DuplicateOutranksContentRefusals(t *testing.T) {
 	existing := []*prompt.PromptAtom{coder("existing/wrap", "Wrap returned errors with %w so callers can inspect them.")}
 	cand := coder("cand/wrap", "Wrap errors with %w when returning them so callers can use errors.Is.")
-	a := Admission{Asker: readings(3.9, 3.9, 3.9, 0.95), MaxChars: 1500, Yes: 0.7, Compare: 3}
+	a := Admission{Asker: readings(3.9, 2.9, 2.9, 0.95), MaxChars: 1500, Yes: 0.7, Compare: 3}
 	v, err := a.Check(context.Background(), cand, existing)
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +280,7 @@ func TestAdmission_DuplicateOutranksContentRefusals(t *testing.T) {
 	narrow.Languages = []string{"/go"}
 	wide := coder("cand/wrap", "Wrap returned errors with %w.")
 	wide.Languages = []string{"/go", "/rust"}
-	a2 := Admission{Asker: readings(1, 3.9, 0.3, 0.95), MaxChars: 1500, Yes: 0.7, Compare: 3}
+	a2 := Admission{Asker: readings(1, 2.9, 0.3, 0.95), MaxChars: 1500, Yes: 0.7, Compare: 3}
 	v2, err := a2.Check(context.Background(), wide, []*prompt.PromptAtom{narrow})
 	if err != nil {
 		t.Fatal(err)

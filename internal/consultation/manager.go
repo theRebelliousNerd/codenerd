@@ -106,21 +106,18 @@ func (m *Manager) Consult(ctx context.Context, req Request) (*Response, error) {
 func (m *Manager) produce(ctx context.Context, key string, f *flight, req Request) {
 	start := time.Now()
 	result, err := m.spawner.SpawnConsultation(ctx, req.Specialist, buildPrompt(req))
-	duration := time.Since(start)
-
-	m.mu.Lock()
-	if err != nil {
-		f.err = err
-	} else {
-		f.artifact = parseArtifact(key, req.Specialist, result, duration)
+	f.err = err
+	if err == nil {
+		f.artifact = parseArtifact(key, req.Specialist, result, time.Since(start))
 	}
+	m.mu.Lock()
 	// Nothing is retained after publication: a later identical request is a
 	// new computation, because nothing proves the old answer still holds.
 	if m.inflight[key] == f {
 		delete(m.inflight, key)
 	}
-	m.mu.Unlock()
 	close(f.done)
+	m.mu.Unlock()
 	f.cancel()
 }
 

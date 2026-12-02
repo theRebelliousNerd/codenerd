@@ -14,6 +14,7 @@ import (
 type verbAsker struct {
 	pick             string
 	confidence, fits float64
+	probabilities    map[string]float64
 	err              error
 	state            any
 	questions        map[string]typesafe.Question
@@ -24,8 +25,12 @@ func (a *verbAsker) Ask(_ context.Context, state any, questions map[string]types
 	if a.err != nil {
 		return nil, a.err
 	}
+	probs := a.probabilities
+	if probs == nil {
+		probs = map[string]float64{a.pick: a.confidence}
+	}
 	raw, _ := json.Marshal(map[string]any{"model": "jev-test", "answers": map[string]any{
-		ChosenVerb: map[string]any{"type": "choice", "choice": a.pick, "confidence": a.confidence, "probabilities": map[string]float64{a.pick: a.confidence}},
+		ChosenVerb: map[string]any{"type": "choice", "choice": a.pick, "confidence": a.confidence, "probabilities": probs},
 		VerbFits:   map[string]any{"type": "noul", "noul": a.fits},
 	}, "usage": map[string]any{"input_tokens": 1, "output_tokens": 1}})
 	var resp typesafe.Response
@@ -67,5 +72,18 @@ func TestChooseVerb_AFailedCallIsAnErrorNotAPick(t *testing.T) {
 	}
 	if _, err := ChooseVerb(context.Background(), &verbAsker{}, "", testVerbs); err == nil {
 		t.Fatal("an empty request must be an error")
+	}
+}
+
+func TestChooseVerbUsesPickedProbabilityAndRefusesUnofferedVerbs(t *testing.T) {
+	a := &verbAsker{pick: "fix", confidence: 0.9, fits: 0.95, probabilities: map[string]float64{"fix": 0.54, "explain": 0.46}}
+	got, err := ChooseVerb(context.Background(), a, "fix it", testVerbs)
+	if err != nil || got.Confidence != 0.54 {
+		t.Fatalf("verb choice = %+v, %v", got, err)
+	}
+	a.pick = "unoffered"
+	a.probabilities = nil
+	if got, err := ChooseVerb(context.Background(), a, "fix it", testVerbs); err == nil || got != (VerbChoice{}) {
+		t.Fatalf("accepted an unoffered verb: %+v, %v", got, err)
 	}
 }

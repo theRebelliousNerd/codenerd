@@ -75,7 +75,7 @@ func LoadEmbeddedCorpus() (*EmbeddedCorpus, error) {
 	// Importance is Jev's build-time score, shipped beside the atoms
 	// (importance.go). An atom without a current score is loaded unscored and
 	// counted, never given a stand-in level.
-	ledger, err := EmbeddedImportanceLedger()
+	ledger, err := loadEmbeddedImportanceLedger()
 	if err != nil {
 		return nil, fmt.Errorf("embedded importance ledger: %w", err)
 	}

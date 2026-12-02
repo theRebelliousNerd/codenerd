@@ -310,3 +310,12 @@ func TestAuthorizationFrom_ReadsTheKernelsConclusionOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgeRejectsUnofferedChoiceEvidence(t *testing.T) {
+	c, _ := fakeJevChoosing(t, nil, map[string]map[string]float64{
+		ConversationAct: {ActReply: 0.9, "unoffered": 0.1},
+	})
+	if got, err := Judge(context.Background(), c, Input{Message: "hi"}); got != nil || err == nil || !strings.Contains(err.Error(), "unoffered") {
+		t.Fatalf("unoffered choice produced turn evidence: %+v, %v", got, err)
+	}
+}

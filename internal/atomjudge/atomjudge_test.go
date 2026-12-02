@@ -50,7 +50,7 @@ func atom(id, content string) *prompt.PromptAtom {
 
 func TestScoreImportance_LevelsAreTheWrittenMeaningsAndRecordsKeepTheDistribution(t *testing.T) {
 	f := &fakeAsker{answer: func(string, typesafe.Question) string {
-		return `{"type":"score","score":3.2,"confidence":0.5,"legend":{"0":"a"},"probabilities":{"0":0,"1":0,"2":0.1,"3":0.6,"4":0.3}}`
+		return `{"type":"score","score":3.2,"confidence":0.5,"legend":{"0":"a","1":"b","2":"c","3":"d","4":"e"},"probabilities":{"0":0,"1":0,"2":0.1,"3":0.6,"4":0.3}}`
 	}}
 	atoms := []*prompt.PromptAtom{atom("a", "check errors"), atom("b", "wrap with %w")}
 	results := ScoreImportance(context.Background(), f, atoms, 2)
@@ -222,10 +222,10 @@ func TestJudgeCorpusAtomicity_SortsAndIsolatesFailures(t *testing.T) {
 
 func TestScoreImportance_MissingProbabilityFailsItsAtom(t *testing.T) {
 	f := &fakeAsker{answer: func(string, typesafe.Question) string {
-		return `{"type":"score","score":1,"confidence":0.5,"legend":{"0":"a"},"probabilities":{"0":1}}`
+		return `{"type":"score","score":0,"confidence":0.5,"legend":{"0":"a"},"probabilities":{"0":1}}`
 	}}
 	results := ScoreImportance(context.Background(), f, []*prompt.PromptAtom{atom("a", "x")}, 1)
-	if len(results) != 1 || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "lacks level") {
+	if len(results) != 1 || results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "has 1 levels, want 5") {
 		t.Fatalf("a mistyped distribution must fail its atom: %+v", results)
 	}
 }

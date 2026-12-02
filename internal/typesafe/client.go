@@ -195,15 +195,11 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 	for retry := 0; ; retry++ {
 		apiErr, err := c.once(ctx, method, path, body, out)
 		if err != nil {
-			usage.NoteUnknownUsage(ctx)
 			return err
 		}
 		if apiErr == nil {
 			return nil
 		}
-		// A later answered attempt does not supply the usage of this failed
-		// attempt. Preserve that uncertainty in enclosing receipts.
-		usage.NoteUnknownUsage(ctx)
 		if !apiErr.retryable() || retry >= c.retry.Max {
 			return apiErr
 		}
@@ -223,7 +219,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 
 // once makes one attempt. A non-200 reply is the *APIError; a transport or
 // decode failure is the error.
-func (c *Client) once(ctx context.Context, method, path string, body []byte, out any) (*APIError, error) {
+func (c *Client) once(ctx context.Context, method, path string, body []byte, out any) (apiErr *APIError, err error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -244,6 +240,16 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte, out
 	if err := usage.BeforeAttempt(ctx); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		// Only a dispatched attempt can have a bill. A later answer does
+		// not establish the usage of an earlier failed attempt.
+		if apiErr != nil || err != nil {
+			usage.NoteUnknownUsage(ctx)
+		}
+	}()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("typesafe: %s %s: %w", method, path, err)

@@ -2,6 +2,7 @@ package typesafe
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"testing"
@@ -126,5 +127,52 @@ func TestExchangeUsage_FallsBackToConfiguredModel(t *testing.T) {
 	u := c.exchangeUsage(&Response{Usage: Usage{InputTokens: 5, OutputTokens: 7}})
 	if u == nil || u.InputTokens != 5 || u.OutputTokens != 7 || u.Status != "reported" {
 		t.Fatalf("usage = %+v", u)
+	}
+}
+
+func TestAsk_OnlyDispatchedAttemptsCanReportUnknownUsage(t *testing.T) {
+	c, _ := newTestClient(t, reply(http.StatusOK, answersJSON), nil)
+	for _, tc := range []struct {
+		name    string
+		context func(context.Context) context.Context
+		want    error
+	}{
+		{"stopped scope", func(ctx context.Context) context.Context {
+			ctx, scope := usage.WithAttemptScope(ctx)
+			scope.StopUnknown()
+			return ctx
+		}, usage.ErrUnknownSpend},
+		{"canceled before dispatch", func(ctx context.Context) context.Context {
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			return ctx
+		}, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := &incompleteCapture{}
+			ctx := tc.context(usage.WithObserver(context.Background(), obs))
+			if _, err := c.Ask(ctx, "state", testQuestions()); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if len(obs.reports) != 0 || obs.unknown != 0 {
+				t.Fatalf("an undelivered call reported usage: %+v", obs)
+			}
+		})
+	}
+}
+
+func TestAsk_MalformedUsageIsUnknownAfterDispatch(t *testing.T) {
+	for _, tokens := range []string{`{}`, `{"input_tokens":50}`, `{"input_tokens":null,"output_tokens":0}`, `{"input_tokens":-1,"output_tokens":5}`} {
+		t.Run(tokens, func(t *testing.T) {
+			body := `{"model":"m","usage":` + tokens + `,"answers":{"study":{"type":"noul","noul":0}}}`
+			c, _ := newTestClient(t, reply(http.StatusOK, body), nil)
+			obs := &incompleteCapture{}
+			if _, err := c.Ask(usage.WithObserver(context.Background(), obs), "state", testQuestions()); err == nil {
+				t.Fatal("accepted malformed usage")
+			}
+			if len(obs.reports) != 0 || obs.unknown != 1 {
+				t.Fatalf("malformed usage was not marked unknown: %+v", obs)
+			}
+		})
 	}
 }

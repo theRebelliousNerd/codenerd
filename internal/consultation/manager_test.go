@@ -356,8 +356,8 @@ func TestParseConfidence_Matrix(t *testing.T) {
 		{"0.85%", 0.0085, true},
 		{"0.85", 0.85, true},
 		{"100", 1.0, true},
-		{"150", 1.0, true},
-		{"-20", 0.0, true},
+		{"150", 0.0, false},
+		{"-20", 0.0, false},
 		{"high", 0, false},
 		{"NaN", 0, false},
 		{"+Inf", 0, false},
@@ -533,5 +533,30 @@ func TestConsult_CancelledCtxPrefersCompletedFailure(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("spawner calls = %d, want 0: completed flight must not spawn", calls.Load())
+	}
+}
+
+func TestConsultConfidenceRequiresOneValidClaim(t *testing.T) {
+	for _, tc := range []struct {
+		reply    string
+		want     float64
+		reported bool
+	}{
+		{"ADVICE: proceed", 0, false},
+		{"ADVICE: proceed\nCONFIDENCE: 150", 0, false},
+		{"ADVICE: wait\nCONFIDENCE: 0%", 0, true},
+		{"ADVICE: wait\nCONFIDENCE: 80\nCONFIDENCE: 10", 0, false},
+		{"ADVICE: proceed\nCONFIDENCE: 80", 0.8, true},
+	} {
+		t.Run(tc.reply, func(t *testing.T) {
+			m := New(funcSpawner(func(context.Context, string, string) (string, error) { return tc.reply, nil }))
+			resp, err := m.Consult(context.Background(), Request{Specialist: "coder"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.Raw != tc.reply || resp.Confidence != tc.want || resp.ConfidenceReported != tc.reported {
+				t.Fatalf("incorrect confidence provenance: %+v", resp)
+			}
+		})
 	}
 }

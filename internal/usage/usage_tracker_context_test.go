@@ -188,3 +188,31 @@ func TestShardFromContext(t *testing.T) {
 		})
 	}
 }
+
+type validityObserver struct {
+	reports []Report
+	unknown int
+}
+
+func (o *validityObserver) Observed(r Report) { o.reports = append(o.reports, r) }
+func (o *validityObserver) UsageUnknown()     { o.unknown++ }
+
+func TestRecordFromContextWithholdsInvalidReportsFromAllConsumers(t *testing.T) {
+	tracker, err := NewTracker(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.Close()
+	inner, outer := &validityObserver{}, &validityObserver{}
+	ctx := WithObserver(WithObserver(NewContext(t.Context(), tracker), outer), inner)
+	RecordFromContext(ctx, Report{Usage: types.UsageMetadata{InputTokens: -1, OutputTokens: 3}})
+	RecordFromContext(ctx, Report{Usage: types.UsageMetadata{InputTokens: 2, OutputTokens: 3, Known: types.UsageTokens}})
+	for _, obs := range []*validityObserver{inner, outer} {
+		if obs.unknown != 1 || len(obs.reports) != 1 || obs.reports[0].Usage.InputTokens != 2 {
+			t.Fatalf("unexpected observation %+v", obs)
+		}
+	}
+	if got := tracker.Stats().TotalProject.Total; got != 5 {
+		t.Fatalf("persisted usage = %d, want 5", got)
+	}
+}

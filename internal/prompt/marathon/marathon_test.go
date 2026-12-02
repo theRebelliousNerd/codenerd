@@ -5,9 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -448,12 +449,22 @@ type knownAsker struct{}
 
 func (knownAsker) Ask(_ context.Context, _ any, questions map[string]typesafe.Question) (*typesafe.Response, error) {
 	answers := map[string]json.RawMessage{}
-	for name := range questions {
+	for name, question := range questions {
 		score := 0.2
 		if name == atomjudge.QuestionKnown {
 			score = 3.9
 		}
-		answers[name] = json.RawMessage(fmt.Sprintf(`{"type":"score","score":%g,"confidence":0.9,"legend":{"0":"a"},"probabilities":{"0":1}}`, score))
+		legend := map[string]any{}
+		probabilities := map[string]float64{}
+		for i, criterion := range question.(typesafe.Score).Criteria {
+			level := strconv.Itoa(i)
+			legend[level] = criterion
+			probabilities[level] = math.Max(0, 1-math.Abs(float64(i)-score))
+		}
+		answers[name], _ = json.Marshal(map[string]any{
+			"type": "score", "score": score, "confidence": 0.9,
+			"legend": legend, "probabilities": probabilities,
+		})
 	}
 	raw, _ := json.Marshal(map[string]any{"model": "jev-test", "answers": answers, "usage": map[string]int{"input_tokens": 1, "output_tokens": 0}})
 	var r typesafe.Response

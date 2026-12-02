@@ -161,10 +161,15 @@ func Judge(ctx context.Context, a Asker, in Input) (*Result, error) {
 	}
 	res := &Result{Judgments: make(map[string]float64, len(questions)), Choices: map[string]map[string]float64{}, About: about, Model: resp.Model, InputTokens: resp.Usage.InputTokens}
 	for name, q := range questions {
-		if _, choice := q.(typesafe.Choice); choice {
+		if choice, ok := q.(typesafe.Choice); ok {
 			a, err := resp.Choice(name)
 			if err != nil {
 				return nil, fmt.Errorf("jev judgment %s: %w", name, err)
+			}
+			for option := range a.Probabilities {
+				if _, offered := choice.Criteria[option]; !offered {
+					return nil, fmt.Errorf("jev judgment %s: choice option %q was not offered", name, option)
+				}
 			}
 			res.Choices[name] = a.Probabilities
 			continue

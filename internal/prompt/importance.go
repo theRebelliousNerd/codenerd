@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -186,11 +187,19 @@ func ParseImportanceLedger(data []byte) (*ImportanceLedger, error) {
 		if !rec.Level.Scored() {
 			return nil, fmt.Errorf("importance ledger: %s has level %d outside the scale", id, rec.Level)
 		}
+		if level, err := ImportanceFromScore(rec.Score); err != nil || level != rec.Level {
+			return nil, fmt.Errorf("importance ledger: %s has score %v inconsistent with level %d", id, rec.Score, rec.Level)
+		}
 		if rec.ContentHash == "" {
 			return nil, fmt.Errorf("importance ledger: %s has no content hash", id)
 		}
 		if len(rec.Probabilities) != len(importanceMeanings) {
 			return nil, fmt.Errorf("importance ledger: %s has %d probabilities, the scale has %d levels", id, len(rec.Probabilities), len(importanceMeanings))
+		}
+		for _, p := range rec.Probabilities {
+			if p < 0 || p > 1 {
+				return nil, fmt.Errorf("importance ledger: %s has probability %v outside [0,1]", id, p)
+			}
 		}
 	}
 	return &l, nil
@@ -205,8 +214,22 @@ var (
 	embeddedImportanceErr  error
 )
 
-// EmbeddedImportanceLedger is the ledger shipped in the binary.
+// EmbeddedImportanceLedger returns a caller-owned copy of the shipped ledger.
 func EmbeddedImportanceLedger() (*ImportanceLedger, error) {
+	source, err := loadEmbeddedImportanceLedger()
+	if err != nil {
+		return nil, err
+	}
+	out := *source
+	out.Atoms = make(map[string]ImportanceRecord, len(source.Atoms))
+	for id, record := range source.Atoms {
+		record.Probabilities = slices.Clone(record.Probabilities)
+		out.Atoms[id] = record
+	}
+	return &out, nil
+}
+
+func loadEmbeddedImportanceLedger() (*ImportanceLedger, error) {
 	embeddedImportanceOnce.Do(func() {
 		embeddedImportance, embeddedImportanceErr = ParseImportanceLedger(embeddedImportanceJSON)
 	})

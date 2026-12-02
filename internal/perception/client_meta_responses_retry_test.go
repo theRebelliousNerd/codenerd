@@ -2,6 +2,7 @@ package perception
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"codenerd/internal/types"
+	"codenerd/internal/usage"
 )
 
 const metaResponsesOKReply = `{"id":"r1","status":"completed","model":"muse-spark-1.3-contributor",` +
@@ -112,5 +114,70 @@ func TestMetaResponses_DoesNotRetry400(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(seen); got != 1 {
 		t.Fatalf("server saw %d requests, want exactly 1", got)
+	}
+}
+
+func TestResponsesRetryKeepsMissingAttemptUsage(t *testing.T) {
+	reply := strings.TrimSuffix(metaResponsesOKReply, "}") + `,"usage":{"input_tokens":3,"output_tokens":4}}`
+	for _, variant := range []string{"Meta", "OpenAI", "OpenAI streaming"} {
+		t.Run(variant, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if variant == "OpenAI streaming" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":"+reply+"}\n\n")
+					return
+				}
+				_, _ = io.WriteString(w, reply)
+			}))
+			t.Cleanup(srv.Close)
+			obs := &retryUsageObserver{}
+			ctx := usage.WithObserver(t.Context(), obs)
+			if variant == "Meta" {
+				c := newTestCompatClient(t, ProviderMeta, srv.URL)
+				if reply, err := c.CompleteWithToolResults(ctx, "sys", metaResponsesHistory(), nil); err != nil || reply == nil || reply.Text != "ok" {
+					t.Fatalf("Meta retry failed: %+v, %v", reply, err)
+				}
+			} else {
+				c, err := NewOpenAIClient(OpenAIConfig{APIKey: "k", BaseURL: srv.URL, Model: "gpt-6.1-sol"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if variant == "OpenAI streaming" {
+					text, done := c.CompleteWithStreaming(ctx, "sys", "user", false)
+					for range text {
+					}
+					if res := <-done; res.Err != nil || res.Usage.OutputTokens != 4 {
+						t.Fatalf("stream retry failed: %+v", res)
+					}
+				} else if got, err := c.CompleteWithSystem(ctx, "sys", "user"); err != nil || got != "ok" {
+					t.Fatalf("OpenAI retry failed: %q, %v", got, err)
+				}
+			}
+			if calls.Load() != 2 || obs.reports != 1 || obs.output != 4 || obs.unknown != 1 {
+				t.Fatalf("calls=%d usage=%+v", calls.Load(), obs)
+			}
+		})
+	}
+}
+
+func TestResponsesErrorEnvelopeRetainsReportedUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"error":{"message":"generation failed"},"usage":{"input_tokens":3,"output_tokens":4}}`)
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestCompatClient(t, ProviderMeta, srv.URL)
+	obs := &retryUsageObserver{}
+	if got, err := c.CompleteWithToolResults(usage.WithObserver(t.Context(), obs), "sys", metaResponsesHistory(), nil); got != nil || err == nil {
+		t.Fatalf("error reply admitted: %+v, %v", got, err)
+	}
+	if obs.reports != 1 || obs.output != 4 || obs.unknown != 0 {
+		t.Fatalf("lost reported usage for a failed generation: %+v", obs)
 	}
 }

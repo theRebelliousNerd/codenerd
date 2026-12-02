@@ -9,8 +9,8 @@ import (
 )
 
 // doProviderRequest interlocks every HTTP attempt, including retry/stream setup,
-// with an explicitly owned mission scope. Ordinary requests retain the exact
-// http.Client behavior. A mission transport loss is ambiguous before any retry.
+// with an explicitly owned mission scope. A transport loss after admission
+// leaves usage unknown before any retry, including ordinary brokered calls.
 func doProviderRequest(client *http.Client, req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	if paced, ok := client.Transport.(interface{ waitForProviderAttempt(context.Context) error }); ok {
@@ -23,8 +23,11 @@ func doProviderRequest(client *http.Client, req *http.Request) (*http.Response, 
 	if err := usage.BeforeAttempt(ctx); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	resp, err := client.Do(req)
-	if err != nil && usage.HasAttemptScope(ctx) {
+	if err != nil {
 		usage.NoteUnknownUsage(ctx)
 	}
 	return resp, err

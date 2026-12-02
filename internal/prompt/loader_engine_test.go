@@ -2,6 +2,8 @@ package prompt
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 )
 
@@ -49,5 +51,38 @@ func TestAtomLoaderEmbeddingEngine_PinsAccessor(t *testing.T) {
 	plain := NewAtomLoader(nil)
 	if plain.EmbeddingEngine() != nil {
 		t.Fatalf("NewAtomLoader(nil).EmbeddingEngine() should be nil")
+	}
+}
+
+type incompleteBatchEngine struct{ enginePinStub }
+
+func (s incompleteBatchEngine) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
+	return s.enginePinStub.EmbedBatch(ctx, texts[:1])
+}
+
+func TestReplaceAtomsPreservesGuidanceWhenEmbeddingBatchIsIncomplete(t *testing.T) {
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "atoms.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	loader := NewAtomLoader(incompleteBatchEngine{enginePinStub{dim: 8}})
+	ctx := t.Context()
+	if err := loader.EnsureSchema(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	atoms := []*PromptAtom{
+		NewPromptAtom("test/first", CategoryMethodology, "first guidance"),
+		NewPromptAtom("test/second", CategoryMethodology, "second guidance"),
+	}
+	if err := loader.ReplaceAtoms(ctx, db, atoms); err != nil {
+		t.Fatal(err)
+	}
+	var total, embedded int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(embedding) FROM prompt_atoms").Scan(&total, &embedded); err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || embedded != 0 {
+		t.Fatalf("stored %d atoms with %d vectors, want both atoms without positional guesses", total, embedded)
 	}
 }

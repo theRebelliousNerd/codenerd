@@ -50,7 +50,7 @@ func VerbChoiceRequest(request string, options []VerbOption) (map[string]any, ma
 	names := make([]string, 0, len(options))
 	for _, o := range options {
 		name := strings.TrimPrefix(strings.TrimSpace(o.Verb), "/")
-		if name == "" {
+		if _, seen := criteria[name]; name == "" || seen {
 			continue
 		}
 		means := o.Means
@@ -94,6 +94,10 @@ func ChooseVerb(ctx context.Context, a Asker, request string, options []VerbOpti
 		return VerbChoice{}, fmt.Errorf("learnjudge: a verb choice needs a request and verbs")
 	}
 	state, questions := VerbChoiceRequest(request, options)
+	criteria := questions[ChosenVerb].(typesafe.Choice).Criteria
+	if len(criteria) == 0 {
+		return VerbChoice{}, fmt.Errorf("learnjudge: a verb choice needs at least one named verb")
+	}
 	resp, err := a.Ask(typesafe.WithOperation(ctx, OpVerbChoice), state, questions)
 	if err != nil {
 		return VerbChoice{}, err
@@ -102,9 +106,12 @@ func ChooseVerb(ctx context.Context, a Asker, request string, options []VerbOpti
 	if err != nil {
 		return VerbChoice{}, err
 	}
+	if _, ok := criteria[pick.Choice]; !ok {
+		return VerbChoice{}, fmt.Errorf("learnjudge: verb choice %q was not offered", pick.Choice)
+	}
 	fits, err := resp.Noul(VerbFits)
 	if err != nil {
 		return VerbChoice{}, err
 	}
-	return VerbChoice{Verb: "/" + pick.Choice, Confidence: pick.Confidence, Fits: fits}, nil
+	return VerbChoice{Verb: "/" + pick.Choice, Confidence: pick.Probabilities[pick.Choice], Fits: fits}, nil
 }

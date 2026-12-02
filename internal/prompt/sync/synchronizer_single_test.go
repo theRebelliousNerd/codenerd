@@ -418,3 +418,73 @@ func TestRecordDiscovered_UpdatesExistingIDCaseInsensitively(t *testing.T) {
 		t.Errorf("DBPath = %s, want %s", got[0].DBPath, wantDB)
 	}
 }
+
+func TestSyncAgentTracksReferencedContentAndKeepsLastCompleteSnapshot(t *testing.T) {
+	root := t.TempDir()
+	const agent = "alpha"
+	writeAgentYAML(t, root, agent, `id: alpha/guidance
+category: methodology
+is_mandatory: false
+content_file: guidance.txt
+`)
+	content := filepath.Join(root, ".nerd", "agents", agent, "guidance.txt")
+	writeContent := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(content, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeContent("first")
+	s := NewAgentSynchronizer(root, prompt.NewAtomLoader(nil))
+	if skipped, err := s.SyncAgent(t.Context(), agent); skipped || err != nil {
+		t.Fatalf("initial sync: skipped=%v error=%v", skipped, err)
+	}
+	db := observeKB(t, root, agent)
+	if got := db.atomIDs(t)["alpha/guidance"]; got != "first" {
+		t.Fatalf("initial guidance %q", got)
+	}
+	writeContent("second")
+	if skipped, err := s.SyncAgent(t.Context(), agent); skipped || err != nil {
+		t.Fatalf("content-file change: skipped=%v error=%v", skipped, err)
+	}
+	if got := db.atomIDs(t)["alpha/guidance"]; got != "second" {
+		t.Fatalf("second guidance %q", got)
+	}
+	hash := db.syncedHash(t, agent)
+	if err := os.Remove(content); err != nil {
+		t.Fatal(err)
+	}
+	if skipped, err := s.SyncAgent(t.Context(), agent); skipped || err == nil {
+		t.Fatalf("missing referenced content: skipped=%v error=%v", skipped, err)
+	}
+	if got := db.atomIDs(t)["alpha/guidance"]; got != "second" || db.syncedHash(t, agent) != hash {
+		t.Fatalf("failed sync changed persisted guidance or source hash: %q", got)
+	}
+	writeContent("second")
+	if skipped, err := s.SyncAgent(t.Context(), agent); !skipped || err != nil {
+		t.Fatalf("restored same content: skipped=%v error=%v", skipped, err)
+	}
+}
+
+func TestSyncAgentDoesNotPublishAtomsWhenSourceMetadataCannotCommit(t *testing.T) {
+	root := t.TempDir()
+	const agent = "alpha"
+	writeAgentYAML(t, root, agent, agentYAML(agent, 1, "original"))
+	s := NewAgentSynchronizer(root, prompt.NewAtomLoader(nil))
+	if _, err := s.SyncAgent(t.Context(), agent); err != nil {
+		t.Fatal(err)
+	}
+	db := observeKB(t, root, agent)
+	hash := db.syncedHash(t, agent)
+	if _, err := db.db.Exec(`CREATE TRIGGER reject_sync BEFORE INSERT ON sync_metadata
+		BEGIN SELECT RAISE(ABORT, 'fixture rejected metadata'); END`); err != nil {
+		t.Fatal(err)
+	}
+	writeAgentYAML(t, root, agent, agentYAML(agent, 1, "new"))
+	if _, err := s.SyncAgent(t.Context(), agent); err == nil || !strings.Contains(err.Error(), "fixture rejected metadata") {
+		t.Fatalf("got %v, want metadata rejection", err)
+	}
+	if got := db.atomIDs(t)["alpha/atom00"]; got != "original 0" || db.syncedHash(t, agent) != hash {
+		t.Fatalf("failed metadata write changed corpus: %q", got)
+	}
+}

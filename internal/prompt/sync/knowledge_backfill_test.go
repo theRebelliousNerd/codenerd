@@ -375,7 +375,7 @@ func TestSyncMetadata_HashRoundTrip(t *testing.T) {
 	if _, err := getLastSyncHash(db, "agentX"); err == nil {
 		t.Fatal("getLastSyncHash() on missing key = nil, want error")
 	}
-	if err := setLastSyncHash(db, "agentX", "abc123"); err != nil {
+	if err := setLastSyncHash(t.Context(), db, "agentX", "abc123"); err != nil {
 		t.Fatalf("setLastSyncHash() = %v", err)
 	}
 	got, err := getLastSyncHash(db, "agentX")

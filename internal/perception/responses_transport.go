@@ -52,9 +52,9 @@ func retryableResponsesStatus(code int, body string) bool {
 // postResponses sends one non-streaming Responses request with bounded retry
 // and returns the decoded reply. Retry-After is honored (retryDelay). Any
 // other 4xx returns at once with the vendor's body: those name the offending
-// field, and losing that turns a one-line fix into a guessing game. Usage is
-// not reported here; the caller knows which bucket the request belongs to.
-func postResponses(ctx context.Context, e responsesEndpoint, reqBody responsesRequest) (*responsesReply, error) {
+// field. Settle usage for the caller's operation before interpreting the reply's
+// content, since an error envelope can still carry billed usage.
+func postResponses(ctx context.Context, e responsesEndpoint, reqBody responsesRequest, operation string) (*responsesReply, error) {
 	jsonData, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("marshal responses request: %w", err)
@@ -73,8 +73,6 @@ func postResponses(ctx context.Context, e responsesEndpoint, reqBody responsesRe
 		attemptStart := time.Now()
 		resp, err := doProviderRequest(e.httpClient, req)
 		if err != nil {
-			// Later recovery cannot establish that this failed exchange was free.
-			usage.NoteUnknownUsage(ctx)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -90,6 +88,7 @@ func postResponses(ctx context.Context, e responsesEndpoint, reqBody responsesRe
 		body, err = io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
+			usage.NoteUnknownUsage(ctx)
 			return nil, fmt.Errorf("read responses body: %w", err)
 		}
 		if resp.StatusCode == http.StatusOK {
@@ -97,6 +96,7 @@ func postResponses(ctx context.Context, e responsesEndpoint, reqBody responsesRe
 			break
 		}
 
+		usage.NoteUnknownUsage(ctx)
 		bodyStr := strings.TrimSpace(string(body))
 		lastErr = fmt.Errorf("responses request failed with status %d: %s", resp.StatusCode, bodyStr)
 		if !retryableResponsesStatus(resp.StatusCode, bodyStr) {
@@ -115,8 +115,10 @@ func postResponses(ctx context.Context, e responsesEndpoint, reqBody responsesRe
 
 	var reply responsesReply
 	if err := json.Unmarshal(body, &reply); err != nil {
+		usage.NoteUnknownUsage(ctx)
 		return nil, fmt.Errorf("decode responses body: %w", err)
 	}
+	reportUsage(ctx, reqBody.Model, e.provider, operation, reply.Usage.metadata())
 	if reply.Error != nil && strings.TrimSpace(reply.Error.Message) != "" {
 		return nil, fmt.Errorf("responses error (%s): %s", reply.Error.Type, reply.Error.Message)
 	}

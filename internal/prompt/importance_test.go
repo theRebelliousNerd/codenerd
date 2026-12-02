@@ -136,3 +136,28 @@ func TestImportanceLedger_MarshalRoundTripsOneRecordPerLine(t *testing.T) {
 		t.Fatalf("round trip = %+v, %v", back, err)
 	}
 }
+
+func TestEmbeddedImportanceLedgerMutationDoesNotChangeShippedScores(t *testing.T) {
+	ledger, err := EmbeddedImportanceLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	var want ImportanceRecord
+	for key, record := range ledger.Atoms {
+		id, want = key, record
+		break
+	}
+	p := want.Probabilities[0]
+	ledger.Atoms[id].Probabilities[0] = -1
+	delete(ledger.Atoms, id)
+
+	again, err := EmbeddedImportanceLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := again.Atoms[id]
+	if !ok || got.Level != want.Level || got.Probabilities[0] != p {
+		t.Fatalf("shipped score changed after caller mutation: %s %+v", id, got)
+	}
+}

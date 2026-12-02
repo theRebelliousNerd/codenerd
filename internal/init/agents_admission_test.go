@@ -3,9 +3,9 @@ package init
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,16 +20,29 @@ type knownWhen struct{ marker string }
 func (k knownWhen) Ask(_ context.Context, state any, questions map[string]typesafe.Question) (*typesafe.Response, error) {
 	text := state.(map[string]any)["guidance"].(map[string]any)["text"].(string)
 	answers := map[string]json.RawMessage{}
-	for name := range questions {
+	for name, question := range questions {
 		if strings.HasPrefix(name, "covers_") {
 			answers[name] = json.RawMessage(`{"type":"noul","noul":0.05}`)
 			continue
 		}
-		score := 0.3
+		score := 0
 		if name == atomjudge.QuestionKnown && strings.Contains(text, k.marker) {
-			score = 3.9
+			score = len(question.(typesafe.Score).Criteria) - 1
 		}
-		answers[name] = json.RawMessage(fmt.Sprintf(`{"type":"score","score":%g,"confidence":0.9,"legend":{"0":"a"},"probabilities":{"0":1}}`, score))
+		legend := map[string]any{}
+		probabilities := map[string]float64{}
+		for i, criterion := range question.(typesafe.Score).Criteria {
+			level := strconv.Itoa(i)
+			legend[level] = criterion
+			probabilities[level] = 0
+			if i == score {
+				probabilities[level] = 1
+			}
+		}
+		answers[name], _ = json.Marshal(map[string]any{
+			"type": "score", "score": score, "confidence": 1,
+			"legend": legend, "probabilities": probabilities,
+		})
 	}
 	raw, _ := json.Marshal(map[string]any{"model": "jev-test", "answers": answers, "usage": map[string]int{"input_tokens": 1, "output_tokens": 0}})
 	var r typesafe.Response

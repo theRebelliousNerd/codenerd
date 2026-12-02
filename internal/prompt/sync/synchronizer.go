@@ -75,7 +75,7 @@ func (s *AgentSynchronizer) SyncAll(ctx context.Context) error {
 	entries, err := os.ReadDir(s.baseDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			// No agents defined yet, simpler return
+			s.discoveredAgents = nil
 			return nil
 		}
 		return fmt.Errorf("failed to read agents dir: %w", err)
@@ -187,7 +187,8 @@ func (s *AgentSynchronizer) syncAgentLocked(ctx context.Context, agentID string)
 
 // syncAgent is the hash-gated sync of one prompts.yaml into the agent's DB.
 func (s *AgentSynchronizer) syncAgent(ctx context.Context, agentID string, yamlPath string) (bool, error) {
-	// 1. Read YAML and compute content hash
+	// Read one source snapshot. The YAML bytes name the content files; hash
+	// each first read in document order, with fixed-width SHA-256 digests.
 	yamlContent, err := os.ReadFile(yamlPath)
 	if os.IsNotExist(err) {
 		return false, fmt.Errorf("%w: %s", ErrNoAgentPrompts, agentID)
@@ -197,6 +198,29 @@ func (s *AgentSynchronizer) syncAgent(ctx context.Context, agentID string, yamlP
 	}
 	hash := sha256.Sum256(yamlContent)
 	contentHash := hex.EncodeToString(hash[:])
+	digest := sha256.New()
+	_, _ = digest.Write(hash[:])
+	sources := make(map[string][]byte)
+	atoms, err := s.atomLoader.ParseYAMLData(yamlPath, yamlContent, func(sourcePath, contentFile string) ([]byte, error) {
+		path := filepath.Join(filepath.Dir(sourcePath), contentFile)
+		if data, ok := sources[path]; ok {
+			return data, nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		sources[path] = data
+		sum := sha256.Sum256(data)
+		_, _ = digest.Write(sum[:])
+		return data, nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("parse error: %w", err)
+	}
+	if len(sources) > 0 {
+		contentHash = "sources-v1:" + hex.EncodeToString(digest.Sum(nil))
+	}
 
 	// 2. Open Shard Database
 	dbPath := types.AgentKnowledgeDBPath(filepath.Dir(s.shardsDir), agentID)
@@ -227,18 +251,10 @@ func (s *AgentSynchronizer) syncAgent(ctx context.Context, agentID string, yamlP
 		return true, nil
 	}
 
-	// 5. Parse YAML to Atoms
-	atoms, err := s.atomLoader.ParseYAML(yamlPath)
-	if err != nil {
-		return false, fmt.Errorf("parse error: %w", err)
-	}
-
-	if len(atoms) == 0 {
-		return false, nil // Nothing to sync
-	}
-
-	// 6. Replace prompt atom set transactionally to avoid stale partial state.
-	if err := s.atomLoader.ReplaceAtoms(ctx, db, atoms); err != nil {
+	// Publish the atom set and its source identity in the same transaction.
+	if err := s.atomLoader.ReplaceAtomsWithMetadata(ctx, db, atoms, func(tx *sql.Tx) error {
+		return setLastSyncHash(ctx, tx, agentID, contentHash)
+	}); err != nil {
 		return false, fmt.Errorf("replace atoms failed: %w", err)
 	}
 
@@ -248,12 +264,6 @@ func (s *AgentSynchronizer) syncAgent(ctx context.Context, agentID string, yamlP
 	// (e.g. bubbleteaexpert's 73 atoms with 0 vectors) and not just new ones.
 	if err := backfillKnowledgeVectors(ctx, db, dbPath, s.atomLoader.EmbeddingEngine()); err != nil {
 		logging.Get(logging.CategoryStore).Warn("Agent %s: knowledge vector backfill failed: %v", agentID, err)
-	}
-
-	// 7. Store the content hash for next boot
-	if err := setLastSyncHash(db, agentID, contentHash); err != nil {
-		logging.Get(logging.CategoryStore).Warn("Agent %s: failed to store sync hash: %v", agentID, err)
-		// Non-fatal — next boot will just re-sync
 	}
 
 	logging.Get(logging.CategoryStore).Debug("Agent %s: synced %d atoms to %s (hash=%s)", agentID, len(atoms), dbPath, contentHash[:12])
@@ -277,9 +287,11 @@ func getLastSyncHash(db *sql.DB, agentID string) (string, error) {
 	return hash, err
 }
 
-// setLastSyncHash stores the content hash after a successful sync.
-func setLastSyncHash(db *sql.DB, agentID string, hash string) error {
-	_, err := db.Exec(`INSERT OR REPLACE INTO sync_metadata (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)`,
+// setLastSyncHash stores the content hash with the synchronized atom set.
+func setLastSyncHash(ctx context.Context, tx interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, agentID string, hash string) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO sync_metadata (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)`,
 		"yaml_hash_"+agentID, hash)
 	return err
 }

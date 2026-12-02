@@ -169,6 +169,9 @@ func JudgeAtomicity(ctx context.Context, asker Asker, candidate *prompt.PromptAt
 		if err != nil {
 			return nil, fmt.Errorf("atomicity of %s: %w", candidate.ID, err)
 		}
+		if len(ans.Legend) != len(qs[name].(typesafe.Score).Criteria) {
+			return nil, fmt.Errorf("atomicity of %s: %s has the wrong number of score levels", candidate.ID, name)
+		}
 		*dst = ans.Score
 	}
 	if len(compare) > 0 {
