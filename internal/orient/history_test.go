@@ -193,7 +193,7 @@ func TestScanHistory_Repo(t *testing.T) {
 	}
 	root := t.TempDir()
 	git(t, root, time.Time{}, "init")
-	h, err := ScanHistory(context.Background(), root)
+	h, err := scanTestHistory(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestScanHistory_Repo(t *testing.T) {
 		git(t, root, when, "commit", "-m", fmt.Sprintf("day %d", i))
 	}
 
-	h, err = ScanHistory(context.Background(), root)
+	h, err = scanTestHistory(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestScanHistory_Repo(t *testing.T) {
 		t.Fatalf("january births %d, want 10 (readme, renamed b, c0-c7)", born)
 	}
 
-	if _, err := ScanHistory(context.Background(), t.TempDir()); err == nil {
+	if _, err := scanTestHistory(context.Background(), t.TempDir()); err == nil {
 		t.Fatal("non-repo")
 	}
 
@@ -258,7 +258,7 @@ func TestScanHistory_Repo(t *testing.T) {
 	// A local path clone hardlinks the object store and ignores --depth.
 	// --no-local forces the transport, which is what records a shallow clone.
 	git(t, root, time.Time{}, "-c", "safe.directory=*", "clone", "--no-local", "--depth", "1", root, dst)
-	shallow, err := ScanHistory(context.Background(), dst)
+	shallow, err := scanTestHistory(context.Background(), dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestGitHistoryAndDocumentsPreserveVerbatimPathIdentity(t *testing.T) {
 	git(t, root, time.Time{}, "commit", "-m", "verbatim identity")
 
 	ctx := context.Background()
-	observed, err := ScanHistory(ctx, root)
+	observed, err := scanTestHistory(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,4 +431,27 @@ func TestGitHistoryAndDocumentsPreserveVerbatimPathIdentity(t *testing.T) {
 	if err != nil || len(docs) != 1 || docs[0] != path {
 		t.Fatalf("tracked docs = %q, %v", docs, err)
 	}
+}
+
+type testHistory struct {
+	Facts   []types.Fact
+	Shallow bool
+	Empty   bool
+	Commits int
+}
+
+func scanTestHistory(ctx context.Context, root string) (*testHistory, error) {
+	head, err := Head(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	boundary, err := historyBoundary(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := measureHistoryAt(ctx, root, head, boundary)
+	if err != nil {
+		return nil, err
+	}
+	return &testHistory{Facts: rows.facts, Shallow: boundary != fullHistoryBoundary, Empty: head == "", Commits: rows.commits}, nil
 }

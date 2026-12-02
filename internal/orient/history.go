@@ -19,53 +19,6 @@ import (
 
 const commitMarker = "---ORIENT---"
 
-// History is one streaming pass of git log for the whole work tree.
-// Committer time is the clock. Filesystem mtime is not an identity.
-type History struct {
-	Facts   []types.Fact
-	Shallow bool
-	Empty   bool
-	Commits int
-}
-
-// ScanHistory asserts repo_file_history, repo_month, repo_month_span and
-// repo_span for root. One git log process, newest commit first, renames
-// followed so a moved document keeps its history on the path it has now.
-// A shallow clone is still measured; repo_span carries /yes and the policy
-// then refuses to draw eras from the truncated span.
-func ScanHistory(ctx context.Context, root string) (*History, error) {
-	root, err := absPath(root)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := exec.LookPath("git"); err != nil {
-		return nil, fmt.Errorf("orient history: git is not on PATH")
-	}
-	if err := ensureWorkTree(ctx, root); err != nil {
-		return nil, err
-	}
-	shallow, err := isShallow(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	empty, err := noHEAD(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	if empty {
-		return &History{
-			Facts:   spanFacts(0, 0, 0, shallow),
-			Shallow: shallow,
-			Empty:   true,
-		}, nil
-	}
-	rows, err := readHistory(ctx, root, "HEAD", shallow)
-	if err != nil {
-		return nil, err
-	}
-	return &History{Facts: rows.facts, Shallow: shallow, Commits: rows.commits}, nil
-}
-
 func readHistory(ctx context.Context, root, revision string, shallow bool) (historyRows, error) {
 	cmd := gitCmd(ctx, root, "-c", "safe.directory=*", "--no-pager", "log",
 		"-z", "--name-status", "--find-renames", "--topo-order", "--no-color", "--no-show-signature",
@@ -120,40 +73,14 @@ func historyBoundary(ctx context.Context, root string) (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
-func measureHistoryAt(ctx context.Context, root, head, boundary string) ([]types.Fact, error) {
+// measureHistoryAt reads the witnessed commit and shallow boundary. An
+// unborn work tree contributes an empty span without running git log.
+func measureHistoryAt(ctx context.Context, root, head, boundary string) (historyRows, error) {
 	shallow := boundary != fullHistoryBoundary
 	if head == "" {
-		return spanFacts(0, 0, 0, shallow), nil
+		return historyRows{facts: spanFacts(0, 0, 0, shallow)}, nil
 	}
-	rows, err := readHistory(ctx, root, head, shallow)
-	return rows.facts, err
-}
-
-func isShallow(ctx context.Context, root string) (bool, error) {
-	cmd := gitCmd(ctx, root, "-c", "safe.directory=*", "rev-parse", "--is-shallow-repository")
-	out, err := cmd.Output()
-	if err != nil {
-		return false, fmt.Errorf("orient history: shallow probe: %w", err)
-	}
-	switch strings.TrimSpace(string(out)) {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
-	default:
-		return false, fmt.Errorf("orient history: shallow probe returned %q", strings.TrimSpace(string(out)))
-	}
-}
-
-func noHEAD(ctx context.Context, root string) (bool, error) {
-	cmd := gitCmd(ctx, root, "-c", "safe.directory=*", "rev-parse", "--verify", "--quiet", "HEAD")
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		return true, nil
-	}
-	return false, nil
+	return readHistory(ctx, root, head, shallow)
 }
 
 func gitCmd(ctx context.Context, root string, args ...string) *exec.Cmd {
@@ -217,7 +144,7 @@ func splitGitLog(data []byte, atEOF bool) (int, []byte, error) {
 }
 
 // factsFromGitLog parses `git log --name-status --find-renames` output in
-// the marker format ScanHistory requests. The walk is newest-first, which
+// the marker format readHistory requests. The walk is newest-first, which
 // is what lets a rename chain collapse onto the path the file has at HEAD:
 // each rename records "this historical name is that newer path", and older
 // commits then resolve through the map. Copies are not chained; a copy is

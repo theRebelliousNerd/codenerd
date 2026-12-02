@@ -347,7 +347,7 @@ func TestInstallDerivedVision_PreservesExistingAuthority(t *testing.T) {
 	if _, err := WriteVisionJSON(dir, before); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteVisionMangle(dir, before); err != nil {
+	if _, err := repairVisionMangleFile(dir, before); err != nil {
 		t.Fatal(err)
 	}
 	jsonBefore, err := os.ReadFile(filepath.Join(dir, VisionJSONFileName))

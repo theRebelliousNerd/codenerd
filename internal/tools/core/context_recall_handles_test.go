@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"codenerd/internal/observation"
 )
 
 // A model holding a subagent handle reaches for the one recall verb, and it is
@@ -30,5 +32,17 @@ func TestRecallContext_AnObservationIDStillNeedsTheWorkingContext(t *testing.T) 
 	_, err := RecallContextTool().Execute(context.Background(), map[string]any{"id": "obs-123"})
 	if err == nil || !strings.Contains(err.Error(), "working context recall unavailable") {
 		t.Fatalf("err = %v, want the working-context error", err)
+	}
+}
+
+func TestRecallContext_RedeemsAWithheldKnowledgeHandle(t *testing.T) {
+	const text = "the withheld row"
+	handle := observation.SharedKnowledge().Retain(text)
+	if !strings.HasPrefix(handle, "obs:kn:") {
+		t.Fatalf("withheld knowledge handle = %q", handle)
+	}
+	out, err := RecallContextTool().Execute(t.Context(), map[string]any{"id": handle})
+	if err != nil || out != text {
+		t.Fatalf("recall_context(%q) = %q, %v", handle, out, err)
 	}
 }

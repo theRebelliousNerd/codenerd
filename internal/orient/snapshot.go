@@ -191,7 +191,7 @@ func Measure(ctx context.Context, root string, cfg config.OrientConfig, emb embe
 	}
 	sources, discErr := Discover(root)
 	s := &Snapshot{Head: before, Config: cfg.WithDefaults(), Bodies: docs.Bodies, Sources: sources}
-	s.Facts = append(s.Facts, history...)
+	s.Facts = append(s.Facts, history.facts...)
 	s.Facts = append(s.Facts, docs.Facts...)
 	s.Facts = append(s.Facts, Facts(sources)...)
 	s.Notes = append(s.Notes, docs.SimilarityNote)
@@ -539,7 +539,7 @@ func refresh(ctx context.Context, root string, emb embedding.EmbeddingEngine) (*
 			if err != nil {
 				return nil, err
 			}
-			historyRows = h
+			historyRows = h.facts
 			s.Notes = append(s.Notes, "History remeasured: rewritten, renamed, boundary changed, unborn or pre-delta snapshot.")
 		}
 	}

@@ -101,8 +101,9 @@ These are source witnesses and authored regression witnesses, not runtime passes
 | Prominent, complete diagnostics | `buildReport` at `internal/orient/report.go:172`; `Report.Text` at `internal/orient/report.go:452` | `TestCollectDocs_WhitespaceChunksAndPartialBatch` at `internal/orient/docs_test.go:290` |
 | Config contract | `DefaultOrientConfig` at `internal/config/orient.go:132`; `WithDefaults` at `internal/config/orient.go:182`; `Check` at `internal/config/orient.go:317`; `Params` at `internal/config/orient.go:400` | `TestOrientConfig_C3ValuesRoundTripAndReachPolicy` at `internal/config/orient_test.go:106`; `TestOrientConfig_C3InvalidValues` at `internal/config/orient_test.go:151` |
 
-The sensor reuses `ScanHistory` (`internal/orient/history.go:33`) and its existing
-daily witnesses; C3 adds no git pass. Policy remains in the existing embedded
+The sensor reuses `measureHistoryAt` in `internal/orient/history.go` and its
+daily witnesses. Measurement pins the Git history read to the observed HEAD
+and shallow boundary. C3 adds no Git pass. Policy remains in the existing embedded
 glob (`internal/orient/engine.go:22`, `policySource` at
 `internal/orient/engine.go:111`). C3 adds new declarations beginning with
 `doc_body_digest/2` at `internal/orient/schema.mg:185`; shared declarations keep

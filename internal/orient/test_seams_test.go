@@ -89,7 +89,7 @@ func Inspect(ctx context.Context, root string, cfg *config.OrientConfig, emb emb
 	if err != nil {
 		return nil, err
 	}
-	hist, err := ScanHistory(ctx, root)
+	hist, err := scanTestHistory(ctx, root)
 	if err != nil {
 		return nil, err
 	}

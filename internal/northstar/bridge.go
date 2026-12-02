@@ -352,17 +352,8 @@ func WriteVisionJSON(nerdDir string, v *Vision) (bool, error) {
 	return true, nil
 }
 
-// WriteVisionMangle writes .nerd/northstar.mg from the vision's own ToFacts.
-//
-// Rendering the file from ToFacts rather than a hand-written generator is what
-// keeps the file and the kernel in agreement: previously three independent
-// generators (chat wizard, cmd_northstar, ToFacts) each decided how to encode a
-// capability, and they had already drifted on persona IDs.
-func WriteVisionMangle(nerdDir string, v *Vision) error {
-	_, err := repairVisionMangleFile(nerdDir, v)
-	return err
-}
-
+// repairVisionMangleFile projects ToFacts so the file and kernel agree on
+// declaration shapes and IDs.
 func repairVisionMangleFile(nerdDir string, v *Vision) (bool, error) {
 	if v == nil {
 		return false, fmt.Errorf("vision is nil")

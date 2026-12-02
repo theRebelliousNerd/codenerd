@@ -321,7 +321,7 @@ func TestRefreshHistoryRangeDetectsRenameHiddenByEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, err := ScanHistory(ctx, root)
+	full, err := scanTestHistory(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}

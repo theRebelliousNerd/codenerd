@@ -511,3 +511,7 @@ satisfaction, risk mitigation or waivers. A retained passing gate is scoped
 source evidence, and the mission remains open. The authored bridge and pending
 production fixture are specified in
 `Docs/architecture/campaign/MISSION-IMPROVEMENT.md`.
+
+The store checks the current vision before repairing the generated Mangle
+export through `Store.RepairVisionMangle`. The renderer remains available
+for in-memory conversion from the vision facts.

@@ -832,7 +832,8 @@ kernel, which admits rows in order -- Jev's relevance where it judged the row,
 larger than the whole share spends none of it. A withheld row is left out whole
 and named in one pointer atom with an `obs:kn:` handle
 (`withheldKnowledgePointer`, `internal/prompt/knowledge_withheld.go:45`) that
-`recall_context` redeems verbatim. Overlapping rows from one source page count
+`recall_context` redeems verbatim. Retention and recall routing use the same
+knowledge handle prefix from `internal/observation/knowledge.go`. Overlapping rows from one source page count
 once. A compile that derived no share, and a row given no tokens or rank, are
 admitted as before the share existed: an absent measurement is never a refusal
 (`TestJITRetrievedContext_AnUnmeasuredRowIsAdmittedBesideTheShare`).

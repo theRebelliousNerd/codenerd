@@ -377,9 +377,12 @@ func TestVisionSurfacesAreWrittenAtomically(t *testing.T) {
 			},
 		},
 		{
-			name:  "mangle",
-			file:  VisionMangleFileName,
-			write: WriteVisionMangle,
+			name: "mangle",
+			file: VisionMangleFileName,
+			write: func(dir string, v *Vision) error {
+				_, err := repairVisionMangleFile(dir, v)
+				return err
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -608,7 +608,7 @@ func TestInspect_EarlyPeripheralDocumentsAreNotOrigins(t *testing.T) {
 	writeFile(t, root, "later.md", "unrelated later document")
 	git(t, root, jan.AddDate(0, 2, 0), "add", ".")
 	git(t, root, jan.AddDate(0, 2, 0), "commit", "-m", "later unrelated document")
-	history, err := ScanHistory(context.Background(), root)
+	history, err := scanTestHistory(context.Background(), root)
 	if err != nil {
 		t.Fatal(err)
 	}

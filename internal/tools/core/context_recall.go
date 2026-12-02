@@ -20,9 +20,9 @@ const maxContextSearchRecords = 50
 // that subagent_expand would have read (observed 2026-09-22, campaign
 // 7b853890). Their offset and limit count lines.
 var retainedHandleRedeemers = map[string]func(context.Context, map[string]any) (string, error){
-	"obs:sa:": executeSubagentExpand,
-	"obs:cs:": executeSearchExpand,
-	"obs:kn:": executeKnowledgeRead,
+	"obs:sa:":                           executeSubagentExpand,
+	"obs:cs:":                           executeSearchExpand,
+	observation.KnowledgeHandlePrefix(): executeKnowledgeRead,
 }
 
 // executeKnowledgeRead returns a knowledge row a compile withheld because it
