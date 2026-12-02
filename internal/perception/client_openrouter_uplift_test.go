@@ -3,6 +3,7 @@ package perception
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,10 +11,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"codenerd/internal/broker"
 	"codenerd/internal/types"
+	"codenerd/internal/usage"
 )
 
 func openrouterTestClient(baseURL string) *OpenRouterClient {
@@ -152,33 +155,93 @@ func TestOpenRouterStreaming_RetriesTransientSetup(t *testing.T) {
 	}
 }
 
-// The extracted rateLimit must preserve the 100ms inter-request spacing
-// the inline blocks enforced.
-func TestOpenRouterRateLimit_PreservesSpacing(t *testing.T) {
-	arrivals := make(chan time.Time, 4)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		arrivals <- time.Now()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-		  "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
-		  "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-		}`))
-	}))
-	defer srv.Close()
+func openRouterTestResponse(code int) *http.Response {
+	body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`
+	return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+}
 
-	c := openrouterTestClient(srv.URL)
-	ctx := context.Background()
-	if _, err := c.CompleteWithSystem(ctx, "sys", "one"); err != nil {
-		t.Fatalf("first call: %v", err)
-	}
-	if _, err := c.CompleteWithSystem(ctx, "sys", "two"); err != nil {
-		t.Fatalf("second call: %v", err)
-	}
-	first := <-arrivals
-	second := <-arrivals
-	if gap := second.Sub(first); gap < 90*time.Millisecond {
-		t.Errorf("inter-request gap = %v, want >= 90ms", gap)
-	}
+func TestOpenRouterRateLimit_PreservesSpacing(t *testing.T) {
+	fastRetries(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := openrouterTestClient("https://example.invalid")
+		var starts []time.Time
+		var arrivals []time.Time
+		c.httpClient.Transport.(*openRouterTransport).RoundTripper = attemptDispatchTransport(func(req *http.Request) (*http.Response, error) {
+			starts = append(starts, time.Now())
+			if len(starts) == 1 {
+				// The first network transit is slower than the second. Arrival
+				// gaps can shrink even when local attempts are properly spaced.
+				time.Sleep(40 * time.Millisecond)
+			}
+			arrivals = append(arrivals, time.Now())
+			if len(starts) == 3 {
+				return openRouterTestResponse(http.StatusTooManyRequests), nil
+			}
+			return openRouterTestResponse(http.StatusOK), nil
+		})
+		ctx := context.Background()
+		for _, prompt := range []string{"one", "two"} {
+			if _, err := c.CompleteWithSystem(ctx, "sys", prompt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := c.CompleteWithTools(ctx, "sys", "three", nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(starts) != 4 {
+			t.Fatalf("transport attempts = %d, want 4 including the tool retry", len(starts))
+		}
+		for i := 1; i < len(starts); i++ {
+			if gap := starts[i].Sub(starts[i-1]); gap != openRouterRequestSpacing {
+				t.Errorf("transport admission gap %d = %v, want %v", i, gap, openRouterRequestSpacing)
+			}
+		}
+		if gap := arrivals[1].Sub(arrivals[0]); gap != 60*time.Millisecond {
+			t.Fatalf("arrival witness = %v, want 60ms with properly spaced sends", gap)
+		}
+	})
+}
+
+func TestOpenRouterRateLimit_CancellationDoesNotConsumeAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := openrouterTestClient("https://example.invalid")
+		var starts []time.Time
+		c.httpClient.Transport.(*openRouterTransport).RoundTripper = attemptDispatchTransport(func(req *http.Request) (*http.Response, error) {
+			starts = append(starts, time.Now())
+			return openRouterTestResponse(http.StatusOK), nil
+		})
+		send := func(ctx context.Context) error {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.invalid", nil)
+			if err != nil {
+				return err
+			}
+			res, err := doProviderRequest(c.httpClient, req)
+			if err == nil {
+				res.Body.Close()
+			}
+			return err
+		}
+		if err := send(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		observer := &retryUsageObserver{}
+		ctx, scope := usage.WithAttemptScope(usage.WithObserver(ctx, observer))
+		defer scope.Close()
+		if err := send(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("waiting request returned %v", err)
+		}
+		if len(starts) != 1 || time.Since(starts[0]) != 10*time.Millisecond || observer.unknown != 0 {
+			t.Fatalf("pre-send wait recorded an attempt or unknown usage: sends=%d, unknown=%d", len(starts), observer.unknown)
+		}
+		if err := send(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(starts) != 2 || starts[1].Sub(starts[0]) != openRouterRequestSpacing {
+			t.Fatalf("the canceled request consumed an admission slot: %v", starts)
+		}
+	})
 }
 
 // The multi-turn tool path must serialize the accumulated history (system,

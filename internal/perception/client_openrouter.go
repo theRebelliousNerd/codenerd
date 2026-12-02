@@ -19,14 +19,12 @@ import (
 // OpenRouterClient implements LLMClient for OpenRouter API.
 // OpenRouter provides access to multiple LLM providers through a single API.
 type OpenRouterClient struct {
-	apiKey      string
-	baseURL     string
-	model       string
-	httpClient  *http.Client
-	mu          sync.Mutex
-	lastRequest time.Time
-	siteURL     string // Optional: Your site URL for rankings
-	siteName    string // Optional: Your app name for rankings
+	apiKey     string
+	baseURL    string
+	model      string
+	httpClient *http.Client
+	siteURL    string // Optional: Your site URL for rankings
+	siteName   string // Optional: Your app name for rankings
 	// maxOutputTokens is the completion ceiling sent on every request.
 	maxOutputTokens int
 }
@@ -66,27 +64,52 @@ func (c *OpenRouterClient) setAttribution(h http.Header) {
 
 // NewOpenRouterClientWithConfig creates a new OpenRouter client with custom config.
 func NewOpenRouterClientWithConfig(config OpenRouterConfig) *OpenRouterClient {
+	client := NewSharedHTTPClient(config.Timeout)
+	client.Transport = &openRouterTransport{RoundTripper: client.Transport}
 	return &OpenRouterClient{
 		apiKey:          config.APIKey,
 		baseURL:         config.BaseURL,
 		model:           config.Model,
 		siteURL:         config.SiteURL,
 		siteName:        config.SiteName,
-		httpClient:      NewSharedHTTPClient(config.Timeout),
+		httpClient:      client,
 		maxOutputTokens: orDefaultTokens(config.MaxOutputTokens, 4096),
 	}
 }
 
-// rateLimit enforces minimum inter-request spacing to avoid 429 responses.
-// Must be called before each API request.
-func (c *OpenRouterClient) rateLimit() {
-	c.mu.Lock()
-	elapsed := time.Since(c.lastRequest)
-	if elapsed < 100*time.Millisecond {
-		time.Sleep(100*time.Millisecond - elapsed)
+const openRouterRequestSpacing = 100 * time.Millisecond
+
+// openRouterTransport spaces all attempts from this client immediately before
+// handing them to the shared transport. Its clock measures local admission.
+type openRouterTransport struct {
+	http.RoundTripper
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (t *openRouterTransport) waitForProviderAttempt(ctx context.Context) error {
+	for {
+		t.mu.Lock()
+		if err := context.Cause(ctx); err != nil {
+			t.mu.Unlock()
+			return err
+		}
+		now := time.Now()
+		wait := t.last.Add(openRouterRequestSpacing).Sub(now)
+		if wait <= 0 {
+			t.last = now
+			t.mu.Unlock()
+			return nil
+		}
+		t.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return context.Cause(ctx)
+		case <-timer.C:
+		}
 	}
-	c.lastRequest = time.Now()
-	c.mu.Unlock()
 }
 
 // Complete sends a prompt and returns the completion.
@@ -115,9 +138,6 @@ func (c *OpenRouterClient) CompleteWithSystem(ctx context.Context, systemPrompt,
 		strings.Contains(systemPrompt, "surface_response") ||
 		strings.Contains(userPrompt, "PiggybackEnvelope") ||
 		strings.Contains(userPrompt, "control_packet")
-
-	// Rate limiting
-	c.rateLimit()
 
 	messages := systemAndUserMessages(systemPrompt, userPrompt)
 
@@ -254,9 +274,6 @@ func (c *OpenRouterClient) CompleteWithStreaming(ctx context.Context, systemProm
 			strings.Contains(systemPrompt, "surface_response") ||
 			strings.Contains(userPrompt, "PiggybackEnvelope") ||
 			strings.Contains(userPrompt, "control_packet")
-
-		// Rate limiting
-		c.rateLimit()
 
 		messages := systemAndUserMessages(systemPrompt, userPrompt)
 

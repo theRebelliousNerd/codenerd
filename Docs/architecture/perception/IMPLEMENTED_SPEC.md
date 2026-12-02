@@ -678,3 +678,13 @@ Responses answer citations follow the visible assistant text across parts
 and messages. The shared history encoder preserves identified whitespace
 parts (`internal/perception/responses_reply.go:198`,
 `internal/perception/responses_input.go:106`).
+
+### OpenRouter attempt pacing
+
+The shared dispatch path applies OpenRouter's per-client pacing before usage
+admission and HTTP dispatch
+(`internal/perception/usage_track.go:14`,
+`internal/perception/client_openrouter.go:90`). Virtual-clock tests cover
+mixed text/tool retry timing, differing transit times, and cancellation
+without an attempt or usage uncertainty
+(`internal/perception/client_openrouter_uplift_test.go:163`, `:205`).

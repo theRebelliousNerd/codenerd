@@ -260,3 +260,7 @@ Each perception HTTP dispatch must consult the caller-owned uncertainty scope im
 | GAP-PERCEPTION-RESPONSES-EVIDENCE-IDENTITY | Grounded answer joins and trims text while citation offsets remained part-local and could name commentary. Whitespace-only parts could disappear on replay. | A grounded provider call preserves Unicode answer anchors across parts and messages. Identified assistant parts replay in order. | Closed with focused verification |
 | GAP-PERCEPTION-CLASSIFICATION-ROOT | Classification used a tolerant extractor that could promote a complete child or old example after the final root failed. | The normal classification entry point rejects malformed outer envelopes and incomplete final attempts while admitting a complete final answer after preamble and rejecting duplicate root or understanding members. | Closed with focused verification |
 | GAP-PERCEPTION-LAST-UNDERSTANDING | A failed classification left the preceding successful understanding as debug evidence for the latest call. | An admitted turn followed by an invalid response leaves no current debug understanding. | Closed with focused verification |
+
+| Gap | Former behavior | Required exit | State |
+|---|---|---|---|
+| GAP-PERCEPTION-OPENROUTER-SPACING | Text and stream reserved time before building requests, and tools and retries bypassed spacing. The test measured remote arrival time. | Controlled transport tests prove mixed-mode spacing, retry coverage and cancellation without consuming a slot. | Closed with focused verification |

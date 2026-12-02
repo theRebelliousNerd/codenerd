@@ -13,6 +13,13 @@ import (
 // http.Client behavior. A mission transport loss is ambiguous before any retry.
 func doProviderRequest(client *http.Client, req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
+	if paced, ok := client.Transport.(interface{ waitForProviderAttempt(context.Context) error }); ok {
+		// A canceled pacing wait has not attempted a send and carries no
+		// usage ambiguity. Admit it before charging the attempt scope.
+		if err := paced.waitForProviderAttempt(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if err := usage.BeforeAttempt(ctx); err != nil {
 		return nil, err
 	}

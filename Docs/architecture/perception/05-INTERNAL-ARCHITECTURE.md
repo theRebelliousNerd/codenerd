@@ -178,3 +178,11 @@ Read the durable taxonomy before retiring the last successful view. Assert
 the captured taxonomy and the current classification witnesses together.
 The latest classification debug record becomes empty when the invocation
 produced no admitted understanding.
+
+### OpenRouter send spacing
+
+The client admits OpenRouter HTTP attempts at least 100 ms apart at the
+transport boundary. Text, stream setup, tool generation and retries share
+that boundary. Cancellation during a pacing wait returns the context cause
+before entering usage-attempt accounting. Server arrivals also depend on
+network latency.
