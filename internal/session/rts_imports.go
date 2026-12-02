@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -115,11 +116,62 @@ func diffImports(before, after []string) (*importEdit, string) {
 
 // listedPackage is what `go list -deps -json` says of one package.
 type listedPackage struct {
-	ImportPath string
-	Dir        string
-	GoFiles    []string
-	Imports    []string
-	Error      *struct{ Err string }
+	ImportPath string                `json:"ImportPath"`
+	Dir        string                `json:"Dir"`
+	GoFiles    []string              `json:"GoFiles"`
+	Imports    []string              `json:"Imports"`
+	Incomplete bool                  `json:"Incomplete"`
+	Error      *listedPackageError   `json:"Error"`
+	DepsErrors []*listedPackageError `json:"DepsErrors"`
+}
+
+type listedPackageError struct {
+	Err string `json:"Err"`
+}
+
+func decodeListedPackages(out []byte) (map[string]listedPackage, error) {
+	graph := map[string]listedPackage{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var p listedPackage
+		if err := dec.Decode(&p); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("invalid package record: %w", err)
+		}
+		if strings.TrimSpace(p.ImportPath) == "" {
+			return nil, fmt.Errorf("package record has no import path")
+		}
+		if _, duplicate := graph[p.ImportPath]; duplicate {
+			return nil, fmt.Errorf("duplicate package record for %s", p.ImportPath)
+		}
+		if p.Error != nil {
+			return nil, fmt.Errorf("package %s failed to load: %s", p.ImportPath, p.Error.Err)
+		}
+		if len(p.DepsErrors) > 0 {
+			return nil, fmt.Errorf("package %s has dependency errors", p.ImportPath)
+		}
+		if p.Incomplete {
+			return nil, fmt.Errorf("package %s is incomplete", p.ImportPath)
+		}
+		if strings.TrimSpace(p.Dir) == "" {
+			return nil, fmt.Errorf("package %s has no source directory", p.ImportPath)
+		}
+		graph[p.ImportPath] = p
+	}
+	if len(graph) == 0 {
+		return nil, fmt.Errorf("no package records")
+	}
+	for _, p := range graph {
+		for _, dep := range p.Imports {
+			// C is a cgo marker, not a package reported by go list.
+			if _, ok := graph[dep]; !ok && dep != "C" {
+				return nil, fmt.Errorf("missing dependency %q of %s", dep, p.ImportPath)
+			}
+		}
+	}
+	return graph, nil
 }
 
 // importEditsKeepLinkSet reports why the turn's import changes may change
@@ -139,27 +191,26 @@ func importEditsKeepLinkSet(ctx context.Context, workspace string, env []string,
 		byDir[dir] = append(byDir[dir], e)
 	}
 	slices.Sort(patterns)
-	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,GoFiles,Imports,Error"}, patterns...)
+	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,GoFiles,Imports,Incomplete,Error,DepsErrors"}, patterns...)
 	out, outcome, reason := runVerificationCommand(ctx, goWorkspace(workspace), env, buildVerifyTimeout, "go", args, verifyBuildRunner)
 	if outcome != VerifyPassed {
 		return "the imports changed and their effect on what links could not be listed (" + string(outcome) + suffixed(reason) + ")"
 	}
-	graph := map[string]listedPackage{}
+	graph, err := decodeListedPackages(out)
+	if err != nil {
+		return "the imports changed and go list -deps was incomplete (" + err.Error() + ")"
+	}
 	byListedDir := map[string]listedPackage{}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for dec.More() {
-		var p listedPackage
-		if err := dec.Decode(&p); err != nil {
-			return "the imports changed and go list -deps did not decode (" + err.Error() + ")"
+	for _, p := range graph {
+		dir := resolveSymlinks(p.Dir)
+		if _, duplicate := byListedDir[dir]; duplicate {
+			return "the imports changed and go list reported multiple packages for " + dir
 		}
-		graph[p.ImportPath] = p
-		if p.Dir != "" {
-			byListedDir[resolveSymlinks(p.Dir)] = p
-		}
+		byListedDir[dir] = p
 	}
 	for _, dir := range patterns {
 		pkg, ok := byListedDir[resolveSymlinks(dir)]
-		if !ok || pkg.Error != nil {
+		if !ok {
 			return "the imports changed in " + dir + ", which go list did not load"
 		}
 		why := redundantImportEdits(pkg, byDir[dir], graph)
@@ -180,7 +231,11 @@ func redundantImportEdits(pkg listedPackage, edits []importEdit, graph map[strin
 	}
 	edited := map[string]importEdit{}
 	for _, e := range edits {
-		edited[filepath.Base(e.File)] = e
+		name := filepath.Base(e.File)
+		if !included[name] {
+			return "the imports changed in " + e.File + ", which go list did not include in " + pkg.ImportPath
+		}
+		edited[name] = e
 	}
 	before, after := map[string]bool{}, map[string]bool{}
 	for _, f := range pkg.GoFiles {

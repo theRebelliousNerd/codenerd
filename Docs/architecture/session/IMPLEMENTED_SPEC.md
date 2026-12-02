@@ -995,7 +995,10 @@ TestRunPlannedSteps_AnErroredStepThatThenEditsGoesOn
 
 An import change keeps the importer test selection when every added or removed
 package-level import is already reachable through another import of the
-package, and a new package-level declaration does when it calls nothing and
+package. The proof requires a complete `go list -deps` stream and a listed
+source file for each edit. Malformed records, missing dependency records, and
+package or dependency errors fall back to running complete importer packages.
+A new package-level declaration keeps selection when it calls nothing and
 shadows no builtin (`internal/session/rts_imports.go`); a swapped or dot
 import, or a new blank import, still runs every importer. The pinning gate
 remembers each finished verdict for the tree it measured
