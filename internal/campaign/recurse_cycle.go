@@ -377,11 +377,13 @@ func (g gateRun) hasTestEvidence() bool {
 	return false
 }
 
-func (g gateRun) lacksTestEvidenceForTarget(before gateRun, findingID string) bool {
-	var testName string
+func (g gateRun) lacksTestEvidenceForTarget(root string, before gateRun, findingID string) bool {
+	var target string
 	for _, finding := range before.findings {
 		if finding.ID == findingID {
-			_, testName, _ = strings.Cut(finding.Target, "::")
+			if _, _, named := strings.Cut(finding.Target, "::"); named {
+				target = finding.Target
+			}
 			break
 		}
 	}
@@ -390,7 +392,7 @@ func (g gateRun) lacksTestEvidenceForTarget(before gateRun, findingID string) bo
 		if scoped && inv.Node != path {
 			continue
 		}
-		if inv.HasTestEvidence(testName) {
+		if inv.HasTestEvidenceForTarget(root, target) {
 			return false
 		}
 	}
@@ -1674,7 +1676,7 @@ func (r *recurseRun) run(ctx context.Context, v visitScope, spec attemptSpec) (r
 		})
 		if spec.finding != nil && !witnessRan && k == spec.targetKey {
 			targetUnverified = a.result.Unverified()
-			targetTestEvidenceMissing := a.result.Gate.Kind == gates.Test && a.lacksTestEvidenceForTarget(b, findingID)
+			targetTestEvidenceMissing := a.result.Gate.Kind == gates.Test && a.lacksTestEvidenceForTarget(r.root, b, findingID)
 			targetTruncatedFail := !a.result.Passed && a.truncated
 			in.TargetOK = !targetUnverified && !targetTestEvidenceMissing && !targetTruncatedFail && !a.hasFinding(findingID)
 		}

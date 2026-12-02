@@ -103,6 +103,8 @@ type Test struct {
 	Elapsed float64
 	// Output holds every output line of this test, in stream order.
 	Output []string
+
+	failureOutput []string
 }
 
 // Failure is one distinct `file.go:NN: message` from a failing test's

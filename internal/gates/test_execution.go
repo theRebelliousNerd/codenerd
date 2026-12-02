@@ -79,6 +79,28 @@ func (r Result) HasTestEvidence(testName string) bool {
 	if !r.detectedGoTest() {
 		return !r.Gate.NoTests(r.ExitCode)
 	}
+	return r.hasGoTestEvidence(func(_ string, test *testfacts.Test) bool {
+		if testName == "" {
+			return test.Status == testfacts.StatusPass || test.Status == testfacts.StatusFail
+		}
+		return test.Name == testName && test.Status == testfacts.StatusPass
+	})
+}
+
+// HasTestEvidenceForTarget binds a Go finding to both the package and its
+// named test. The failing-side target and passing-side event use the same
+// workspace-relative spelling so another package cannot discharge it.
+func (r Result) HasTestEvidenceForTarget(root, target string) bool {
+	if !r.detectedGoTest() || target == "" {
+		return r.HasTestEvidence("")
+	}
+	locations := goStream{root: root, module: modulePath(root), node: r.Node}
+	return r.hasGoTestEvidence(func(pkg string, test *testfacts.Test) bool {
+		return test.Status == testfacts.StatusPass && locations.testTarget(pkg, test.Name) == target
+	})
+}
+
+func (r Result) hasGoTestEvidence(match func(string, *testfacts.Test) bool) bool {
 	report := r.goTestReport()
 	if report == nil {
 		return false
@@ -88,8 +110,7 @@ func (r Result) HasTestEvidence(testName string) bool {
 			continue
 		}
 		for _, test := range pkg.Tests {
-			if testName == "" && (test.Status == testfacts.StatusPass || test.Status == testfacts.StatusFail) ||
-				testName != "" && test.Name == testName && test.Status == testfacts.StatusPass {
+			if match(pkg.Name, test) {
 				return true
 			}
 		}

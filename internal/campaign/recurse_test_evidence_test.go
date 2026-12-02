@@ -51,7 +51,18 @@ func TestOriginal(t *testing.T) {}
 	measure := func() gateRun {
 		return (&recurseRun{root: root}).measure(context.Background(), goTest, "collapsed", nodes)
 	}
+	workspaceMeasure := func() gateRun {
+		workspaceGate := goTest
+		workspaceGate.Scope = gates.ScopeAll
+		workspaceGate.Argv = []string{"go", "test", "-json", "-count=1", "./..."}
+		return (&recurseRun{root: root}).measure(context.Background(), workspaceGate, "", nodes)
+	}
 	before := measure()
+	beforeWorkspace := workspaceMeasure()
+	if len(beforeWorkspace.findings) != 1 || beforeWorkspace.findings[0].Target != "target::TestOriginal" {
+		t.Fatalf("wrong workspace initial findings: %+v", beforeWorkspace.findings)
+	}
+	workspaceID := beforeWorkspace.findings[0].ID
 	if len(before.findings) != 1 || before.findings[0].Target != "target::TestOriginal" {
 		t.Fatalf("wrong initial findings: %+v", before.findings)
 	}
@@ -63,13 +74,20 @@ func TestOriginal(t *testing.T) {}
 	} {
 		write("target/target_test.go", data)
 		after := measure()
-		if !after.result.Passed || !after.hasTestEvidence() || !after.lacksTestEvidenceForTarget(before, id) {
+		if !after.result.Passed || !after.hasTestEvidence() || !after.lacksTestEvidenceForTarget(root, before, id) {
 			t.Fatalf("a sibling or replacement test cannot resolve the named target: %+v", after)
+		}
+		workspaceAfter := workspaceMeasure()
+		if !workspaceAfter.result.Passed || !workspaceAfter.hasTestEvidence() || !workspaceAfter.lacksTestEvidenceForTarget(root, beforeWorkspace, workspaceID) {
+			t.Fatalf("a same-named sibling test cannot resolve a missing target across the workspace: %+v", workspaceAfter)
 		}
 	}
 	write("target/target_test.go", "package target\nimport \"testing\"\nfunc TestOriginal(t *testing.T) {}\n")
 	after := measure()
-	if !after.result.Passed || !after.hasTestEvidence() || after.lacksTestEvidenceForTarget(before, id) || after.hasFinding(id) {
+	if !after.result.Passed || !after.hasTestEvidence() || after.lacksTestEvidenceForTarget(root, before, id) || after.hasFinding(id) {
 		t.Fatalf("the original named test passed but did not produce evidence: %+v", after)
+	}
+	if workspaceAfter := workspaceMeasure(); workspaceAfter.lacksTestEvidenceForTarget(root, beforeWorkspace, workspaceID) {
+		t.Fatalf("workspace run did not recognize the exact passing target: %+v", workspaceAfter)
 	}
 }

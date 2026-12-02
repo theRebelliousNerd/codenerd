@@ -74,10 +74,13 @@ func (k TestKey) String() string {
 // passedTestKeys keys every test the run executed and passed.
 func passedTestKeys(res *testfacts.Result) map[TestKey]bool {
 	out := map[TestKey]bool{}
-	if res == nil {
+	if res == nil || res.Incomplete {
 		return out
 	}
 	for _, p := range res.Packages {
+		if p.Status != testfacts.StatusPass && p.Status != testfacts.StatusFail {
+			continue
+		}
 		for _, t := range p.Tests {
 			if t.Status == testfacts.StatusPass && t.Name != "" {
 				out[TestKey{Pkg: p.Name, Name: t.Name}] = true

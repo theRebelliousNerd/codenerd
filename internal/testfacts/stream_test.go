@@ -174,13 +174,13 @@ func TestSyntheticStreams(t *testing.T) {
 			},
 		},
 		{
-			name: "last verdict wins",
-			stream: run("p", "T") + verdict("fail", "p", "T") +
-				run("p", "T") + verdict("pass", "p", "T") + verdict("pass", "p", ""),
+			name: "a passing repetition does not erase or contribute failure logs",
+			stream: run("p", "T") + out("p", "T", "    x_test.go:10: early failure\n") + verdict("fail", "p", "T") +
+				run("p", "T") + out("p", "T", "    x_test.go:11: later passing log\n") + verdict("pass", "p", "T") + verdict("fail", "p", ""),
 			check: func(t *testing.T, res *Result) {
 				ct := findTest(t, res.Packages[0], "T")
-				if ct.Status != StatusPass {
-					t.Fatalf("status = %q, want pass", ct.Status)
+				if ct.Status != StatusFail || len(res.Failures) != 1 || res.Failures[0].Message != "early failure" {
+					t.Fatalf("status=%q failures=%+v, want one early failure", ct.Status, res.Failures)
 				}
 			},
 		},
@@ -679,5 +679,72 @@ func TestStabilizePanicWithoutFrameAndPackagePanicEmpty(t *testing.T) {
 	}
 	if got := packagePanic(loc, &Package{Output: []string{"hello"}}); len(got) != 0 {
 		t.Fatalf("panicless package = %+v", got)
+	}
+}
+
+func TestDuplicatePackageStartCannotTurnEarlierTestsIntoCurrentEvidence(t *testing.T) {
+	const earlier = `{"Action":"start","Package":"p"}
+{"Action":"run","Package":"p","Test":"TestEarlier"}
+{"Action":"pass","Package":"p","Test":"TestEarlier"}
+{"Action":"pass","Package":"p"}
+`
+	const later = `{"Action":"start","Package":"p"}
+{"Action":"output","Package":"p","Output":"ok  \tp\t0.05s [no tests to run]\n"}
+{"Action":"pass","Package":"p"}
+`
+	joined := parseString(t, "", earlier+later)
+	if !joined.Incomplete || joined.HasPassingTest() {
+		t.Fatalf("concatenated reports reused an earlier pass: %+v", joined)
+	}
+	for _, fact := range joined.Facts() {
+		if fact.Predicate == PredTestCase {
+			t.Fatalf("concatenated report published an earlier test: %+v", fact)
+		}
+	}
+	current := parseString(t, "", later)
+	if current.Status != StatusSkip || current.HasPassingTest() {
+		t.Fatalf("fresh empty invocation produced passing evidence: %+v", current)
+	}
+}
+
+func TestGoTestRepeatedFailureRetainsItsOwnDiagnostics(t *testing.T) {
+	dir := writeModule(t, map[string]string{"fixture_test.go": `package fixture
+import "testing"
+var attempts int
+func TestAlternating(t *testing.T) {
+	attempts++
+	if attempts == 1 { t.Fatal("failed first repetition") }
+	t.Log("passed second repetition")
+}
+`})
+	report := parseString(t, dir, runGoTestJSON(t, dir, "-count=2", "."))
+	if report.Status != StatusFail || len(report.Packages) != 1 {
+		t.Fatalf("expected one failed Go package: %s", report.Summary())
+	}
+	test := findTest(t, report.Packages[0], "TestAlternating")
+	if test.Status != StatusFail || len(report.Failures) != 1 || report.Failures[0].Message != "failed first repetition" {
+		t.Fatalf("earlier failure lost or passing log misclassified: status=%q failures=%+v", test.Status, report.Failures)
+	}
+}
+
+func TestFailedPackageBuildCannotPublishAnEarlierPassingCase(t *testing.T) {
+	const earlier = `{"Action":"start","Package":"p"}
+{"Action":"run","Package":"p","Test":"TestEarlier"}
+{"Action":"pass","Package":"p","Test":"TestEarlier"}
+{"Action":"pass","Package":"p"}
+`
+	const failedBuild = `{"Action":"build-output","ImportPath":"p [p.test]","Output":"fixture_test.go:3:1: undefined: fixture\n"}
+{"Action":"build-fail","ImportPath":"p [p.test]"}
+{"Action":"start","Package":"p"}
+{"Action":"fail","Package":"p","FailedBuild":"p [p.test]"}
+`
+	combined, err := ParseStreams("", strings.NewReader(earlier), strings.NewReader(failedBuild))
+	if err != nil || combined.Status != StatusBuildFailed || combined.HasPassingTest() || len(combined.BuildFailures) != 1 {
+		t.Fatalf("build failure did not survive stream combination: %+v, %v", combined, err)
+	}
+	for _, fact := range combined.Facts() {
+		if fact.Predicate == PredTestCase {
+			t.Fatalf("build-failed package emitted an earlier pass: %+v", fact)
+		}
 	}
 }

@@ -293,13 +293,13 @@ func TestRecurseNoTestsEvidenceContinuity(t *testing.T) {
 	if afterNoTests.verdict() != verdictPass {
 		t.Fatalf("verdict = %q, want %q (not a fake test failure)", afterNoTests.verdict(), verdictPass)
 	}
-	if !afterNoTests.noTests() || !afterNoTests.lacksTestEvidenceForTarget(beforeFail, "f-widget") {
+	if !afterNoTests.noTests() || !afterNoTests.lacksTestEvidenceForTarget("", beforeFail, "f-widget") {
 		t.Fatal("expected noTests to be true for pytest exit 5")
 	}
 
 	// Neither Tested nor TargetOK may become true from an empty test collection.
 	tested := afterNoTests.result.Gate.Kind == gates.Test && !afterNoTests.result.Unverified() && afterNoTests.hasTestEvidence()
-	targetOK := !afterNoTests.result.Unverified() && !afterNoTests.lacksTestEvidenceForTarget(beforeFail, "f-widget") && !afterNoTests.hasFinding("f-widget")
+	targetOK := !afterNoTests.result.Unverified() && !afterNoTests.lacksTestEvidenceForTarget("", beforeFail, "f-widget") && !afterNoTests.hasFinding("f-widget")
 	if tested || targetOK {
 		t.Fatalf("empty test collection set tested=%v targetOK=%v; want both false", tested, targetOK)
 	}

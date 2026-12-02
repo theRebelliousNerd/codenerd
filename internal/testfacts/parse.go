@@ -69,9 +69,12 @@ func (a *accumulator) read(r io.Reader) error {
 
 // pkgAcc gathers one package's events; testAcc gathers one test's.
 type testAcc struct {
-	status  Status
-	elapsed float64
-	out     strings.Builder
+	status        Status
+	elapsed       float64
+	out           strings.Builder
+	runOffset     int
+	pending       bool
+	failureRanges [][2]int
 }
 
 type pkgAcc struct {
@@ -79,6 +82,7 @@ type pkgAcc struct {
 	status    Status
 	elapsed   float64
 	failedBld bool
+	started   bool
 	tests     map[string]*testAcc
 	out       strings.Builder
 }
@@ -149,7 +153,7 @@ func (a *accumulator) addLine(line string) {
 		if ev.Test != "" {
 			t := a.test(ev.Package, ev.Test)
 			if ev.Action == actionRun {
-				t.status, t.elapsed = StatusUnknown, 0
+				t.runOffset, t.pending = t.out.Len(), true
 			}
 		} else if ev.Package != "" {
 			a.pkg(ev.Package)
@@ -167,6 +171,12 @@ func (a *accumulator) addLine(line string) {
 	case actionStart:
 		if ev.Package != "" {
 			p := a.pkg(ev.Package)
+			// One Go invocation starts each test package once. A repeated
+			// start is a concatenated report with a missing run boundary.
+			if p.started {
+				a.incomplete = true
+			}
+			p.started = true
 			p.status, p.elapsed = StatusUnknown, 0
 		} else {
 			a.incomplete = true
@@ -195,9 +205,9 @@ func (a *accumulator) addOutput(ev testEvent) {
 	}
 }
 
-// addVerdict records a pass/bench/fail/skip event for a test or package.
-// The last verdict wins: `go test -count=2` runs each test twice and both
-// runs' output is kept, so the verdict follows the final run.
+// addVerdict records one attempt's verdict. Repeated executions within one
+// invocation retain the strongest observed result, including an earlier
+// failure followed by a pass. Only failed attempts supply failure output.
 func (a *accumulator) addVerdict(ev testEvent) {
 	st := Status(ev.Action)
 	if ev.Action == actionBench {
@@ -205,7 +215,13 @@ func (a *accumulator) addVerdict(ev testEvent) {
 	}
 	if ev.Test != "" {
 		t := a.test(ev.Package, ev.Test)
-		t.status, t.elapsed = st, ev.Elapsed
+		t.pending = false
+		if t.status == StatusUnknown || severity(st) > severity(t.status) {
+			t.status, t.elapsed = st, ev.Elapsed
+		}
+		if st == StatusFail {
+			t.failureRanges = append(t.failureRanges, [2]int{t.runOffset, t.out.Len()})
+		}
 		return
 	}
 	p := a.pkg(ev.Package)

@@ -64,6 +64,13 @@ func extractFailures(loc locator, pkgs []*Package) []Failure {
 // their continuations, then appends a panic record when the output holds
 // one. Panics come last: a panic ends the test, so nothing follows it.
 func testFailures(loc locator, pkg string, t *Test) []Failure {
+	// Do not attribute logs from a passing or skipped repetition to a
+	// failure observed earlier in the same command.
+	if t.failureOutput != nil {
+		failed := *t
+		failed.Output = t.failureOutput
+		t = &failed
+	}
 	var out []Failure
 	var cur *Failure
 	flush := func() {

@@ -45,7 +45,8 @@ const (
 // and message arguments use MangleString so values containing slashes
 // (subtests, paths) can never parse as names; only Status is a MangleAtom.
 // Tests without a verdict contribute no test_case: the /pass /fail /skip
-// vocabulary cannot say "no verdict", and the Result still carries them.
+// vocabulary cannot say "no verdict", and the Result still carries them. A
+// passing claim additionally needs intact framing and a terminal package run.
 func (r *Result) Facts() []types.Fact {
 	if r == nil {
 		return nil
@@ -53,6 +54,9 @@ func (r *Result) Facts() []types.Fact {
 	var out []types.Fact
 	for _, p := range r.Packages {
 		for _, t := range p.Tests {
+			if t.Status == StatusPass && (r.Incomplete || p.Status != StatusPass && p.Status != StatusFail) {
+				continue
+			}
 			atom, ok := statusAtom(t.Status)
 			if !ok {
 				continue

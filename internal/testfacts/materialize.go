@@ -29,12 +29,19 @@ func (a *accumulator) result(withRepeats bool) *Result {
 		p.Output = append(p.Output, buildLines[name]...)
 		p.Output = append(p.Output, splitLines(pa.out.String())...)
 		for tname, ta := range pa.tests {
-			p.Tests = append(p.Tests, &Test{
-				Name:    tname,
-				Status:  ta.status,
-				Elapsed: ta.elapsed,
-				Output:  splitLines(ta.out.String()),
-			})
+			t := &Test{Name: tname, Status: ta.status, Elapsed: ta.elapsed, Output: splitLines(ta.out.String())}
+			if ta.pending && t.Status != StatusFail {
+				t.Status, t.Elapsed = StatusUnknown, 0
+			}
+			if len(ta.failureRanges) == 1 && ta.failureRanges[0] == [2]int{0, ta.out.Len()} {
+				t.failureOutput = t.Output
+			} else if len(ta.failureRanges) > 0 {
+				t.failureOutput = []string{}
+				for _, span := range ta.failureRanges {
+					t.failureOutput = append(t.failureOutput, splitLines(ta.out.String()[span[0]:span[1]])...)
+				}
+			}
+			p.Tests = append(p.Tests, t)
 		}
 		p.Status = finalPkgStatus(pa, p, failedPkgs[name])
 		slices.SortFunc(p.Tests, func(x, y *Test) int { return strings.Compare(x.Name, y.Name) })
