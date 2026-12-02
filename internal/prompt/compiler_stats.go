@@ -102,7 +102,7 @@ type CompilationStats struct {
 	// identity memo rather than a fresh clone.
 	PreflightReused bool
 
-	// DegradedSources names optional sources that failed during collection.
+	// DegradedSources names optional inputs that failed during collection or selection.
 	DegradedSources []string
 
 	// DependencyDefects names the dependency cycles and conflicting pairs

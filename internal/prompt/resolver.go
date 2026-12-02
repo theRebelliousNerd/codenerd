@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"container/heap"
 	"fmt"
 	"math"
 	"sort"
@@ -141,9 +142,7 @@ func (r *DependencyResolver) Resolve(atoms []*ScoredAtom) ([]*OrderedAtom, error
 // scoredPeerLess orders ready peers for Kahn's algorithm in four tiers: a
 // NaN score never outranks a real one; then score; then build-time importance
 // (unscored last); then atom ID. Two NaNs are never ==, so they fall through rather than be
-// compared. One function serves both queue sorts: the re-sort after each pop
-// used to drop the priority tier and the NaN guards, so peers could reorder
-// mid-run relative to the initial queue.
+// compared. The same ordering applies when dependencies unlock new peers.
 func scoredPeerLess(a, b *ScoredAtom) bool {
 	if a.Atom.IsMandatory != b.Atom.IsMandatory {
 		return a.Atom.IsMandatory
@@ -163,6 +162,21 @@ func scoredPeerLess(a, b *ScoredAtom) bool {
 		return a.Atom.Importance > b.Atom.Importance
 	}
 	return a.Atom.ID < b.Atom.ID
+}
+
+type readyAtoms []*ScoredAtom
+
+func (q readyAtoms) Len() int           { return len(q) }
+func (q readyAtoms) Less(i, j int) bool { return scoredPeerLess(q[i], q[j]) }
+func (q readyAtoms) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *readyAtoms) Push(value any)    { *q = append(*q, value.(*ScoredAtom)) }
+
+func (q *readyAtoms) Pop() any {
+	last := len(*q) - 1
+	atom := (*q)[last]
+	(*q)[last] = nil
+	*q = (*q)[:last]
+	return atom
 }
 
 // topologicalSort orders atoms so dependencies come before dependents.
@@ -193,17 +207,14 @@ func (r *DependencyResolver) topologicalSort(
 	}
 
 	// Find all atoms with no dependencies (in-degree 0)
-	queue := make([]*ScoredAtom, 0, len(atoms))
+	queue := make(readyAtoms, 0, len(atoms))
 	for _, sa := range atoms {
 		if inDegree[sa.Atom.ID] == 0 {
 			queue = append(queue, sa)
 		}
 	}
 
-	// Sort queue by score for deterministic ordering among peers
-	sort.Slice(queue, func(i, j int) bool {
-		return scoredPeerLess(queue[i], queue[j])
-	})
+	heap.Init(&queue)
 
 	// Build reverse dependency map (atom -> atoms that depend on it)
 	dependents := make(map[string][]*ScoredAtom)
@@ -254,22 +265,16 @@ func (r *DependencyResolver) topologicalSort(
 		}
 
 		// Pop front
-		current := queue[0]
-		queue = queue[1:]
+		current := heap.Pop(&queue).(*ScoredAtom)
 		result = append(result, current)
 
 		// Reduce in-degree for dependents
 		for _, dependent := range dependents[current.Atom.ID] {
 			inDegree[dependent.Atom.ID]--
 			if inDegree[dependent.Atom.ID] == 0 {
-				queue = append(queue, dependent)
+				heap.Push(&queue, dependent)
 			}
 		}
-
-		// Re-sort queue after adding new items
-		sort.Slice(queue, func(i, j int) bool {
-			return scoredPeerLess(queue[i], queue[j])
-		})
 	}
 
 	return result, nil

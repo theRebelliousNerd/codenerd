@@ -230,13 +230,16 @@ func TestRelevanceBudget_CarryAndSlotsShareBudgetWithoutPublishingFallback(t *te
 }
 
 func TestRelevanceBudget_CachedAnswersDoNotSpendWorkBudget(t *testing.T) {
-	atoms := []*prompt.PromptAtom{prompt.NewPromptAtom("identity/core", prompt.CategoryIdentity, "Keep obligations."), atom("a", "guidance a"), atom("b", "guidance b"), atom("c", "guidance c")}
+	atoms := []*prompt.PromptAtom{prompt.NewPromptAtom("identity/core", prompt.CategoryIdentity, "Keep obligations.")}
 	atoms[0].IsMandatory = true
-	includeC := false
+	for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
+		atoms = append(atoms, atom(id, "guidance "+id))
+	}
+	hits := 2
 	search := budgetSearcher(func(string) []prompt.SearchResult {
-		out := []prompt.SearchResult{{AtomID: "a", Score: .9}, {AtomID: "b", Score: .89}}
-		if includeC {
-			out = append(out, prompt.SearchResult{AtomID: "c", Score: .88})
+		out := make([]prompt.SearchResult, 0, hits)
+		for i, a := range atoms[1 : hits+1] {
+			out = append(out, prompt.SearchResult{AtomID: a.ID, Score: .9 - .01*float64(i)})
 		}
 		return out
 	})
@@ -248,33 +251,54 @@ func TestRelevanceBudget_CachedAnswersDoNotSpendWorkBudget(t *testing.T) {
 		return `{"type":"noul","noul":0.95}`
 	}}
 	c := budgetCompiler(t, atoms, search)
-	sec := &config.TypeSafeConfig{AtomRelevancePool: 2, AtomRelevanceMaxAtoms: 2}
-	c.SetAtomRelevance(RelevanceFor(f, sec))
+	settings := RelevanceFor(f, &config.TypeSafeConfig{AtomRelevancePool: 2, AtomRelevanceMaxAtoms: 2})
+	c.SetAtomRelevance(settings)
 	first, err := c.Compile(context.Background(), budgetContext("fix"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sec.AtomRelevanceMaxAtoms, sec.AtomRelevanceMaxInputTokens = 1, 1
-	c.SetAtomRelevance(RelevanceFor(f, sec)) // Invalidates compiled prompt cache.
-	second, err := c.Compile(context.Background(), budgetContext("fix"))
+	secondContext := budgetContext("fix")
+	secondContext.TokenBudget++ // Distinct compile identity, with the same judge and request.
+	second, err := c.Compile(context.Background(), secondContext)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(f.bodies) != 1 || !slices.Equal(includedIDs(first), includedIDs(second)) {
 		t.Fatalf("cached work re-asked or selection changed: calls %d, first %v second %v", len(f.bodies), includedIDs(first), includedIDs(second))
 	}
-	// A new uncached candidate exceeds the remaining input budget. Previously
-	// cached refusals must also be withheld: partial evidence would drop a.
-	includeC = true
-	sec.AtomRelevancePool = 3
-	c.SetAtomRelevance(RelevanceFor(f, sec))
+	// The wider pool contains three candidates, but only C spends work.
+	hits, settings.Pool = 3, 3
+	c.SetAtomRelevance(settings)
 	third, err := c.Compile(context.Background(), budgetContext("fix"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ids := includedIDs(third)
-	if len(f.bodies) != 1 || !slices.Contains(ids, "a") || !slices.Contains(ids, "b") || !slices.Contains(ids, "c") {
+	if len(f.bodies) != 2 || slices.Contains(ids, "a") || !slices.Contains(ids, "b") || !slices.Contains(ids, "c") {
+		t.Fatalf("memoized work spent the wider pool's budget: calls %d, selected %v", len(f.bodies), ids)
+	}
+	// Three new uncached candidates exceed the same fixed work budget.
+	// Previously cached refusals must also be withheld.
+	hits, settings.Pool = 6, 6
+	c.SetAtomRelevance(settings)
+	declined, err := c.Compile(context.Background(), budgetContext("fix"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids = includedIDs(declined)
+	if len(f.bodies) != 2 || !slices.Contains(ids, "a") || !slices.Contains(ids, "f") {
 		t.Fatalf("budget failure used partial cached evidence: calls %d, selected %v", len(f.bodies), ids)
+	}
+	// A replacement judge answers the same request and can reverse A's refusal.
+	hits = 2
+	replacement := yesAsker()
+	c.SetAtomRelevance(RelevanceFor(replacement, &config.TypeSafeConfig{AtomRelevancePool: 2, AtomRelevanceMaxAtoms: 10}))
+	updated, err := c.Compile(context.Background(), budgetContext("fix"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replacement.bodies) != 1 || !slices.Contains(includedIDs(updated), "a") {
+		t.Fatalf("replacement reused the previous judge's refusal: calls %d, selected %v", len(replacement.bodies), includedIDs(updated))
 	}
 }
 

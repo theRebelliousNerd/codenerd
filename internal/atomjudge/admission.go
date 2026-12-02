@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -118,18 +119,26 @@ func (a Admission) Check(ctx context.Context, candidate *prompt.PromptAtom, exis
 	if a.Asker == nil {
 		return AdmissionVerdict{Decision: Unjudged, Reason: "Jev is not configured"}, nil
 	}
-	compare := Nearest(candidate, existing, max(a.Compare, 0))
+	var eligible []*prompt.PromptAtom
+	if a.Compare > 0 {
+		for _, atom := range existing {
+			if atom != nil && Reaches(atom, candidate) {
+				eligible = append(eligible, atom)
+			}
+		}
+	}
+	compare := Nearest(candidate, eligible, a.Compare)
 	at, err := JudgeAtomicity(ctx, a.Asker, candidate, compare)
 	if err != nil {
 		return AdmissionVerdict{Decision: Unjudged, Reason: "no Jev reading: " + err.Error()}, nil
 	}
-	return a.decide(candidate, compare, at), nil
+	return a.decide(compare, at), nil
 }
 
-func (a Admission) decide(candidate *prompt.PromptAtom, compare []*prompt.PromptAtom, at *Atomicity) AdmissionVerdict {
+func (a Admission) decide(compare []*prompt.PromptAtom, at *Atomicity) AdmissionVerdict {
 	v := AdmissionVerdict{Atomicity: at}
 	for _, e := range compare {
-		if at.Covered[e.ID] >= a.Yes && Reaches(e, candidate) {
+		if at.Covered[e.ID] >= a.Yes {
 			v.Decision, v.Reason = Duplicate, fmt.Sprintf("%s covers it (%.2f)", e.ID, at.Covered[e.ID])
 			return v
 		}
@@ -163,6 +172,8 @@ func Reaches(existing, candidate *prompt.PromptAtom) bool {
 		{existing.ShardTypes, candidate.ShardTypes},
 		{existing.Languages, candidate.Languages},
 		{existing.Frameworks, candidate.Frameworks},
+		{existing.Models, candidate.Models},
+		{existing.Providers, candidate.Providers},
 		{existing.IntentVerbs, candidate.IntentVerbs},
 		{existing.OperationalModes, candidate.OperationalModes},
 		{existing.CampaignPhases, candidate.CampaignPhases},
@@ -187,6 +198,11 @@ func Reaches(existing, candidate *prompt.PromptAtom) bool {
 			if !have[strings.TrimPrefix(v, "/")] {
 				return false
 			}
+		}
+	}
+	for _, tool := range existing.RequiresTools {
+		if !slices.Contains(candidate.RequiresTools, tool) {
+			return false
 		}
 	}
 	return true

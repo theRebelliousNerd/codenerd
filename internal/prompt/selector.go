@@ -583,7 +583,7 @@ type AtomSelector struct {
 
 	// relevance is the per-turn Jev judgment of flesh atoms (relevance.go),
 	// guarded by vectorConfigMu; relevanceCache keeps one turn's answers.
-	relevance      AtomRelevance
+	relevance      relevanceConfig
 	relevanceCache relevanceCache
 	carry          carryMemory
 
@@ -690,7 +690,7 @@ func (s *AtomSelector) SelectAtoms(
 	atoms []*PromptAtom,
 	cc *CompilationContext,
 ) ([]*ScoredAtom, error) {
-	merged, _, _, err := s.runSelection(ctx, atoms, cc, s.kernel, false)
+	merged, _, _, err := s.runSelection(ctx, atoms, cc, s.kernel, false, nil)
 	return merged, err
 }
 
@@ -705,7 +705,7 @@ func (s *AtomSelector) SelectAtomsWithTiming(
 	atoms []*PromptAtom,
 	cc *CompilationContext,
 ) ([]*ScoredAtom, int64, error) {
-	selected, vectorMs, _, err := s.selectAtomsWithTimingKernel(ctx, atoms, cc, s.kernel)
+	selected, vectorMs, _, err := s.selectAtomsWithTimingKernel(ctx, atoms, cc, s.kernel, nil)
 	return selected, vectorMs, err
 }
 
@@ -714,8 +714,9 @@ func (s *AtomSelector) selectAtomsWithTimingKernel(
 	atoms []*PromptAtom,
 	cc *CompilationContext,
 	kernel KernelQuerier,
+	degraded *degradation,
 ) ([]*ScoredAtom, int64, *carryStage, error) {
-	return s.runSelection(ctx, atoms, cc, kernel, true)
+	return s.runSelection(ctx, atoms, cc, kernel, true, degraded)
 }
 
 // runSelection is the single engine behind SelectAtoms and
@@ -740,6 +741,7 @@ func (s *AtomSelector) runSelection(
 	cc *CompilationContext,
 	kernel KernelQuerier,
 	wantTiming bool,
+	degraded *degradation,
 ) ([]*ScoredAtom, int64, *carryStage, error) {
 	timer := logging.StartTimer(logging.CategoryJIT, "AtomSelector.runSelection")
 	defer timer.Stop()
@@ -759,6 +761,10 @@ func (s *AtomSelector) runSelection(
 	if cc.selectorVectorConfig == nil {
 		settings := s.vectorConfigSnapshot()
 		cc.selectorVectorConfig = &settings
+	}
+	if cc.selectorRelevance == nil {
+		settings := s.relevanceSelectionSnapshot(cc)
+		cc.selectorRelevance = &settings
 	}
 
 	atoms = filterAtomsForStructuredOutput(atoms, cc)
@@ -814,7 +820,7 @@ func (s *AtomSelector) runSelection(
 			// are then discarded, while the relevant eligible atom ranked
 			// just below never receives a vector_hit. Reduction to the k
 			// highest eligible scores happens below.
-			return s.getVectorScoresWithConfig(ctx, cc.SemanticQuery, len(atoms), *cc.selectorVectorConfig)
+			return s.getVectorScoresWithConfig(ctx, cc.SemanticQuery, len(atoms), *cc.selectorVectorConfig, degraded)
 		}
 		var rawScores map[string]float64
 		if wantTiming {
@@ -831,9 +837,10 @@ func (s *AtomSelector) runSelection(
 		// to the pool and asserts atom_relevance; anything else leaves the
 		// compile exactly the vector channel's.
 		var relFacts []any
-		if rel := s.relevanceSnapshot(); rel.Judge != nil && rel.Pool > 0 && cc.SemanticQuery != "" {
+		rel := cc.selectorRelevance.judge
+		if rel.Judge != nil && rel.Pool > 0 && cc.SemanticQuery != "" {
 			pool := s.recallPool(rawScores, slots, fleshAtoms, cc, rel.Pool)
-			carry := carriedInto(pool, rawScores, s.carry.get(carryKey(cc)), fleshAtoms, cc)
+			carry := carriedInto(pool, rawScores, cc.selectorRelevance.carried, fleshAtoms, cc)
 			if len(pool) > 0 {
 				out := s.judgeRelevance(ctx, rel, cc, pool, fleshAtoms)
 				logRelevance(cc, out, pool, slots)
@@ -841,7 +848,9 @@ func (s *AtomSelector) runSelection(
 					vectorScores = pool
 					relevancePercent = out.Percent
 					carried = carry
-					relFacts = append(relevanceFacts(out, rel), carriedFacts(carry)...)
+					relFacts = append(relevanceFacts(out, rel.AtomRelevance), carriedFacts(carry)...)
+				} else {
+					degraded.add("atom relevance")
 				}
 			}
 		}
@@ -853,12 +862,14 @@ func (s *AtomSelector) runSelection(
 		// chars, three pushed experts' five rows each). A row Jev reads as
 		// not applying is refused (jit_compiler.mg); a failed judgment
 		// asserts nothing and leaves every row admitted, as before.
-		if rel := s.relevanceSnapshot(); rel.Judge != nil && cc.SemanticQuery != "" {
+		if rel.Judge != nil && cc.SemanticQuery != "" {
 			if retrieved := retrievedJudgmentSet(fleshAtoms, cc); len(retrieved) > 0 {
 				out := s.judgeRelevance(ctx, rel, cc, retrieved, fleshAtoms)
 				logRetrievedRelevance(cc, out, len(retrieved))
 				if out.Err == nil {
-					relFacts = append(relFacts, relevanceFacts(out, rel)...)
+					relFacts = append(relFacts, relevanceFacts(out, rel.AtomRelevance)...)
+				} else {
+					degraded.add("retrieved relevance")
 				}
 			}
 		}
@@ -868,6 +879,7 @@ func (s *AtomSelector) runSelection(
 			fleshFacts = append(fleshFacts, relFacts...)
 		}
 		if err != nil {
+			degraded.add("flesh selection")
 			// Flesh fact failure degrades to no flesh facts; the query
 			// phase falls back to keyword matching below.
 			logging.Get(logging.CategoryContext).Warn("Failed to build flesh context facts: %v", err)
@@ -886,6 +898,7 @@ func (s *AtomSelector) runSelection(
 	// keyword matching in the query phase.
 	fleshFailed := fleshBuildErr != nil
 	if fleshFailed {
+		degraded.add("flesh selection")
 		logging.Get(logging.CategoryContext).Warn(
 			"Flesh atoms failed, continuing with skeleton only: %v", fleshBuildErr,
 		)
@@ -906,6 +919,7 @@ func (s *AtomSelector) runSelection(
 	}
 	if !fleshFailed && fleshFacts != nil {
 		if err := kernel.AssertBatch(fleshFacts); err != nil {
+			degraded.add("flesh selection")
 			// Logged at Error: the selector falls back to keyword
 			// matching, which INVERTS selection for every situational
 			// dimension rather than approximating it. jit_compiler.mg is
@@ -941,7 +955,7 @@ func (s *AtomSelector) runSelection(
 	go func() {
 		defer wg.Done()
 		defer recoverSelectionPanic("flesh query", &fleshErr)
-		flesh = s.queryFleshAtoms(kernel, fleshAtoms, fleshReady, forcedMandatory, vectorScores, relevancePercent, carried, cc)
+		flesh = s.queryFleshAtoms(kernel, fleshAtoms, fleshReady, forcedMandatory, vectorScores, relevancePercent, carried, cc, degraded)
 	}()
 
 	wg.Wait()
@@ -950,6 +964,7 @@ func (s *AtomSelector) runSelection(
 		return nil, 0, nil, skeletonErr
 	}
 	if fleshErr != nil {
+		degraded.add("flesh selection")
 		// Flesh failure is NOT critical - continue with skeleton only.
 		// (Only a query-phase panic lands here; assert/query failures
 		// already fell back to keyword matching inside queryFleshAtoms.)
@@ -985,6 +1000,7 @@ func (s *AtomSelector) getVectorScoresWithConfig(
 	query string,
 	topK int,
 	config selectorVectorConfig,
+	degraded *degradation,
 ) map[string]float64 {
 	if config.searcher == nil {
 		return nil
@@ -997,6 +1013,7 @@ func (s *AtomSelector) getVectorScoresWithConfig(
 
 	results, err := config.searcher.Search(searchCtx, query, topK)
 	if err != nil {
+		degraded.add("vector search")
 		if searchCtx.Err() != nil {
 			logging.Get(logging.CategoryJIT).Warn("Vector search timed out (%v limit)", config.timeout)
 		} else {
@@ -1289,6 +1306,7 @@ func (s *AtomSelector) queryFleshAtoms(
 	relevancePercent map[string]int64,
 	carried []string,
 	cc *CompilationContext,
+	degraded *degradation,
 ) []*ScoredAtom {
 	if !ready {
 		if kernel == nil {
@@ -1303,6 +1321,7 @@ func (s *AtomSelector) queryFleshAtoms(
 
 	results, err := kernel.Query("selected_result(Atom, Source)")
 	if err != nil {
+		degraded.add("flesh selection")
 		logging.Get(logging.CategoryContext).Warn("Flesh query failed: %v", err)
 		return s.fallbackFleshSelection(fleshAtoms, vectorScores, cc, forcedMandatory)
 	}
@@ -1318,7 +1337,7 @@ func (s *AtomSelector) queryFleshAtoms(
 		atomMap[a.ID] = a
 	}
 
-	var selected []*ScoredAtom
+	var selected, judgedSelected []*ScoredAtom
 	for _, fact := range results {
 		if len(fact.Args) != 2 {
 			continue
@@ -1350,8 +1369,9 @@ func (s *AtomSelector) queryFleshAtoms(
 		weight := s.vectorWeightFor(cc)
 		combined := (1.0-weight)*logicScore + weight*vScore
 		isCarried := false
-		if _, judged := relevancePercent[atomID]; judged {
-			logicScore = float64(relevancePercent[atomID]) / 100
+		percent, judged := relevancePercent[atomID]
+		if judged {
+			logicScore = float64(percent) / 100
 			combined = judgedNewScore
 			if rank, ok := carriedRank[atomID]; ok {
 				combined = judgedCarriedScore - float64(rank)*carriedRankStep
@@ -1359,7 +1379,7 @@ func (s *AtomSelector) queryFleshAtoms(
 			}
 		}
 
-		selected = append(selected, &ScoredAtom{
+		scored := &ScoredAtom{
 			Atom:            atom,
 			LogicScore:      logicScore,
 			VectorScore:     vScore,
@@ -1367,10 +1387,14 @@ func (s *AtomSelector) queryFleshAtoms(
 			SelectionReason: fmt.Sprintf("flesh:%s", source),
 			Source:          "flesh",
 			Carried:         isCarried,
-		})
+		}
+		selected = append(selected, scored)
+		if judged {
+			judgedSelected = append(judgedSelected, scored)
+		}
 	}
 	if relevancePercent != nil {
-		s.stageCarry(cc, selected, carriedRank)
+		s.stageCarry(cc, judgedSelected, carriedRank)
 	}
 
 	logging.Get(logging.CategoryContext).Debug(

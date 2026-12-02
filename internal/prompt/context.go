@@ -205,6 +205,10 @@ type CompilationContext struct {
 	// snapshot captured at selection start.
 	selectorVectorConfig *selectorVectorConfig
 
+	// selectorRelevance pins the ordered carry and judge for cache identity
+	// and for the selection that consumes the snapshot.
+	selectorRelevance *relevanceSelectionConfig
+
 	// retrievedShare is retrieved knowledge's share of the budget, pinned by
 	// the compiler from its config for this compile (zero: not pinned, the
 	// JIT default applies).
@@ -712,7 +716,7 @@ func (cc *CompilationContext) Hash() string {
 		}
 	}
 
-	write("schema", "compilation-context-v7")
+	write("schema", "compilation-context-v8")
 	write("kernel_snapshot", cc.kernelSnapshotFingerprint)
 	write("operational_mode", cc.OperationalMode)
 	write("campaign_phase", cc.CampaignPhase)
@@ -754,6 +758,10 @@ func (cc *CompilationContext) Hash() string {
 	writeInt("reserved_tokens_fallback_ratio", cc.ReservedTokensFallbackRatio)
 	write("semantic_query", cc.SemanticQuery)
 	writeInt("semantic_top_k", cc.SemanticTopK)
+	if rel := cc.selectorRelevance; rel != nil && rel.judge.Judge != nil && cc.SemanticQuery != "" {
+		write("relevance_generation", strconv.FormatUint(rel.judge.generation, 10))
+		write("relevance_carry", joinLengthPrefixed(rel.carried))
+	}
 	if cc.HasVectorWeight {
 		writeFloat("vector_weight", cc.VectorWeight)
 	}
@@ -763,7 +771,7 @@ func (cc *CompilationContext) Hash() string {
 	// The unavailable dispositions render into the prompt in this order
 	// ({{available_tools}}), so they are part of what the result says: two
 	// contexts that differ only here compile different prompts. Ordered, as
-	// the renderer prints them (schema v7).
+	// the renderer prints them.
 	writeInt("unavailable_tool_count", len(cc.UnavailableTools))
 	for i, value := range cc.UnavailableTools {
 		write("unavailable_tool_"+strconv.Itoa(i), value)

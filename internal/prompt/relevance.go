@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,6 +76,29 @@ type AtomRelevance struct {
 	// judgment_yes_percent / judgment_no_percent), asserted as
 	// atom_relevance_threshold rows beside the judgments.
 	YesPercent, NoPercent int
+}
+
+type relevanceConfig struct {
+	AtomRelevance
+	generation      uint64 // selector-owned revision of the installed settings
+	judgeGeneration uint64 // changes only when the answering judge changes
+}
+
+type relevanceSelectionConfig struct {
+	judge   relevanceConfig
+	carried []string
+}
+
+func (s *AtomSelector) relevanceSelectionSnapshot(cc *CompilationContext) relevanceSelectionConfig {
+	config := relevanceSelectionConfig{judge: s.relevanceSnapshot()}
+	if config.judge.Judge != nil && config.judge.Pool > 0 && cc.SemanticQuery != "" {
+		config.carried = s.carry.get(carryKey(cc))
+	}
+	return config
+}
+
+func (cfg relevanceConfig) requestKey(req AtomRelevanceRequest) string {
+	return strconv.FormatUint(cfg.judgeGeneration, 10) + "\x00" + req.key()
 }
 
 // relevanceCacheLimit bounds the per-turn cache; crossing it starts over,
@@ -193,11 +217,11 @@ func (m *carryMemory) get(key string) []string {
 }
 
 // publish records the staged carry the completed prompt kept: the staged ids
-// it includes, in staged order. A stage selected before the task's current
-// entry is stale and changes nothing.
-func (m *carryMemory) publish(stage *carryStage, included map[string]bool) {
+// it includes, in staged order. It returns that sequence even when a newer
+// stage already won, so the compiler can detect a carry transition.
+func (m *carryMemory) publish(stage *carryStage, included map[string]bool) []string {
 	if stage == nil {
-		return
+		return nil
 	}
 	ids := make([]string, 0, len(stage.ids))
 	for _, id := range stage.ids {
@@ -208,12 +232,13 @@ func (m *carryMemory) publish(stage *carryStage, included map[string]bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if cur, ok := m.tasks[stage.key]; ok && cur.seq > stage.seq {
-		return
+		return ids
 	}
 	if m.tasks == nil || len(m.tasks) >= carryLimit {
 		m.tasks = make(map[string]carryEntry)
 	}
 	m.tasks[stage.key] = carryEntry{ids: ids, seq: stage.seq}
+	return ids
 }
 
 // carryKey names the task a compile serves: the agent and what the intent is
@@ -269,10 +294,25 @@ type relevanceOutcome struct {
 func (s *AtomSelector) SetAtomRelevance(r AtomRelevance) {
 	s.vectorConfigMu.Lock()
 	defer s.vectorConfigMu.Unlock()
-	s.relevance = r
+	previous := s.relevance
+	judgeGeneration := previous.judgeGeneration
+	if !sameRelevanceJudge(previous.Judge, r.Judge) {
+		judgeGeneration++
+	}
+	s.relevance = relevanceConfig{AtomRelevance: r, generation: previous.generation + 1, judgeGeneration: judgeGeneration}
 }
 
-func (s *AtomSelector) relevanceSnapshot() AtomRelevance {
+func sameRelevanceJudge(a, b AtomRelevanceJudge) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	// Providers with no comparable identity get a fresh generation on
+	// each registration. Changing limits around the same judge can reuse
+	// its answers, while full prompts still use a new config generation.
+	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+}
+
+func (s *AtomSelector) relevanceSnapshot() relevanceConfig {
 	s.vectorConfigMu.RLock()
 	defer s.vectorConfigMu.RUnlock()
 	return s.relevance
@@ -356,7 +396,7 @@ func (s *AtomSelector) recallPool(
 // or late call leaves the outcome without percents.
 func (s *AtomSelector) judgeRelevance(
 	ctx context.Context,
-	cfg AtomRelevance,
+	cfg relevanceConfig,
 	cc *CompilationContext,
 	pool map[string]float64,
 	fleshAtoms []*PromptAtom,
@@ -366,7 +406,7 @@ func (s *AtomSelector) judgeRelevance(
 		return relevanceOutcome{Elapsed: time.Since(start), Err: err}
 	}
 	req := relevanceRequestFor(cc)
-	reqKey := req.key()
+	reqKey := cfg.requestKey(req)
 	byID := make(map[string]*PromptAtom, len(fleshAtoms))
 	for _, a := range fleshAtoms {
 		if a != nil {
@@ -580,11 +620,11 @@ func (s *AtomSelector) stageCarry(cc *CompilationContext, selected []*ScoredAtom
 }
 
 // publishCarry publishes the carry the compile staged, kept to the atoms its
-// completed prompt includes. A compile that staged nothing (no complete
-// judgment) changes nothing.
-func (s *AtomSelector) publishCarry(cc *CompilationContext, fitted []*OrderedAtom) {
+// completed prompt includes. A compile that staged nothing leaves carry
+// alone and returns nil.
+func (s *AtomSelector) publishCarry(cc *CompilationContext, fitted []*OrderedAtom) []string {
 	if cc == nil || cc.stagedCarry == nil {
-		return
+		return nil
 	}
 	included := make(map[string]bool, len(fitted))
 	for _, oa := range fitted {
@@ -592,8 +632,9 @@ func (s *AtomSelector) publishCarry(cc *CompilationContext, fitted []*OrderedAto
 			included[oa.Atom.ID] = true
 		}
 	}
-	s.carry.publish(cc.stagedCarry, included)
+	ids := s.carry.publish(cc.stagedCarry, included)
 	cc.stagedCarry = nil
+	return ids
 }
 
 // retrievedJudgmentSet is the retrieved knowledge and learning rows of this

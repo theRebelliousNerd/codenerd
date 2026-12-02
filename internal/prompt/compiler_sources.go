@@ -100,13 +100,13 @@ func (c *JITPromptCompiler) collectAtomsWithStats(
 	breakdown.experts, _ = appendSource("experts", c.collectExpertAtoms(ctx, src, vector, pending, degraded))
 
 	// 4. Evolved atoms from SPL (System Prompt Learning).
-	evolvedAtoms := c.collectEvolvedAtoms(cc)
+	evolvedAtoms := collectEvolvedAtoms(cc, src.evolved)
 	breakdown.evolved, _ = appendSource("evolved", evolvedAtoms)
 
 	// 5. Learned strategies for this problem type. Last, so a strategy never
 	// shadows a built-in atom that happens to share an ID — the same
 	// precedence every source below the embedded corpus already has.
-	breakdown.strategy, _ = appendSource("strategy", c.collectStrategyAtoms(ctx, cc))
+	breakdown.strategy, _ = appendSource("strategy", collectStrategyAtoms(ctx, cc, src.strategy, degraded))
 
 	return allAtoms, breakdown, nil
 }

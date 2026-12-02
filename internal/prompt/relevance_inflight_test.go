@@ -254,6 +254,50 @@ func TestAtomRelevance_InFlightWaitFitsJudgmentTimeout(t *testing.T) {
 
 type relevanceJudgeFunc func(context.Context, AtomRelevanceRequest, []*PromptAtom) (map[string]float64, error)
 
+func TestRelevanceMemo_ReplacementKeepsLateOldAnswersSeparate(t *testing.T) {
+	s := NewAtomSelector()
+	started, release := make(chan struct{}), make(chan struct{}, 1)
+	defer close(release)
+	atom := NewPromptAtom("flesh/revision", CategoryExemplar, "Same atom and request across settings")
+	cc := relevanceContext()
+	pool := map[string]float64{atom.ID: .9}
+	atoms := []*PromptAtom{atom}
+	s.SetAtomRelevance(AtomRelevance{Judge: relevanceJudgeFunc(func(context.Context, AtomRelevanceRequest, []*PromptAtom) (map[string]float64, error) {
+		close(started)
+		<-release
+		return map[string]float64{atom.ID: .9}, nil
+	})})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	previous := s.relevanceSnapshot()
+	first := make(chan relevanceOutcome, 1)
+	go func() { first <- s.judgeRelevance(ctx, previous, cc, pool, atoms) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("previous judge did not start")
+	}
+	s.SetAtomRelevance(AtomRelevance{Judge: &countingJudge{answers: map[string]float64{atom.ID: .1}}})
+	updated := s.relevanceSnapshot()
+	answer := s.judgeRelevance(ctx, updated, cc, pool, atoms)
+	if answer.Err != nil || answer.Percent[atom.ID] != 10 || answer.Judged != 1 {
+		t.Fatalf("replacement did not judge independently: %+v", answer)
+	}
+	release <- struct{}{}
+	select {
+	case outcome := <-first:
+		if outcome.Err != nil || outcome.Percent[atom.ID] != 90 {
+			t.Fatalf("previous answer lost its own revision: %+v", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal("previous judge did not finish")
+	}
+	again := s.judgeRelevance(ctx, updated, cc, pool, atoms)
+	if again.Err != nil || again.Percent[atom.ID] != 10 || again.CacheHits != 1 {
+		t.Fatalf("late old answer replaced the current memo: %+v", again)
+	}
+}
+
 func (f relevanceJudgeFunc) JudgeAtomRelevance(ctx context.Context, req AtomRelevanceRequest, atoms []*PromptAtom) (map[string]float64, error) {
 	return f(ctx, req, atoms)
 }
@@ -283,7 +327,8 @@ func TestAtomRelevance_InFlightFailuresPublishNothingAndRelease(t *testing.T) {
 			})
 			s := relevanceSelector(j, 6, time.Second)
 			cc := relevanceContext()
-			key := relevanceCacheKey(relevanceRequestFor(cc).key(), atoms[1])
+			oldRequest := s.relevanceSnapshot().requestKey(relevanceRequestFor(cc))
+			key := relevanceCacheKey(oldRequest, atoms[1])
 			s.relevanceCache.putAll(map[string]float64{key: .8})
 			k := &recordingKernel{}
 			if _, err := s.runSelectionFor(ctx, atoms, cc, k); err != nil {
@@ -296,7 +341,7 @@ func TestAtomRelevance_InFlightFailuresPublishNothingAndRelease(t *testing.T) {
 				t.Fatal("failed judgment widened the vector-only fallback")
 			}
 			for _, atom := range atoms[2:7] {
-				if _, ok := s.relevanceCache.get(relevanceCacheKey(relevanceRequestFor(cc).key(), atom)); ok {
+				if _, ok := s.relevanceCache.get(relevanceCacheKey(oldRequest, atom)); ok {
 					t.Errorf("%s cached a partial answer for %s", failure, atom.ID)
 				}
 			}
@@ -307,7 +352,7 @@ func TestAtomRelevance_InFlightFailuresPublishNothingAndRelease(t *testing.T) {
 			s.SetAtomRelevance(AtomRelevance{Judge: healthy, Pool: 6, Timeout: time.Second, YesPercent: 70, NoPercent: 30})
 			k2, done := relevanceSelectionAsync(t, s, context.Background(), atoms, cc)
 			relevanceAwait(t, done)
-			if len(k2.with("atom_relevance(")) != 6 || healthy.calls != 1 || len(healthy.asked) != 5 {
+			if len(k2.with("atom_relevance(")) != 6 || healthy.calls != 1 || len(healthy.asked) != 6 {
 				t.Fatalf("admission or memo poisoned after failure: calls=%d asked=%v rows=%v", healthy.calls, healthy.asked, k2.with("atom_relevance("))
 			}
 		})

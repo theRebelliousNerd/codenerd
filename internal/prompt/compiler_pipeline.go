@@ -3,6 +3,7 @@ package prompt
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,9 +42,9 @@ func (c *JITPromptCompiler) Compile(ctx context.Context, cc *CompilationContext)
 //     + configuration revision + source vector.
 //  3. Lookup. A hit returns here, having cloned nothing when the preflight
 //     was reused.
-//  4. Miss: acquire a private selection scope (if the preflight was reused)
-//     and run the compile once per key under singleflight; publish it only if
-//     the source vector is unchanged afterwards and nothing degraded.
+//  4. Miss: acquire a private selection scope (if the preflight was reused).
+//     A fully tracked source vector can share work by key. Publish only if
+//     that vector is unchanged afterwards and nothing degraded.
 func (c *JITPromptCompiler) compile(ctx context.Context, cc *CompilationContext) (*CompilationResult, error) {
 	c.lifecycleMu.Lock()
 	if c.closed {
@@ -80,6 +81,8 @@ func (c *JITPromptCompiler) compile(ctx context.Context, cc *CompilationContext)
 	cc = cc.Clone()
 	config, configRevision, selectorSettings := c.configSnapshot()
 	cc.selectorVectorConfig = &selectorSettings
+	relevanceSettings := c.selector.relevanceSelectionSnapshot(cc)
+	cc.selectorRelevance = &relevanceSettings
 	cc.retrievedShare = config.retrievedKnowledgeShare()
 	if cc.retrievedShare.budget = cc.AvailableTokens(); cc.retrievedShare.budget <= 0 {
 		cc.retrievedShare.budget = config.DefaultTokenBudget
@@ -151,10 +154,10 @@ func (c *JITPromptCompiler) compile(ctx context.Context, cc *CompilationContext)
 		return nil, err
 	}
 
-	// Singleflight to prevent Thundering Herd
+	// The worker keeps its scope and source handles until it finishes.
 	c.wg.Add(1)
 	releaseAtReturn = false
-	resultChannel := c.compileGroup.DoChan(cacheKey, func() (any, error) {
+	work := func() (any, error) {
 		ctx, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
 		stopWorkCancellation := context.AfterFunc(c.stopContext, cancelWork)
 		defer stopWorkCancellation()
@@ -178,7 +181,20 @@ func (c *JITPromptCompiler) compile(ctx context.Context, cc *CompilationContext)
 			preflight:      preflightDuration,
 			preflightReuse: pf.reused,
 		})
-	})
+	}
+	var resultChannel <-chan singleflight.Result
+	if vector.tracked() {
+		resultChannel = c.compileGroup.DoChan(cacheKey, work)
+	} else {
+		// Unreadable source generations have no comparable identity, even
+		// while another request with the same partial key is in flight.
+		independent := make(chan singleflight.Result, 1)
+		go func() {
+			value, err := work()
+			independent <- singleflight.Result{Val: value, Err: err}
+		}()
+		resultChannel = independent
+	}
 
 	completion := make(chan singleflight.Result, 1)
 	go func() {
@@ -312,7 +328,7 @@ func (c *JITPromptCompiler) compileMiss(ctx context.Context, in missInput) (any,
 
 	// Step 2: Select atoms based on context (Mangle rules + vector search)
 	selectStart := time.Now()
-	scored, vectorMs, carry, err := c.selector.selectAtomsWithTimingKernel(ctx, candidates, cc, in.kernel)
+	scored, vectorMs, carry, err := c.selector.selectAtomsWithTimingKernel(ctx, candidates, cc, in.kernel, degraded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to select atoms: %w", err)
 	}
@@ -364,7 +380,10 @@ func (c *JITPromptCompiler) compileMiss(ctx context.Context, in missInput) (any,
 		return nil, err
 	}
 	// The prompt completed: what it carries becomes the task's carry.
-	c.selector.publishCarry(cc, fitted)
+	carryChanged := false
+	if cc.stagedCarry != nil {
+		carryChanged = !slices.Equal(cc.selectorRelevance.carried, c.selector.publishCarry(cc, fitted))
+	}
 
 	stats.Duration = time.Since(compileStart) + in.preflight
 
@@ -378,7 +397,6 @@ func (c *JITPromptCompiler) compileMiss(ctx context.Context, in missInput) (any,
 	// any source was read; re-capture now. Only an unchanged, fully tracked
 	// vector and an undegraded compile may enter the cache -- otherwise this
 	// result describes a generation the key does not name.
-	after := in.src.captureSourceVector(ctx)
 	stats.DegradedSources = degraded.list()
 	switch {
 	case !in.vector.tracked():
@@ -386,7 +404,9 @@ func (c *JITPromptCompiler) compileMiss(ctx context.Context, in missInput) (any,
 	case len(stats.DegradedSources) > 0:
 		stats.Uncacheable = "degraded source: " + strings.Join(stats.DegradedSources, ",")
 		c.counters.degraded.Add(1)
-	case !after.equal(in.vector):
+	case carryChanged:
+		stats.Uncacheable = "flesh carry changed during compile"
+	case !in.src.captureSourceVector(ctx).equal(in.vector):
 		stats.Uncacheable = "source generation changed during compile"
 		c.counters.sourceChurn.Add(1)
 	}

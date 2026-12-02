@@ -93,6 +93,42 @@ func TestAdmission_NarrowerExistingAtomIsNotADuplicate(t *testing.T) {
 	}
 }
 
+func TestAdmissionDoesNotRefuseGuidanceOutsideAnExistingAtomsReach(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pin  func(*prompt.PromptAtom)
+	}{
+		{"model", func(a *prompt.PromptAtom) { a.Models = []string{"/gpt_4o"} }},
+		{"provider", func(a *prompt.PromptAtom) { a.Providers = []string{"/openai"} }},
+		{"tool", func(a *prompt.PromptAtom) { a.RequiresTools = []string{"read_file", "edit_lines"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := coder("existing/wrap", "Wrap returned errors with %w.")
+			cand := coder("cand/wrap", "Wrap returned errors with %w.")
+			tc.pin(existing)
+			a := Admission{Asker: readings(1, 0.3, 0.3, 0.95), MaxChars: 1500, Yes: 0.7, Compare: 3}
+			if v, err := a.Check(context.Background(), cand, []*prompt.PromptAtom{existing}); err != nil || v.Decision != Admitted {
+				t.Fatalf("broader candidate decision %s, %v, want admitted", v, err)
+			}
+			tc.pin(cand)
+			if v, err := a.Check(context.Background(), cand, []*prompt.PromptAtom{existing}); err != nil || v.Decision != Duplicate {
+				t.Fatalf("matching candidate decision %s, %v, want duplicate", v, err)
+			}
+		})
+	}
+}
+
+func TestAdmissionReservesComparisonBudgetForAtomsThatReachTheCandidate(t *testing.T) {
+	cand := coder("cand/wrap", "Wrap returned errors with %w.")
+	narrow := coder("narrow/wrap", cand.Content)
+	narrow.RequiresTools = []string{"edit_lines"}
+	wide := coder("wide/wrap", cand.Content+" Include the caller.")
+	a := Admission{Asker: readings(1, 0.3, 0.3, 0.95), MaxChars: 1500, Yes: 0.7, Compare: 1}
+	if v, err := a.Check(context.Background(), cand, []*prompt.PromptAtom{narrow, wide}); err != nil || v.Decision != Duplicate || !strings.Contains(v.Reason, wide.ID) {
+		t.Fatalf("decision %s, %v, want the only reachable comparison to take the slot", v, err)
+	}
+}
+
 // Size is code's check and runs before Jev is asked.
 func TestAdmission_OversizeIsRefusedWithoutAsking(t *testing.T) {
 	f := readings(0, 0, 0, 0)

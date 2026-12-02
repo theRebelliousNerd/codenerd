@@ -471,14 +471,22 @@ skeletonCategories = identity | protocol | safety | methodology
   atoms at 0.9 in their carried order, new atoms at 0.5, so the resolver orders
   new atoms by importance then ID and the budget sheds them first.  
 - **Carry-over (cache stability).** `carryMemory` remembers, per task (agent,
-  verb, target), the flesh the last judged compile admitted, in prompt order.
+  verb, target), the judged flesh the last compile retained, in prompt order
+  (`internal/prompt/selector.go:1368`, `:1393`, `:1397`).
   The next compile of that task adds those atoms to the recall pool and asserts
   `flesh_carried(ID)`; `flesh_admitted(Atom, /carried)` keeps them through an
   unsettled reading and drops them only when Jev reads them as not applying
   (the 30-point margin below yes). The assembler places carried flesh in
   `tierCarried`, after the mandatory tiers and before new flesh, so consecutive
   turns of one task share the cached prefix through every carried atom. A new
-  task carries nothing.  
+  task carries nothing.
+  Compilation looks up the cache and selects from the same ordered carry
+  snapshot. A carry transition runs again if that input recurs. Stable,
+  healthy prompts can reuse a compiled result (`internal/prompt/compiler_pipeline.go:84`,
+  `:383`, `:401`, `internal/prompt/context.go:763`). Answer memoization and
+  in-flight judgment admission are scoped to the answering judge. Changing
+  limits for the same judge preserves valid answers (`internal/prompt/relevance.go:100`,
+  `:305`, `:409`).
 - After a judged compile the selector logs the kernel's admission table
   (`flesh_admitted`, `flesh_refused`, `logRelevanceAdmission`).
 
@@ -506,7 +514,7 @@ Go must assert atoms/selectors/context consistent with these Decls.
 
 1. Drop nil/invalid.  
 2. **Topological sort** (Kahn): edges from DependsOn where dep present.  
-3. Zero in-degree queue ordered by **mandatory first**, then **Combined** score.  
+3. A binary heap orders zero in-degree atoms by mandatory status, Combined score, importance and ID. Newly ready atoms use the same ordering (`internal/prompt/resolver.go:146`, `:167`, `:217`, `:275`).
 4. Cycle: if queue empties early, pick remaining highest-score node, log warn, force progress.  
 5. Emit `OrderedAtom{RenderMode: "standard"}`.  
 

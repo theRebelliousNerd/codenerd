@@ -55,11 +55,7 @@ func (c *JITPromptCompiler) RegisterStrategyProvider(p StrategyProvider) {
 // A provider that panics is contained here rather than taking the turn with
 // it: the strategy source is the newest and least load-bearing of the five,
 // and a prompt without its strategies is still a working prompt.
-func (c *JITPromptCompiler) collectStrategyAtoms(ctx context.Context, cc *CompilationContext) (atoms []*PromptAtom) {
-	c.dbMu.RLock()
-	provider := c.strategyProvider
-	c.dbMu.RUnlock()
-
+func collectStrategyAtoms(ctx context.Context, cc *CompilationContext, provider StrategyProvider, degraded *degradation) (atoms []*PromptAtom) {
 	if provider == nil {
 		return nil
 	}
@@ -67,6 +63,7 @@ func (c *JITPromptCompiler) collectStrategyAtoms(ctx context.Context, cc *Compil
 	defer func() {
 		if r := recover(); r != nil {
 			logging.Get(logging.CategoryJIT).Warn("Strategy provider panicked: %v; compiling without strategies", r)
+			degraded.add("strategy")
 			atoms = nil
 		}
 	}()

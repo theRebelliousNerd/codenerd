@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -190,6 +191,134 @@ func TestSourceVector_UntrackedSourceNeitherConsultsNorPopulatesTheCache(t *test
 		require.Contains(t, res.Stats.Uncacheable, "untracked source: strategy")
 	}
 	require.EqualValues(t, 2, compiler.GetStats().TotalCompilations)
+}
+
+type controlledStrategySource struct {
+	generation func(context.Context) (string, error)
+	collect    func(context.Context) []*PromptAtom
+}
+
+func (p controlledStrategySource) SourceGeneration(ctx context.Context) (string, error) {
+	return p.generation(ctx)
+}
+
+func (p controlledStrategySource) StrategyAtoms(ctx context.Context, _ *CompilationContext) []*PromptAtom {
+	return p.collect(ctx)
+}
+
+type sourceCompileResult struct {
+	result *CompilationResult
+	err    error
+}
+
+func startSourceCompile(ctx context.Context, compiler *JITPromptCompiler) <-chan sourceCompileResult {
+	done := make(chan sourceCompileResult, 1)
+	go func() {
+		result, err := compiler.Compile(ctx, generationContext())
+		done <- sourceCompileResult{result, err}
+	}()
+	return done
+}
+
+func awaitSourceCompile(t *testing.T, ctx context.Context, done <-chan sourceCompileResult) *CompilationResult {
+	t.Helper()
+	select {
+	case reply := <-done:
+		require.NoError(t, reply.err)
+		return reply.result
+	case <-ctx.Done():
+		t.Fatal("compile did not finish while the other request's source was blocked")
+		return nil
+	}
+}
+
+func TestSourceVector_UntrackedConcurrentCompilesReadIndependently(t *testing.T) {
+	compiler := cacheProbeCompiler(t)
+	firstRead, releaseFirst := make(chan struct{}), make(chan struct{}, 1)
+	defer close(releaseFirst)
+	old := NewPromptAtom("strategy/first", CategoryMethodology, "First source revision")
+	newer := NewPromptAtom("strategy/second", CategoryMethodology, "Second source revision")
+	var reads atomic.Int32
+	compiler.RegisterStrategyProvider(controlledStrategySource{
+		generation: func(context.Context) (string, error) { return "", errors.New("generation unavailable") },
+		collect: func(context.Context) []*PromptAtom {
+			if reads.Add(1) == 1 {
+				close(firstRead)
+				<-releaseFirst
+				return []*PromptAtom{old}
+			}
+			return []*PromptAtom{old, newer}
+		},
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	first := startSourceCompile(ctx, compiler)
+	select {
+	case <-firstRead:
+	case <-ctx.Done():
+		t.Fatal("first request did not reach the strategy source")
+	}
+	second := awaitSourceCompile(t, ctx, startSourceCompile(ctx, compiler))
+	require.Equal(t, 2, second.Stats.StrategyAtoms)
+	releaseFirst <- struct{}{}
+	require.Equal(t, 1, awaitSourceCompile(t, ctx, first).Stats.StrategyAtoms)
+	require.EqualValues(t, 2, compiler.GetStats().TotalCompilations)
+}
+
+func TestSourceVector_CollectionUsesTheCapturedRegistrations(t *testing.T) {
+	compiler := cacheProbeCompiler(t)
+	started, resume := make(chan struct{}), make(chan struct{}, 1)
+	defer close(resume)
+	old := NewPromptAtom("strategy/prior", CategoryMethodology, "Prior strategy")
+	var captures atomic.Int32
+	compiler.RegisterStrategyProvider(controlledStrategySource{
+		generation: func(context.Context) (string, error) {
+			if captures.Add(1) == 1 {
+				close(started)
+				<-resume
+			}
+			return "stable", nil
+		},
+		collect: func(context.Context) []*PromptAtom { return []*PromptAtom{old} },
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	first := startSourceCompile(ctx, compiler)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("first request did not capture the strategy registration")
+	}
+	compiler.RegisterStrategyProvider(nil)
+	nerdDir := t.TempDir()
+	writeEvolvedCandidate(t, nerdDir, "promoted", NewPromptAtom("evolved/new", CategoryMethodology, "Later evolved atom"))
+	compiler.RegisterEvolvedAtomManager(NewEvolvedAtomManager(nerdDir))
+	resume <- struct{}{}
+	prior := awaitSourceCompile(t, ctx, first)
+	require.Equal(t, 1, prior.Stats.StrategyAtoms)
+	require.Zero(t, prior.Stats.EvolvedAtoms)
+	current := awaitSourceCompile(t, ctx, startSourceCompile(ctx, compiler))
+	require.Zero(t, current.Stats.StrategyAtoms)
+	require.Equal(t, 1, current.Stats.EvolvedAtoms)
+}
+
+func TestSourceVector_RecoveredStrategyPanicCannotMemoizeTheOmission(t *testing.T) {
+	compiler := cacheProbeCompiler(t)
+	provider := &fakeStrategyProvider{panics: true, atoms: []*PromptAtom{
+		NewPromptAtom("strategy/recovered", CategoryMethodology, "Recovered strategy"),
+	}}
+	compiler.RegisterStrategyProvider(provider)
+	degraded, err := compiler.Compile(t.Context(), generationContext())
+	require.NoError(t, err)
+	require.Equal(t, "degraded source: strategy", degraded.Stats.Uncacheable)
+	provider.panics = false
+	current, err := compiler.Compile(t.Context(), generationContext())
+	require.NoError(t, err)
+	require.False(t, current.Stats.CacheHit)
+	require.Equal(t, 1, current.Stats.StrategyAtoms)
+	cached, err := compiler.Compile(t.Context(), generationContext())
+	require.NoError(t, err)
+	require.True(t, cached.Stats.CacheHit)
 }
 
 func TestSourceVector_RegistrationChangesIdentityEvenForTheSameGenerations(t *testing.T) {

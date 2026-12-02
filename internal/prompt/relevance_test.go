@@ -253,7 +253,7 @@ func TestProbabilityPercent(t *testing.T) {
 
 // runSelectionFor runs one selection against the given kernel.
 func (s *AtomSelector) runSelectionFor(ctx context.Context, atoms []*PromptAtom, cc *CompilationContext, k KernelQuerier) ([]*ScoredAtom, error) {
-	merged, _, _, err := s.runSelection(ctx, atoms, cc, k, false)
+	merged, _, _, err := s.runSelection(ctx, atoms, cc, k, false, nil)
 	return merged, err
 }
 
@@ -343,6 +343,26 @@ func TestCarry_OnlyACompletedPromptPublishesWhatItIncluded(t *testing.T) {
 	s.publishCarry(older, orderedOf("old/x"))
 	if got := strings.Join(s.carry.get(carryKey(newer)), ","); got != "new/y" {
 		t.Fatalf("carry = %q; an older selection completing late overwrote the newer one", got)
+	}
+}
+
+func TestCarry_OnlyJudgedSelectedFleshEntersTheNextPool(t *testing.T) {
+	s := NewAtomSelector()
+	cc := relevanceContext()
+	judged := NewPromptAtom("flesh/judged", CategoryExemplar, "Judged guidance")
+	other := NewPromptAtom("flesh/retrieved", CategoryContext, "Context from retrieval")
+	other.RetrievedContext = true
+	rows := &mockKernel{facts: []any{
+		Fact{Predicate: "selected_result", Args: []any{judged.ID, "/judged_applies"}},
+		Fact{Predicate: "selected_result", Args: []any{other.ID, "/retrieved"}},
+	}}
+	selected := s.queryFleshAtoms(rows, []*PromptAtom{judged, other}, true, nil, nil, map[string]int64{judged.ID: 90}, nil, cc, nil)
+	if len(selected) != 2 {
+		t.Fatalf("selection returned %d atoms, want both", len(selected))
+	}
+	s.publishCarry(cc, orderedOf(judged.ID, other.ID))
+	if got := strings.Join(s.carry.get(carryKey(cc)), ","); got != judged.ID {
+		t.Fatalf("carry admitted unjudged flesh: %q", got)
 	}
 }
 

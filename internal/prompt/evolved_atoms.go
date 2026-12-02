@@ -353,11 +353,7 @@ func (c *JITPromptCompiler) RegisterEvolvedAtomManager(eam *EvolvedAtomManager) 
 // the cache identity, so a trial that expires or exhausts its exposures
 // changes the identity instead of being served from cache. No kernel, or a
 // failed query, admits no trial (fail closed); promoted atoms are unaffected.
-func (c *JITPromptCompiler) collectEvolvedAtoms(cc *CompilationContext) []*PromptAtom {
-	c.dbMu.RLock()
-	mgr := c.evolvedAtomMgr
-	c.dbMu.RUnlock()
-
+func collectEvolvedAtoms(cc *CompilationContext, mgr *EvolvedAtomManager) []*PromptAtom {
 	if mgr == nil || cc == nil {
 		return nil
 	}

@@ -42,9 +42,9 @@
 
 1. **Ingress** — Session/shard builds `CompilationContext` from intent + world + persona.  
 2. **Normalize** — Validate budget/reserved.  
-3. **Memoize** — Hash → LRU; singleflight coalesces concurrent identical compiles.  
+3. **Memoize** — Hash → LRU. Fully tracked source vectors coalesce concurrent compiles under the same identity. Ordered carry and judge settings are part of that identity (`internal/prompt/compiler_pipeline.go:84`, `:129`, `:186`, `internal/prompt/context.go:763`).
 4. **Context assert** — `compile_context` facts for Mangle policy.  
-5. **Collect** — Parallel source gather → `[]*PromptAtom`.  
+5. **Collect** — Parallel source gather from the captured handles → `[]*PromptAtom` (`internal/prompt/compiler_pipeline.go:279`, `internal/prompt/compiler_sources.go:103`).
 6. **Select** — Parallel skeleton/flesh → `[]*ScoredAtom`.  
 7. **Resolve** — Dependency order → `[]*OrderedAtom`.  
 8. **Fit** — Category budgets + modes → fitted ordered atoms.  

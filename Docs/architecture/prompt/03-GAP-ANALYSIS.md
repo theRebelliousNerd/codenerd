@@ -1,3 +1,66 @@
+## GAP-PROMPT-SOURCE-ISOLATION
+
+The compile must read the strategy and evolved sources captured in its source
+snapshot. An unreadable generation must disable both result memoization and
+in-flight sharing. A recovered provider failure must leave the prompt usable
+and prevent publication of the incomplete result.
+
+Exit requires a registration change between generation capture and collection,
+two overlapping requests with unreadable generations, and a transient strategy
+failure followed by recovery without a generation change.
+
+Implemented by taking both providers from the captured handles, skipping
+singleflight for incomplete source identities, and recording strategy panics
+as degradation (`internal/prompt/compiler_sources.go:103`,
+`internal/prompt/compiler_pipeline.go:186`, `internal/prompt/strategy_atoms.go:58`).
+The overlap, registration and recovery checks are in
+`internal/prompt/compiler_generation_test.go:235`, `:268`, and `:305`.
+
+## GAP-PROMPT-READY-ATOM-QUEUE
+
+Dependency resolution must maintain the same deterministic ordering of ready
+atoms while inserting newly unblocked atoms and removing the next one without
+sorting the whole frontier after each decision. Compare the existing resolver
+benchmark at 10 and 100 atoms and retain the dependency-order, priority, and
+cycle behavior controls.
+
+The resolver now inserts and pops ready atoms through a heap using its
+existing peer comparison (`internal/prompt/resolver.go:167`, `:217`, `:268`).
+In three alternating runs with one benchmark CPU, the median for 10 atoms
+went from 6.92 to 5.14 µs and from 52 to 33 allocations. For 100 atoms the
+median went from 92.82 to 55.95 µs and from 334 to 135 allocations
+(`internal/prompt/resolver_test.go:641`, `:658`). These are resolver-only
+measurements.
+
+## GAP-PROMPT-RELEVANCE-CACHE-IDENTITY
+
+Prompt coordination and cache lookup must use the same ordered carry snapshot
+and judge configuration as selection. A prompt that changes carry must run
+its transition again if that input recurs. Stable carry may reuse a compiled
+prompt. Answers from one judge must be scoped to that judge even when an
+older call finishes after replacement. A failed
+judgment may render the ordinary fallback, but that prompt cannot mask recovery.
+
+Exit requires repeated real compilation with changing and stable carry, a
+judge replacement with a different answer for the same request and atom,
+and failed-then-healthy judgment under one configuration. Apply the same
+publication rule to a temporary vector or flesh selection failure. A healthy
+empty search is a normal result. Only flesh that the recall-pool judge
+actually judged and the finished prompt retained may enter carry.
+
+Selection and lookup use a pinned relevance snapshot. Changed carry and
+fallback results skip prompt publication, and a replacement judge uses a
+distinct answer memo (`internal/prompt/compiler_pipeline.go:84`, `:383`,
+`:401`, `internal/prompt/selector.go:844`, `:1017`,
+`internal/prompt/relevance.go:100`, `:305`, `:409`). Exits exercise real
+prompts, plus a replacement while the previous judge is still running
+(`internal/prompt/relevance_compiler_cache_test.go:46`, `:71`, `:103`, `:115`,
+`internal/prompt/relevance_inflight_test.go:257`). The carry and budget
+controls verify that unrelated or unjudged context stays outside carry, and
+memoized answers do not spend the judge's fixed uncached-work budget
+(`internal/prompt/relevance_test.go:349`,
+`internal/atomjudge/relevance_selection_test.go:232`).
+
 ## GAP-PROMPT-REVIEW-TEST-BEHAVIOR-EVIDENCE
 
 The existing reviewer and tester already carry contract, boundary and evidence

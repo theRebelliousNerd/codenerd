@@ -77,21 +77,21 @@ func TestEvolvedAtoms_QuarantinedNeverServedWithoutTrial(t *testing.T) {
 	if state, _ := mgr.State("evolved/quarantined"); state != EvolvedQuarantined {
 		t.Fatalf("pending file loaded as %q", state)
 	}
-	served := compiler.collectEvolvedAtoms(coderContext(nil))
+	served := collectEvolvedAtoms(coderContext(nil), compiler.evolvedAtomMgr)
 	if len(served) != 1 || served[0].ID != "evolved/promoted" {
 		t.Fatalf("normal compile served %v, want only the promoted candidate", atomIDs(served))
 	}
 
 	// An envelope for a different version admits nothing.
 	stale := trialKernel{admitted: map[string]string{"evolved/quarantined": "not-this-version"}}
-	if got := compiler.collectEvolvedAtoms(coderContext(stale)); len(got) != 1 {
+	if got := collectEvolvedAtoms(coderContext(stale), compiler.evolvedAtomMgr); len(got) != 1 {
 		t.Fatalf("version mismatch admitted the candidate: %v", atomIDs(got))
 	}
 
 	// The kernel-admitted exact version is served, as an optional atom.
 	version := EvolvedCandidateHash(mgr.Get("evolved/quarantined"))
 	admitted := trialKernel{admitted: map[string]string{"evolved/quarantined": version}}
-	got := compiler.collectEvolvedAtoms(coderContext(admitted))
+	got := collectEvolvedAtoms(coderContext(admitted), compiler.evolvedAtomMgr)
 	if len(got) != 2 {
 		t.Fatalf("trial compile served %v, want both", atomIDs(got))
 	}
