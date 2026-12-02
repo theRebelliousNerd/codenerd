@@ -277,10 +277,9 @@ func TestPolicyReload_OnlyARejectedGenerationClaimsUnchanged(t *testing.T) {
 	}
 }
 
-// A rebuild while /recurse runs asks the loop to stop at the next cycle
-// boundary, waits for the loop to finish, carries the recurse arguments
-// through the restore file, and auto-resumes /recurse once the startup scan
-// completes.
+// On platforms that can replace the running process, a rebuild waits for
+// /recurse to stop at a cycle boundary and resumes it after the startup scan.
+// Other platforms report the rebuild without interrupting the running loop.
 func TestSelfRestart_PausesAndAutoResumesRecurseAcrossRebuild(t *testing.T) {
 	t.Parallel()
 	old, _ := journeyModel(t, config.WorkModeYolo)
@@ -298,13 +297,27 @@ func TestSelfRestart_PausesAndAutoResumesRecurseAcrossRebuild(t *testing.T) {
 	)
 	old.restarter = r
 
-	// 1. Rebuild lands while /recurse is running: requests a boundary stop and stays busy.
+	// 1. Rebuild lands while /recurse is running.
 	nextID := selfrestart.Identity{Path: "/bin/nerd", Size: 11, ModTime: time.Unix(1700000100, 0), Inode: 2, Build: "bbbb"}
 	old, cmd := old.handleBinaryRebuilt(binaryRebuiltMsg{id: nextID})
+	stopPath := filepath.Join(old.workspace, ".nerd", "recurse", "stop")
+	if !selfrestart.ExecSupported {
+		if cmd != nil || old.recurse == nil || old.recurse.stoppingForRestart || old.resumeRecurse || old.restartRequest != nil {
+			t.Fatal("a platform without in-place exec interrupted the running recurse loop")
+		}
+		if last := lastAssistant(old); !strings.Contains(last, "bbbb") || !strings.Contains(last, "quit and start") {
+			t.Fatalf("missing manual restart notice: %q", last)
+		}
+		if _, err := os.Stat(stopPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("manual restart should leave no boundary stop file, stat error: %v", err)
+		}
+		return
+	}
+	// In-place restart requests a boundary stop and stays busy.
 	if cmd == nil || !old.recurse.stoppingForRestart || !old.resumeRecurse {
 		t.Fatalf("rebuild did not arm recurse boundary stop: cmd=%v stopping=%v resume=%v", cmd != nil, old.recurse.stoppingForRestart, old.resumeRecurse)
 	}
-	if _, err := os.Stat(filepath.Join(old.workspace, ".nerd", "recurse", "stop")); err != nil {
+	if _, err := os.Stat(stopPath); err != nil {
 		t.Fatalf("boundary stop file not written: %v", err)
 	}
 	old, cmd = old.handleRestartCheck()
