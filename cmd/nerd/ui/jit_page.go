@@ -1,10 +1,11 @@
 package ui
 
 import (
+	"cmp"
 	"codenerd/internal/prompt"
 	"fmt"
 	"github.com/atotto/clipboard"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/list"
@@ -164,9 +165,14 @@ func (m JITPageModel) Update(msg tea.Msg) (JITPageModel, tea.Cmd) {
 		}
 	}
 
+	m.updateSelection()
+	return m, tea.Batch(cmds...)
+}
+
+func (m *JITPageModel) updateSelection() {
 	if sel := m.list.SelectedItem(); sel != nil {
 		item := sel.(atomItem)
-		if m.selected == nil || m.selected.ID != item.atom.ID {
+		if m.selected != item.atom {
 			m.selected = item.atom
 			m.viewport.SetContent(m.renderAtomContent(item.atom))
 		}
@@ -174,8 +180,6 @@ func (m JITPageModel) Update(msg tea.Msg) (JITPageModel, tea.Cmd) {
 		m.selected = nil
 		m.viewport.SetContent("No atoms match filter.")
 	}
-
-	return m, tea.Batch(cmds...)
 }
 
 func (m *JITPageModel) applyFilter() {
@@ -200,6 +204,7 @@ func (m *JITPageModel) applyFilter() {
 		items = append(items, atomItem{atom: atom})
 	}
 	m.list.SetItems(items)
+	m.updateSelection()
 }
 
 // renderAtomContent formats the atom for display using strings.Builder
@@ -319,12 +324,15 @@ func (m *JITPageModel) UpdateContent(result *prompt.CompilationResult) {
 	if result == nil {
 		return
 	}
-	// Sort by priority desc before storing
-	sort.Slice(result.IncludedAtoms, func(i, j int) bool {
-		return result.IncludedAtoms[i].Importance > result.IncludedAtoms[j].Importance
+	// The compiler's order is prompt evidence. Sort a private presentation
+	// copy and retain compiler order for atoms with equal importance.
+	view := *result
+	view.IncludedAtoms = slices.Clone(result.IncludedAtoms)
+	slices.SortStableFunc(view.IncludedAtoms, func(a, b *prompt.PromptAtom) int {
+		return cmp.Compare(b.Importance, a.Importance)
 	})
-
-	m.lastResult = result
+	m.lastResult = &view
+	m.selected = nil
 	m.applyFilter()
 
 	// Set stats in title

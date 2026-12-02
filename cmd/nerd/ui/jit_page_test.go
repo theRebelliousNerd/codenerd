@@ -147,3 +147,27 @@ func TestJITPageFocusSwitching(t *testing.T) {
 		t.Errorf("Expected focus to switch back to List after Tab, got true")
 	}
 }
+
+func TestJITInspectorPreservesPromptOrderAndRefreshesSelectedContent(t *testing.T) {
+	model := NewJITPageModel()
+	a := &prompt.PromptAtom{ID: "a", Content: "first", Importance: 1}
+	b := &prompt.PromptAtom{ID: "b", Content: "old", Importance: 5}
+	c := &prompt.PromptAtom{ID: "c", Importance: 5}
+	result := &prompt.CompilationResult{IncludedAtoms: []*prompt.PromptAtom{a, b, c}}
+	model.UpdateContent(result)
+	if result.IncludedAtoms[0] != a || result.IncludedAtoms[1] != b || result.IncludedAtoms[2] != c {
+		t.Fatalf("opening inspector rewrote the prompt's atom order: %v", result.IncludedAtoms)
+	}
+	if model.filteredAtoms[0] != b || model.filteredAtoms[1] != c || model.selected != b {
+		t.Fatal("expected stable importance order and current selection")
+	}
+	changed := &prompt.PromptAtom{ID: "b", Content: "new", Importance: 5}
+	model.UpdateContent(&prompt.CompilationResult{IncludedAtoms: []*prompt.PromptAtom{changed}})
+	if model.selected != changed {
+		t.Fatal("selection retained the previous version after refresh")
+	}
+	model.UpdateContent(&prompt.CompilationResult{})
+	if model.selected != nil {
+		t.Fatal("empty result retained the previous selection")
+	}
+}
