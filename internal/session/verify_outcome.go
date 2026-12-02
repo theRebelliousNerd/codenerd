@@ -29,9 +29,8 @@ const (
 	// VerifySkipped: the command never ran because there was nothing to
 	// verify (no workspace, no toolchain, no packages, no Go writes).
 	VerifySkipped VerifyOutcome = "skipped"
-	// VerifyIndeterminate: the command ran but produced no verdict — it
-	// exhausted the verification budget. Not proof of broken code, and not
-	// proof of recovery either.
+	// VerifyIndeterminate: the command produced no verdict, for example
+	// because the subprocess could not start or the budget expired.
 	VerifyIndeterminate VerifyOutcome = "indeterminate"
 	// VerifyCanceled: explicit operator cancellation aborted the run.
 	VerifyCanceled VerifyOutcome = "canceled"
@@ -76,8 +75,17 @@ func runVerificationProcess(ctx context.Context, dir string, env []string, name 
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = env
-	return processutil.CombinedOutput(cmd)
+	out, err := processutil.CombinedOutput(cmd)
+	var exitErr *exec.ExitError
+	if err != nil && (!errors.As(err, &exitErr) || !exitErr.Exited()) {
+		err = &verificationProcessError{err}
+	}
+	return out, err
 }
+
+type verificationProcessError struct{ error }
+
+func (e *verificationProcessError) Unwrap() error { return e.error }
 
 var verifyBuildRunner verifyCommandRunner = runVerificationProcess
 
@@ -123,6 +131,12 @@ func runVerificationCommand(parent context.Context, dir string, env []string, bu
 		// A pre-expired parent deadline does not apply: verification keeps
 		// its own budget.
 	}
+	ownerDone := ownerstop.Done(parent)
+	select {
+	case <-ownerDone:
+		return nil, VerifyCanceled, "operator canceled verification before it started"
+	default:
+	}
 	// A non-positive budget is unbounded, not expired: context.WithTimeout
 	// with zero is already done, so "no budget" would otherwise mean "no time
 	// at all" and every verification would come back indeterminate before its
@@ -146,15 +160,26 @@ func runVerificationCommand(parent context.Context, dir string, env []string, bu
 		done <- verifyRunResult{out: out, err: err}
 	}()
 	parentDone := parent.Done()
-	ownerDone := ownerstop.Done(parent)
 	for {
 		select {
 		case r := <-done:
-			if r.err == nil {
-				return r.out, VerifyPassed, ""
+			if errors.Is(parent.Err(), context.Canceled) {
+				return r.out, VerifyCanceled, canceledReason(parent)
+			}
+			select {
+			case <-ownerDone:
+				return r.out, VerifyCanceled, "operator canceled verification"
+			default:
 			}
 			if budgetCtx.Err() != nil {
 				return r.out, VerifyIndeterminate, "verification exceeded its budget"
+			}
+			if r.err == nil {
+				return r.out, VerifyPassed, ""
+			}
+			var processErr *verificationProcessError
+			if errors.As(r.err, &processErr) {
+				return r.out, VerifyIndeterminate, "verification process produced no exit verdict: " + processErr.Error()
 			}
 			return r.out, VerifyFailed, r.err.Error()
 		case <-parentDone:

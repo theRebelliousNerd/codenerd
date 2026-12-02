@@ -1236,11 +1236,21 @@ func (o *Orchestrator) executeVerifyTask(ctx context.Context, task *Task) (any, 
 	if res != nil {
 		output = res.Output()
 	}
-	// The executor reports a command that ran and failed as a result with a
-	// non-zero exit, not as an error (runBuildCheckpoint reads it the same
-	// way); only exit 0 verifies.
-	if err == nil && res != nil && res.ExitCode != 0 {
-		err = withSignals(fmt.Errorf("go build ./... exited %d:\n%s", res.ExitCode, output), "/build_failed")
+	// A completed command has infrastructure success and an observed exit.
+	// Preserve partial output, but reserve /build_failed for a compiler verdict.
+	if err == nil {
+		switch {
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case res == nil:
+			err = fmt.Errorf("go build ./... returned no result")
+		case res.Killed:
+			err = fmt.Errorf("go build ./... was stopped: %s", res.KillReason)
+		case !res.Success || res.ExitCode < 0:
+			err = fmt.Errorf("go build ./... produced no exit verdict: %s", res.Error)
+		case res.ExitCode != 0:
+			err = withSignals(fmt.Errorf("go build ./... exited %d:\n%s", res.ExitCode, output), "/build_failed")
+		}
 	}
 	if err != nil {
 		logging.Get(logging.CategoryCampaign).Error("Verify task %s failed: %v", task.ID, err)

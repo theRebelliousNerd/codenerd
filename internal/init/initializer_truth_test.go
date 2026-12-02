@@ -3,9 +3,13 @@ package init
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,7 +168,7 @@ func TestEnsureEmbeddingEngineRejectsCorruptWorkspaceConfig(t *testing.T) {
 	}
 
 	initializer := &Initializer{config: InitConfig{Workspace: workspace}}
-	err := initializer.ensureEmbeddingEngine()
+	err := initializer.ensureEmbeddingEngine(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "load workspace embedding config") {
 		t.Fatalf("ensureEmbeddingEngine() error = %v, want corrupt workspace config failure", err)
 	}
@@ -308,5 +312,76 @@ func assertFileContent(t *testing.T, path, want string) {
 	}
 	if got := string(content); got != want {
 		t.Fatalf("content of %q = %q, want %q", path, got, want)
+	}
+}
+
+func TestInitializeCancelsEmbeddingStartup(t *testing.T) {
+	entered := make(chan struct{})
+	var firstRequest sync.Once
+	embeddingServer := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		firstRequest.Do(func() { close(entered) })
+		<-r.Context().Done()
+	}))
+	t.Cleanup(embeddingServer.Close)
+
+	root := t.TempDir()
+	nerdDir := filepath.Join(root, ".nerd")
+	if err := os.MkdirAll(nerdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := fmt.Sprintf(`{"embedding":{"provider":"ollama","ollama_endpoint":%q,"ollama_model":"fixture","dimensions":4}}`, embeddingServer.URL)
+	if err := os.WriteFile(filepath.Join(nerdDir, "config.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	i, err := NewInitializer(DefaultInitConfig(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	done := make(chan error, 1)
+	go func() {
+		_, err := i.Initialize(ctx)
+		done <- errors.Join(err, i.Close())
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("init exited before embedding startup: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("init never reached embedding startup")
+	}
+	stop()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("init returned %v, want cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("init detached embedding startup from the caller")
+	}
+}
+
+type countedEmbeddingClose struct {
+	fixedInitEngine
+	closes int
+}
+
+func (e *countedEmbeddingClose) Close() error {
+	e.closes++
+	return nil
+}
+
+func TestCloseReleasesOnlyInitializerOwnedEmbedding(t *testing.T) {
+	owned, borrowed := &countedEmbeddingClose{}, &countedEmbeddingClose{}
+	gotOwned := &Initializer{embedEngine: owned, ownsEmbedEngine: true}
+	gotBorrowed := &Initializer{config: InitConfig{EmbeddingEngine: borrowed}, embedEngine: borrowed}
+	for range 2 {
+		if err := errors.Join(gotOwned.Close(), gotBorrowed.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if owned.closes != 1 || borrowed.closes != 0 {
+		t.Fatalf("close counts: owned=%d borrowed=%d", owned.closes, borrowed.closes)
 	}
 }

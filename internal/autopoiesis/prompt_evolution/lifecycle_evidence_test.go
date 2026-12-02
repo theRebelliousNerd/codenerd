@@ -222,7 +222,7 @@ func TestRunEvolutionCycle_GlobalBudgetOldestFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.GenerationCalls != 1 || r.GroupsDeferred != 2 {
+	if r.GenerationCalls != 1 || r.GroupsProcessed != 1 || r.GroupsDeferred != 2 {
 		t.Fatalf("budget not global: %+v", r)
 	}
 	remaining, _ := pe.feedbackCollector.GetFailuresByProblemType(1, pe.config.AtomPinScope)
@@ -475,5 +475,39 @@ func TestSpendLedger_RecordsAdaptationCalls(t *testing.T) {
 	}
 	if byCategory[SpendGenerate].Calls != 1 {
 		t.Errorf("generate spend = %+v", byCategory[SpendGenerate])
+	}
+}
+
+func TestRunEvolutionCycle_CanceledModelCallReturnsPartialCycle(t *testing.T) {
+	llm := &countingLLM{gate: make(chan struct{}), entered: make(chan struct{}, 1)}
+	pe := newLifecycleEvolver(t, t.TempDir(), llm, nil)
+	t.Cleanup(func() { _ = pe.Close() })
+	if err := pe.RecordExecution(failRecord("cancel", "debugging", time.Unix(1700000000, 0))); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	type outcome struct {
+		result *EvolutionResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := pe.RunEvolutionCycle(ctx)
+		done <- outcome{result, err}
+	}()
+	select {
+	case <-llm.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("evolution did not reach the model")
+	}
+	stop()
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) || got.result == nil || len(got.result.Errors) == 0 {
+			t.Fatalf("canceled cycle lost its partial result or stop reason: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("evolution stayed blocked after model cancellation")
 	}
 }

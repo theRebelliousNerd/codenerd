@@ -80,7 +80,7 @@ func (i *Initializer) runPhase0Migrations(runner *phaseRunner, result *InitResul
 	}
 }
 
-func (i *Initializer) runPhase1DirectorySetup(runner *phaseRunner, result *InitResult) (string, error) {
+func (i *Initializer) runPhase1DirectorySetup(ctx context.Context, runner *phaseRunner, result *InitResult) (string, error) {
 	runner.start("directory", "Creating directory structure...")
 
 	nerdDir, err := i.createDirectoryStructure()
@@ -111,7 +111,7 @@ func (i *Initializer) runPhase1DirectorySetup(runner *phaseRunner, result *InitR
 	if err != nil {
 		return "", fmt.Errorf("initialize knowledge database: %w", err)
 	}
-	if err := i.ensureEmbeddingEngine(); err != nil {
+	if err := i.ensureEmbeddingEngine(ctx); err != nil {
 		return "", err
 	}
 	i.localDB.SetEmbeddingEngine(i.embedEngine)

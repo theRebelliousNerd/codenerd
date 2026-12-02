@@ -149,3 +149,38 @@ func TestExecuteVerifyTask_NoDerivedRouteIsAnError(t *testing.T) {
 }
 
 var _ core.Kernel = (*MockKernel)(nil)
+
+func TestExecuteVerifyTask_BuildWithoutExitVerdictCannotVerify(t *testing.T) {
+	c := verifyRouteCampaign("Verify the change",
+		Task{ID: "/task_vr_code", Type: TaskTypeFileModify, WriteSet: []string{"internal/x/x.go"}})
+	var runResult *tactile.ExecutionResult
+	o := &Orchestrator{
+		kernel: realKernelFor(t, c, true), campaign: c, workspace: t.TempDir(),
+		executor: &mockExecutor{executeFunc: func(context.Context, tactile.Command) (*tactile.ExecutionResult, error) {
+			return runResult, nil
+		}},
+		policy: testPolicy(nil),
+	}
+	task := &c.Phases[0].Tasks[1]
+	for _, tt := range []struct {
+		name   string
+		result *tactile.ExecutionResult
+	}{
+		{"missing", nil},
+		{"failed infrastructure", &tactile.ExecutionResult{Error: "could not start", Stdout: "partial output"}},
+		{"killed", &tactile.ExecutionResult{Success: true, Killed: true, KillReason: "timeout", Stdout: "partial output"}},
+		{"no exit", &tactile.ExecutionResult{Success: true, ExitCode: -1, Stdout: "partial output"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runResult = tt.result
+			got, err := o.executeVerifyTask(t.Context(), task)
+			result, ok := got.(map[string]any)
+			if err == nil || !ok || result["verified"] != false || slices.Contains(failureSignals(err), "/build_failed") {
+				t.Fatalf("incomplete build produced a verdict: result=%+v err=%v", got, err)
+			}
+			if tt.result != nil && result["output"] != tt.result.Stdout {
+				t.Fatalf("partial output missing: %+v", result)
+			}
+		})
+	}
+}

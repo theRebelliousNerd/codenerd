@@ -135,3 +135,40 @@ func TestRouterAllowedUnmappedActionIsRecordedAndConsumed(t *testing.T) {
 		t.Fatalf("routing_result = %v, want one /failure no_handler", results)
 	}
 }
+
+func TestRouterRateLimitConsumesBothPermissionRecords(t *testing.T) {
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewTactileRouterShard()
+	router.Kernel = kernel
+	limiter := newRateLimiter(1)
+	limiter.allow() // Exhaust the tool's allowance before the request arrives.
+	router.rateLimiters["fs_read"] = limiter
+	const id = "test-rate-limited-read"
+	facts := []core.Fact{
+		{Predicate: "permitted_action", Args: []any{id, "/read_file", "test.txt", encodeActionPayload(map[string]any{}), time.Now().Unix()}},
+		{Predicate: "action_permitted", Args: []any{id}},
+	}
+	for _, fact := range facts {
+		if err := kernel.Assert(fact); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := router.processPermittedActions(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, fact := range facts {
+		got, err := kernel.Query(fact.Predicate)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("%s was not consumed: got=%v err=%v", fact.Predicate, got, err)
+		}
+	}
+	results, err := kernel.Query("routing_result")
+	if err != nil || len(results) != 1 || fmt.Sprint(results[0].Args[2]) != "rate_limit_exceeded" {
+		t.Fatalf("expected one terminal rate-limit result, got=%v err=%v", results, err)
+	}
+}

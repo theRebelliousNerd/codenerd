@@ -79,7 +79,7 @@ type TestVerification struct {
 	Duration time.Duration
 
 	// Outcome is the explicit verdict: passed, failed, skipped,
-	// indeterminate (budget exhausted), or canceled.
+	// indeterminate (no exit verdict), or canceled.
 	Outcome VerifyOutcome
 
 	// Command is the argv executed, for provenance. Nil when nothing ran.

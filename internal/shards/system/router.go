@@ -374,6 +374,7 @@ func (r *TactileRouterShard) processPermittedActions(ctx context.Context) error 
 					Predicate: "routing_result",
 					Args:      []any{actionID, types.MangleAtom("/failure"), "rate_limit_exceeded", time.Now().Unix()},
 				})
+				r.completePermittedAction(actionID)
 				continue
 			}
 		}

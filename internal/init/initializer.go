@@ -314,6 +314,7 @@ type Initializer struct {
 	shardMgr            *coreshards.ShardManager
 	kernel              *core.RealKernel
 	embedEngine         embedding.EmbeddingEngine
+	ownsEmbedEngine     bool
 	orientation         *orient.Engine
 	orientationSnapshot *orient.Snapshot
 	orientedVision      *northstar.Vision
@@ -460,12 +461,24 @@ func (i *Initializer) Close() error {
 		}
 		i.localDB = nil
 	}
+	if i.ownsEmbedEngine {
+		if closer, ok := i.embedEngine.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close embedding engine: %w", err))
+			}
+		}
+		i.embedEngine = nil
+		i.ownsEmbedEngine = false
+	}
 	return errors.Join(errs...)
 }
 
 // ensureEmbeddingEngine initializes a shared embedding engine for sqlite-vec.
 // Model/provider ALWAYS come from .nerd/config.json (via GetEmbeddingConfig).
-func (i *Initializer) ensureEmbeddingEngine() error {
+func (i *Initializer) ensureEmbeddingEngine(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if i.embedEngine != nil {
 		return nil
 	}
@@ -492,11 +505,12 @@ func (i *Initializer) ensureEmbeddingEngine() error {
 	ucEmb := uc.GetEmbeddingConfig()
 	embCfg := ucEmb.EngineConfig()
 	logging.Boot("Init embedding engine from config.json: provider=%s model=%s", embCfg.Provider, initEmbeddingModel(embCfg))
-	engine, err := embedding.NewEngine(embCfg)
+	engine, err := embedding.NewEngineWithContext(ctx, embCfg)
 	if err != nil {
 		return fmt.Errorf("failed to initialize embedding engine (required for sqlite-vec): %w", err)
 	}
 	i.embedEngine = engine
+	i.ownsEmbedEngine = true
 	return nil
 }
 
@@ -551,7 +565,7 @@ func (i *Initializer) Initialize(ctx context.Context) (*InitResult, error) {
 	}
 
 	// Phase 1: Directory & DB Setup
-	nerdDir, err := i.runPhase1DirectorySetup(runner, result)
+	nerdDir, err := i.runPhase1DirectorySetup(ctx, runner, result)
 	if err != nil {
 		result.Failures = append(result.Failures, err.Error())
 		result.Duration = time.Since(startTime)

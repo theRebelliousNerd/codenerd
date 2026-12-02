@@ -40,11 +40,11 @@ func (i *Initializer) createAgentKnowledgeBase(ctx context.Context, kbPath strin
 	if err != nil {
 		return stats, fmt.Errorf("failed to open agent DB: %w", err)
 	}
-	if err := i.ensureEmbeddingEngine(); err != nil {
+	defer agentDB.Close()
+	if err := i.ensureEmbeddingEngine(ctx); err != nil {
 		return stats, err
 	}
 	agentDB.SetEmbeddingEngine(i.embedEngine)
-	defer agentDB.Close()
 
 	// In upgrade mode, get existing atoms for deduplication
 	var existingHashes map[string]bool

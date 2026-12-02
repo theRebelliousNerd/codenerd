@@ -219,3 +219,75 @@ func containsHelper(s, substr string) bool {
 	}
 	return false
 }
+
+func TestBackgroundObserverManager_RestartDiscardsOldPeriodicWork(t *testing.T) {
+	mgr := NewBackgroundObserverManager(nil)
+	t.Cleanup(mgr.Stop)
+	if err := mgr.Start(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.SendEvent(ObserverEvent{Type: EventTaskStarted})
+	mgr.Stop()
+	if err := mgr.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.periodicCheckDue() {
+		t.Fatal("idle new generation inherited an alignment check from the old one")
+	}
+	mgr.SendEvent(ObserverEvent{Type: EventTaskStarted})
+	if !mgr.periodicCheckDue() {
+		t.Fatal("new generation lost its own alignment trigger")
+	}
+}
+
+type observerEventHandler func(context.Context, ObserverEvent) (*ObserverAssessment, error)
+
+func (h observerEventHandler) HandleEvent(ctx context.Context, event ObserverEvent) (*ObserverAssessment, error) {
+	return h(ctx, event)
+}
+
+func TestBackgroundObserverManager_SnapshotsEventAndAssessment(t *testing.T) {
+	mgr := NewBackgroundObserverManager(nil)
+	if err := mgr.RegisterObserver("northstar"); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan struct{})
+	t.Cleanup(mgr.Stop)
+	mgr.SetNorthstarHandler(observerEventHandler(func(ctx context.Context, event ObserverEvent) (*ObserverAssessment, error) {
+		select {
+		case <-sent:
+			return &ObserverAssessment{Metadata: event.Details, Deviations: []string{"original"}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}))
+	mgr.AddCallback(func(assessment ObserverAssessment) {
+		assessment.Metadata["key"] = "callback"
+		assessment.Deviations[0] = "callback"
+	})
+	received := make(chan ObserverAssessment, 1)
+	mgr.AddCallback(func(assessment ObserverAssessment) { received <- assessment })
+	if err := mgr.Start(); err != nil {
+		t.Fatal(err)
+	}
+	details := map[string]string{"key": "original"}
+	mgr.SendEvent(ObserverEvent{Type: EventTaskStarted, Details: details})
+	details["key"] = "producer"
+	close(sent)
+
+	select {
+	case assessment := <-received:
+		if assessment.Metadata["key"] != "original" || assessment.Deviations[0] != "original" {
+			t.Fatalf("producer or callback rewrote the observer record: %+v", assessment)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("observer never delivered an assessment")
+	}
+	recent := mgr.GetRecentAssessments(1)
+	recent[0].Metadata["key"] = "reader"
+	recent[0].Deviations[0] = "reader"
+	last := mgr.GetLastAssessment("northstar")
+	if last == nil || last.Metadata["key"] != "original" || last.Deviations[0] != "original" {
+		t.Fatalf("reader rewrote the stored assessment: %+v", last)
+	}
+}

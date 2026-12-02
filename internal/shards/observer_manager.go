@@ -178,6 +178,7 @@ func (m *BackgroundObserverManager) Start() error {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.ctx = ctx
 	m.cancel = cancel
+	atomic.StoreInt64(&m.eventsSinceCheck, 0)
 	m.enabled = true
 	m.mu.Unlock()
 
@@ -288,6 +289,7 @@ func (m *BackgroundObserverManager) SendEvent(event ObserverEvent) {
 	}
 
 	event.Timestamp = time.Now()
+	event.Details = maps.Clone(event.Details)
 
 	select {
 	case m.eventChan <- event:
@@ -343,7 +345,9 @@ func (m *BackgroundObserverManager) GetRecentAssessments(limit int) []ObserverAs
 	start := max(len(m.assessmentBuffer)-limit, 0)
 
 	result := make([]ObserverAssessment, limit)
-	copy(result, m.assessmentBuffer[start:])
+	for i, assessment := range m.assessmentBuffer[start:] {
+		result[i] = cloneAssessment(assessment)
+	}
 	return result
 }
 
@@ -359,11 +363,15 @@ func (m *BackgroundObserverManager) GetLastAssessment(observerName string) *Obse
 	if !ok || state.LastAssessment == nil {
 		return nil
 	}
-	snapshot := *state.LastAssessment
-	snapshot.Deviations = slices.Clone(state.LastAssessment.Deviations)
-	snapshot.Suggestions = slices.Clone(state.LastAssessment.Suggestions)
-	snapshot.Metadata = maps.Clone(state.LastAssessment.Metadata)
+	snapshot := cloneAssessment(*state.LastAssessment)
 	return &snapshot
+}
+
+func cloneAssessment(assessment ObserverAssessment) ObserverAssessment {
+	assessment.Deviations = slices.Clone(assessment.Deviations)
+	assessment.Suggestions = slices.Clone(assessment.Suggestions)
+	assessment.Metadata = maps.Clone(assessment.Metadata)
+	return assessment
 }
 
 // eventLoop processes events and dispatches to observers.
@@ -590,6 +598,7 @@ func (m *BackgroundObserverManager) parseAssessment(observerName string, event O
 
 // recordAssessment stores an assessment and notifies callbacks.
 func (m *BackgroundObserverManager) recordAssessment(observerName string, assessment ObserverAssessment) {
+	assessment = cloneAssessment(assessment)
 	m.mu.Lock()
 
 	// Update observer state
@@ -612,7 +621,7 @@ func (m *BackgroundObserverManager) recordAssessment(observerName string, assess
 
 	// Notify callbacks
 	for _, cb := range callbacks {
-		cb(assessment)
+		cb(cloneAssessment(assessment))
 	}
 }
 

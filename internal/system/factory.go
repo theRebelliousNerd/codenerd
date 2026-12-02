@@ -495,8 +495,7 @@ type Cortex struct {
 	// commands hang after printing Result (DB close blocked / process stuck).
 	maintenanceCancel context.CancelFunc
 	// maintenanceDone is closed when the maintenance goroutine exits.
-	// Close waits on it (briefly) so LocalDB.Close does not race an in-flight
-	// MaintenanceCleanup against open SQLite statements on Windows.
+	// Close joins the loop before releasing any maintenance dependencies.
 	maintenanceDone <-chan struct{}
 
 	// sessionID is the process-unique session identity minted at boot (or
@@ -691,10 +690,6 @@ func (a *taskDelegatorAdapter) ExecuteObserved(ctx context.Context, intent strin
 // Overridable in tests.
 var maintenanceInterval = 30 * time.Minute
 
-// maintenanceStopWait bounds how long StartMaintenanceSchedule / Close wait
-// for the prior maintenance goroutine after cancel.
-const maintenanceStopWait = 2 * time.Second
-
 // StartMaintenanceSchedule launches a background goroutine that periodically
 // runs cold storage archival and cleanup. Call this once after boot.
 // Returns a cancel function to stop the maintenance loop.
@@ -779,13 +774,18 @@ func (c *Cortex) MCPStore() *mcp.MCPToolStore {
 }
 
 func (c *Cortex) StartMaintenanceSchedule(ctx context.Context) context.CancelFunc {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	if c.closed {
+		return func() {}
+	}
 	if c.LocalDB == nil {
 		logging.Get(logging.CategorySession).Warn("Maintenance schedule skipped: no LocalDB")
 		return func() {}
 	}
 
 	// Stop any prior schedule (idempotent re-entry).
-	c.stopMaintenanceSchedule(maintenanceStopWait)
+	c.stopMaintenanceSchedule()
 
 	mCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -807,8 +807,13 @@ func (c *Cortex) StartMaintenanceSchedule(ctx context.Context) context.CancelFun
 				logging.Get(logging.CategorySession).Info("Maintenance schedule stopped")
 				return
 			case <-ticker.C:
+				if mCtx.Err() != nil {
+					return
+				}
 				c.runMaintenance()
-				c.runEvolutionCycle(mCtx)
+				if mCtx.Err() == nil {
+					c.runEvolutionCycle(mCtx)
+				}
 			}
 		}
 	}()
@@ -817,32 +822,17 @@ func (c *Cortex) StartMaintenanceSchedule(ctx context.Context) context.CancelFun
 	return cancel
 }
 
-// stopMaintenanceSchedule cancels the background loop and waits briefly for
-// the goroutine to exit so callers can safely close LocalDB afterward.
-func (c *Cortex) stopMaintenanceSchedule(wait time.Duration) {
-	if c == nil {
-		return
-	}
+// stopMaintenanceSchedule joins the prior generation before replacing it or
+// closing its dependencies. Production callers hold closeMu.
+func (c *Cortex) stopMaintenanceSchedule() {
 	if c.maintenanceCancel != nil {
 		c.maintenanceCancel()
 		c.maintenanceCancel = nil
 	}
-	if c.maintenanceDone == nil {
-		return
-	}
-	if wait <= 0 {
+	if c.maintenanceDone != nil {
 		<-c.maintenanceDone
 		c.maintenanceDone = nil
-		return
 	}
-	select {
-	case <-c.maintenanceDone:
-	case <-time.After(wait):
-		logging.Get(logging.CategorySession).Warn(
-			"Maintenance goroutine did not exit within %v; continuing shutdown", wait,
-		)
-	}
-	c.maintenanceDone = nil
 }
 
 // maintenanceTestHook, when non-nil, is invoked instead of real LocalDB work.

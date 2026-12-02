@@ -540,3 +540,12 @@ func TestVerifyOutcome_VerdictDerivation(t *testing.T) {
 		})
 	}
 }
+
+func TestVerification_MissingCommandHasNoExitVerdict(t *testing.T) {
+	root := t.TempDir()
+	_, outcome, reason := runVerificationCommand(t.Context(), root, nil, 0,
+		filepath.Join(root, "unavailable-command"), nil, runVerificationProcess)
+	if outcome != VerifyIndeterminate || !strings.Contains(reason, "no exit verdict") {
+		t.Fatalf("outcome=%v reason=%q, want an indeterminate verification", outcome, reason)
+	}
+}

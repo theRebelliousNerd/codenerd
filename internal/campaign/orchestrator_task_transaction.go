@@ -128,7 +128,7 @@ func (o *Orchestrator) withTaskMutationSnapshot(task *Task, run func() (any, err
 		if snapshot.campaign == nil && snapshot.scopedTask != nil {
 			o.updateTaskStatus(snapshot.scopedTask, snapshot.scopedStatus)
 		}
-		logging.Campaign("Preserved verified partial batch writes (%d) for task %s across attempt boundary", len(rec.writes), taskIDOrUnknown(task))
+		logging.Campaign("Preserved partial batch writes (%d) for task %s across attempt boundary", len(rec.writes), taskIDOrUnknown(task))
 		return nil, err
 	}
 	return nil, o.undoFailedAttempt(task, snapshot, err)

@@ -69,11 +69,8 @@ func (c *Cortex) Close() error {
 		c.generatedExecutor = nil
 	}
 
-	// Stop maintenance BEFORE closing LocalDB — the loop calls
-	// LocalDB.MaintenanceCleanup and can block process exit if left running.
-	// Wait briefly for the goroutine so an in-flight cycle (if any) finishes
-	// before LocalDB.Close; cancel alone is not enough on Windows SQLite.
-	c.stopMaintenanceSchedule(maintenanceStopWait)
+	// Join maintenance before closing its database, usage, and prompt resources.
+	c.stopMaintenanceSchedule()
 
 	// Flush usage before anything heavier can fail or time out. Track only arms
 	// a debounce timer, so without this the last few turns of every session were
@@ -213,8 +210,7 @@ func (c *Cortex) Close() error {
 	}
 
 	// Before the JIT compiler: the evolver holds two SQLite handles under
-	// .nerd/ and a cycle may still be draining after stopMaintenanceSchedule
-	// returned on its timeout, which would keep those files locked on Windows.
+	// .nerd/ and can still have turn records queued.
 	//
 	// PromptEvolver.Close owns its ordering: it stops admission, cancels the
 	// running cycle, drains accepted turn records (bounded by its configured

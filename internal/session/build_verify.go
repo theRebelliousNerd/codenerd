@@ -81,7 +81,7 @@ type BuildVerification struct {
 	Duration time.Duration
 
 	// Outcome is the explicit verdict: passed, failed, skipped,
-	// indeterminate (budget exhausted), or canceled.
+	// indeterminate (no exit verdict), or canceled.
 	Outcome VerifyOutcome
 
 	// Command is the argv executed, for provenance. Nil when nothing ran.
@@ -228,12 +228,8 @@ func verifyBuild(ctx context.Context, workspace string, userCfg *config.UserConf
 		logging.Get(logging.CategorySession).Warn("build verification canceled: %s", reason)
 		return BuildVerification{Ran: len(out) > 0, Output: strings.TrimSpace(string(out)), Outcome: VerifyCanceled, Command: command, Reason: reason, Duration: elapsed}
 	default: // VerifyIndeterminate
-		// A timeout is not evidence the code is broken — but it is not
-		// evidence of recovery either. Report it as indeterminate with
-		// whatever the compiler had printed, so gates retain what they knew
-		// instead of minting a pass from silence.
 		logging.Get(logging.CategorySession).Warn(
-			"build verification timed out after %s; recovery not verified", buildVerifyTimeout)
+			"build verification indeterminate; recovery not verified: %s", reason)
 		return BuildVerification{Ran: true, Output: strings.TrimSpace(string(out)), Outcome: VerifyIndeterminate, Command: command, Reason: reason, Duration: elapsed}
 	}
 }
@@ -330,7 +326,7 @@ func (e *Executor) verifyAndRepairBuild(
 		// evidence of breakage. The turn completes unverified;
 		// closeChangeEvidence arbitrates the final workspace.
 		logging.Get(logging.CategorySession).Warn(
-			"Build verification timed out on the initial check; turn completes unverified")
+			"Initial build check produced no verdict; turn completes unverified")
 		return nil, nil, nil
 	}
 
@@ -453,7 +449,7 @@ func (e *Executor) verifyAndRepairTests(
 		// evidence of breakage. The turn completes unverified;
 		// closeChangeEvidence arbitrates the final workspace.
 		logging.Get(logging.CategorySession).Warn(
-			"Test verification timed out on the initial check; turn completes unverified")
+			"Initial test check produced no verdict; turn completes unverified")
 		return nil, nil, nil
 	}
 	// Passed, skipped, or a failure policy does not charge to the turn
@@ -1460,7 +1456,7 @@ func recheckUplift(ctx context.Context, workspace string, result *ExecutionResul
 	result.BuildCheck = build
 	if build.Verdict() == VerifyIndeterminate {
 		logging.Get(logging.CategorySession).Warn(
-			"Uplift build re-verification timed out; prior pass invalidated, recovery NOT verified")
+			"Uplift build re-verification produced no verdict; prior pass invalidated")
 	}
 	tests.Repair = inheritRepair(tests.Verdict(), result.TestCheck.Repair)
 	result.TestCheck = tests
@@ -1471,7 +1467,7 @@ func recheckUplift(ctx context.Context, workspace string, result *ExecutionResul
 	// above, so this is the test run's measurement.
 	if tests.Verdict() == VerifyIndeterminate || result.ImporterCheck.Verdict() == VerifyIndeterminate {
 		logging.Get(logging.CategorySession).Warn(
-			"Uplift test re-verification timed out; prior pass invalidated, recovery NOT verified")
+			"Uplift test re-verification produced no verdict; prior pass invalidated")
 	}
 	return nil
 }

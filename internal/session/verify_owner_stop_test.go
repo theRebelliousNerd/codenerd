@@ -67,3 +67,20 @@ func TestVerification_ParentDeadlineAloneDoesNotStopIt(t *testing.T) {
 		t.Fatalf("outcome = %v (%s), want passed: a soft deadline does not abort verification", outcome, reason)
 	}
 }
+
+func TestVerification_StoppedOwnerNeverStartsAfterSoftDeadline(t *testing.T) {
+	owner, stopOwner := context.WithCancel(t.Context())
+	timed, release := context.WithDeadline(owner, time.Now().Add(-time.Second))
+	defer release()
+	stopOwner()
+
+	called := false
+	runner := func(context.Context, string, []string, string, []string) ([]byte, error) {
+		called = true
+		return nil, nil
+	}
+	_, outcome, reason := runVerificationCommand(ownerstop.With(timed, owner), t.TempDir(), nil, 0, "go", []string{"build"}, runner)
+	if outcome != VerifyCanceled || called {
+		t.Fatalf("outcome=%v reason=%q runner invoked=%v", outcome, reason, called)
+	}
+}

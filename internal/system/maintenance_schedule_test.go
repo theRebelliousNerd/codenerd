@@ -3,6 +3,7 @@ package system
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestStartMaintenanceSchedule_NoImmediateRunAndFastCancel(t *testing.T) {
 	}
 
 	// Close path: cancel + wait must be fast with no in-flight work.
-	c.stopMaintenanceSchedule(maintenanceStopWait)
+	c.stopMaintenanceSchedule()
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("stopMaintenanceSchedule too slow for idle loop: %v", elapsed)
 	}
@@ -128,5 +129,54 @@ func TestCortexClose_CancelsMaintenance(t *testing.T) {
 	// Second Close on already-torn-down cortex must be safe.
 	if err := c.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestCortexClose_JoinsActiveMaintenanceAndRejectsRestart(t *testing.T) {
+	db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "active.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldInterval, oldHook := maintenanceInterval, maintenanceTestHook
+	maintenanceInterval = time.Millisecond
+	started, release := make(chan struct{}), make(chan struct{})
+	var enter, unblock sync.Once
+	unblockCycle := func() { unblock.Do(func() { close(release) }) }
+	maintenanceTestHook = func() {
+		enter.Do(func() { close(started) })
+		<-release
+	}
+	c := &Cortex{LocalDB: db}
+	t.Cleanup(func() {
+		unblockCycle()
+		_ = c.Close()
+		maintenanceInterval, maintenanceTestHook = oldInterval, oldHook
+	})
+	c.StartMaintenanceSchedule(t.Context())
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("maintenance did not start")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned before the active maintenance cycle released its resources: %v", err)
+	case <-time.After(2200 * time.Millisecond):
+	}
+	unblockCycle()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close did not finish after maintenance drained")
+	}
+	c.StartMaintenanceSchedule(t.Context())()
+	if c.maintenanceDone != nil {
+		t.Fatal("maintenance started after Cortex closed")
 	}
 }

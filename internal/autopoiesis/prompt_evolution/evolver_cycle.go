@@ -51,6 +51,9 @@ func (pe *PromptEvolver) RunEvolutionCycle(ctx context.Context) (*EvolutionResul
 	defer release()
 	pe.cycleMu.Lock()
 	defer pe.cycleMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	timer := logging.StartTimer(logging.CategoryAutopoiesis, "PromptEvolver.RunEvolutionCycle")
 	defer timer.Stop()
@@ -76,12 +79,10 @@ func (pe *PromptEvolver) RunEvolutionCycle(ctx context.Context) (*EvolutionResul
 		return result, err
 	}
 	groups := orderGroupsOldestFirst(grouped)
-	result.GroupsProcessed = len(groups)
 
 	// 3. Buy generation for groups while the budget lasts.
 	for i, group := range groups {
 		if ctx.Err() != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("cycle canceled: %v", ctx.Err()))
 			result.GroupsDeferred += len(groups) - i
 			break
 		}
@@ -89,27 +90,36 @@ func (pe *PromptEvolver) RunEvolutionCycle(ctx context.Context) (*EvolutionResul
 			result.GroupsDeferred += len(groups) - i
 			break
 		}
+		result.GroupsProcessed++
 		pe.generateForGroup(ctx, cycleID, cfg, group, &budget, result)
 	}
 
 	// 4. Opt-in auto-promotion over ledger-derived counts.
-	if cfg.AutoPromote {
+	if cfg.AutoPromote && ctx.Err() == nil {
 		held := pe.promotionHolds(ctx)
 		pe.mu.Lock()
-		pending, promoted := pe.autoPromoteAtoms(held)
-		pe.mu.Unlock()
-		result.AtomsPromoted = promoted
-		firePromotions(pending)
-		if promoted > 0 {
-			pe.publishTrials()
+		if ctx.Err() == nil {
+			pending, promoted := pe.autoPromoteAtoms(held)
+			pe.mu.Unlock()
+			result.AtomsPromoted = promoted
+			firePromotions(pending)
+			if promoted > 0 {
+				pe.publishTrials()
+			}
+		} else {
+			pe.mu.Unlock()
 		}
 	}
 
+	cycleErr := ctx.Err()
+	if cycleErr != nil {
+		result.Errors = append(result.Errors, fmt.Sprintf("cycle canceled: %v", cycleErr))
+	}
 	pe.finishCycle(result, start, len(result.Errors) == 0)
 	logging.Autopoiesis("Evolution cycle %s complete: failures=%d atoms=%d discarded=%d deferred=%d promoted=%d duration=%v",
 		cycleID, result.FailuresAnalyzed, result.AtomsGenerated, result.AtomsDiscarded, result.GroupsDeferred,
 		result.AtomsPromoted, result.Duration)
-	return result, nil
+	return result, cycleErr
 }
 
 func (pe *PromptEvolver) finishCycle(result *EvolutionResult, start time.Time, ok bool) {
