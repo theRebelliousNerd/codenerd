@@ -32,15 +32,15 @@ func TestWriteFile_ShouldReplaceTheInodeRatherThanTruncate(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o644); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	before, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat before: %v", err)
-	}
 	oldHandle, err := Open(path)
 	if err != nil {
 		t.Fatalf("open before: %v", err)
 	}
 	defer oldHandle.Close()
+	before, err := oldHandle.Stat()
+	if err != nil {
+		t.Fatalf("stat original handle: %v", err)
+	}
 
 	// Deliberately larger than the original: a truncate-then-write that fails
 	// midway cannot fit what it just destroyed.
@@ -53,12 +53,8 @@ func TestWriteFile_ShouldReplaceTheInodeRatherThanTruncate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat after: %v", err)
 	}
-	// ReplaceFileW preserves file identity by design, so the inode proxy does
-	// not hold on Windows while the guarantee still does.
-	if runtime.GOOS != "windows" {
-		if os.SameFile(before, after) {
-			t.Error("wrote through the existing file; a partial write would have destroyed the only copy")
-		}
+	if os.SameFile(before, after) {
+		t.Error("replacement retained the old file identity")
 	}
 
 	buf := make([]byte, 8192)
@@ -104,14 +100,8 @@ func TestWriteFile_ShouldLeaveNoTempFiles(t *testing.T) {
 	}
 }
 
-// TestWriteFile_WhenWritersRaceOnOnePath_ShouldNotInterleave pins two things.
-// The unique temp name per call is what stops interleaving, and would do so
-// with no lock at all. The per-path stripe lock is what makes every writer
-// SUCCEED: without it, on Windows, sixteen concurrent ReplaceFileW calls on one
-// path race for the destination and, once the machine is loaded, the losers'
-// retry windows close before the winner's handles do — a correct write is
-// reported as failed and its temp file outlives the report. So no writer may
-// fail here, and nothing may be left in the directory.
+// Concurrent callers must each publish a whole generation through a private
+// temp file. No completed caller may leave a staging file behind.
 func TestWriteFile_WhenWritersRaceOnOnePath_ShouldNotInterleave(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "doc.json")
@@ -139,14 +129,6 @@ func TestWriteFile_WhenWritersRaceOnOnePath_ShouldNotInterleave(t *testing.T) {
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		// A MISSING file here is the worst outcome this package can produce and
-		// the least likely to be noticed, because the next writer just creates
-		// it again. It caught a real one on Windows: replaceExisting used to
-		// pick between MoveFileEx and ReplaceFileW by stat'ing the destination,
-		// which is stale the instant it returns, so racing writers ran both
-		// mechanisms against one path at once -- and ReplaceFileW is
-		// delete-then-rename inside, so one interleaving removed the file and
-		// could not put anything back.
 		t.Fatalf("no file at all after %d racing writers: %v", 16, err)
 	}
 	var got map[string]any
@@ -802,7 +784,7 @@ func TestRemoveTemp_PreservesNonEmptyDirectory(t *testing.T) {
 func TestWriteFile_PreservesHardLinkedOriginal(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
-		t.Skip("pins POSIX hard-link identity; Windows uses ReplaceFileW")
+		t.Skip("pins POSIX hard-link identity")
 	}
 	tests := []struct {
 		name  string

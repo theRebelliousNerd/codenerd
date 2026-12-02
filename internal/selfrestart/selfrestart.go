@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"codenerd/internal/atomicfile"
+	"codenerd/internal/filelock"
 )
 
 // RestoreFlag is the command-line flag that names a restore file.
@@ -191,16 +192,20 @@ func WriteState(dir string, st State) (string, error) {
 	return path, nil
 }
 
-// ReadState reads a restore file and removes it: a restore applies once.
+// ReadState claims a restore file before opening it. The move is within the
+// original directory's volume, and only its winner can resume that handover.
 func ReadState(path string) (State, error) {
-	data, err := os.ReadFile(path)
+	claimed, err := claimRestoreFile(path)
 	if err != nil {
-		return State{}, fmt.Errorf("read restore file: %w", err)
+		return State{}, err
 	}
-	// Removal claims this handover. Concurrent readers may have read the
-	// same bytes, but only the one that retires the file can resume its work.
-	if err := os.Remove(path); err != nil {
-		return State{}, fmt.Errorf("consume restore file: %w", err)
+	defer os.Remove(filepath.Dir(claimed)) // keep recoverable bytes on a failed read
+	data, err := os.ReadFile(claimed)
+	if err != nil {
+		return State{}, fmt.Errorf("read claimed restore file: %w", err)
+	}
+	if err := os.Remove(claimed); err != nil {
+		return State{}, fmt.Errorf("consume claimed restore file: %w", err)
 	}
 	var st State
 	if err := json.Unmarshal(data, &st); err != nil {
@@ -210,6 +215,35 @@ func ReadState(path string) (State, error) {
 		return State{}, fmt.Errorf("restore file version %d, this build reads %d", st.Version, stateVersion)
 	}
 	return st, nil
+}
+
+func claimRestoreFile(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("read restore file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("restore path %s is not a regular file", path)
+	}
+	dir := filepath.Dir(path)
+	// Windows moves through a file handle. Serialize claiming the source
+	// name so two processes cannot race open handles to the same generation.
+	// The persistent marker is shared even when a caller uses a directory alias.
+	lock, err := filelock.Acquire(filepath.Join(dir, ".restore.lock"))
+	if err != nil {
+		return "", fmt.Errorf("lock restore claim: %w", err)
+	}
+	defer lock.Release()
+	claimDir, err := os.MkdirTemp(dir, ".restore-claim-*")
+	if err != nil {
+		return "", fmt.Errorf("prepare restore claim: %w", err)
+	}
+	claimed := filepath.Join(claimDir, filepath.Base(path))
+	if err := os.Rename(path, claimed); err != nil {
+		_ = os.Remove(claimDir)
+		return "", fmt.Errorf("claim restore file: %w", err)
+	}
+	return claimed, nil
 }
 
 // RestoreArgs is args with the restore flag naming path, replacing any

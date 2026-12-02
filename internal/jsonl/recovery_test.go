@@ -155,3 +155,17 @@ func TestRelativeAppenderStaysInOriginalDirectory(t *testing.T) {
 	assertRecords(t, filepath.Join(original, "history.jsonl"), 0, 1, 2)
 	assertRecords(t, filepath.Join(next, "history.jsonl"), 0)
 }
+
+func TestReadMissingLogWithDirectoryChainAndFileAncestor(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "existing-file")
+	if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if records, damaged, err := Read[rec](filepath.Join(root, "missing", "nested", "data.jsonl")); err != nil || len(records) != 0 || damaged != 0 {
+		t.Fatalf("missing directory-only chain: records %v, damaged %d, error %v", records, damaged, err)
+	}
+	if _, _, err := Read[rec](filepath.Join(file, "missing", "nested", "data.jsonl")); err == nil {
+		t.Fatal("a non-directory ancestor was treated as an empty log")
+	}
+}

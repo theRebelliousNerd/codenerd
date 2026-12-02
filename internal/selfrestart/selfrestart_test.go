@@ -720,3 +720,24 @@ func TestRestartRefusesAReplacementAfterTheCandidateSettles(t *testing.T) {
 		t.Fatalf("refused handover left a restore file: %v, %v", entries, err)
 	}
 }
+
+func TestReadStateRejectsDirectoryWithoutMovingItsContents(t *testing.T) {
+	parent := t.TempDir()
+	path := filepath.Join(parent, "restore.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(path, "keep")
+	if err := os.WriteFile(child, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadState(path); err == nil {
+		t.Fatal("directory consumed as restore file")
+	}
+	if body, err := os.ReadFile(child); err != nil || string(body) != "original" {
+		t.Fatalf("refused restore moved directory contents: %q, %v", body, err)
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 1 || entries[0].Name() != "restore.json" {
+		t.Fatalf("refused restore left a staging entry: %v, %v", entries, err)
+	}
+}

@@ -55,13 +55,8 @@
 // A reader that reaches for os.Open instead makes every atomic write to that
 // path fail for as long as it lives.
 //
-// That half was built and then not connected, which cost six packages failing
-// on the Windows runner while Linux stayed green — including internal/jsonl,
-// whose rotation comment explains at length that it uses atomicfile.Replace so
-// a reader cannot break rotation, immediately above a reader of its own logs
-// calling os.Open. See replace_windows.go for the two further Windows
-// behaviours that had to be handled: a destination carrying the read-only
-// attribute, and transient sharing violations under contention.
+// Staged Windows writes use Go's handle-relative rename so an open reader
+// can finish its old generation without exposing a gap at the destination.
 package atomicfile
 
 import (
@@ -82,24 +77,9 @@ import (
 // the machine is busy, not in our retries.
 const removeTempBudget = time.Second
 
-// removeTemp deletes a temp file this package created, retrying briefly.
-//
-// A plain os.Remove is enough on POSIX and not quite enough on Windows, where
-// a failed ReplaceFileW can still have the replacement file open for a moment
-// afterwards and deleting an open file is refused outright. Sixteen writers
-// racing on one path left temp files behind for exactly that reason — the
-// write correctly reported its failure and the debris outlived it, in the
-// directory the caller is watching, which is the one place this package
-// promises not to leave anything.
-//
-// Best effort by design: it returns nothing, because every caller is already
-// on a failure path and has a better error to report than this one.
+// removeTemp deletes a staging file this package created. On Windows an
+// unrelated handle can briefly prevent deletion after a failed write.
 func removeTemp(path string) {
-	// Ten attempts over a quarter second was enough on an idle runner and not
-	// under load: with the full suite saturating the machine, the handle a
-	// failed ReplaceFileW leaves behind outlived that window and the debris
-	// stayed. A second of waiting only ever happens on a path that has already
-	// failed, so it costs nothing in the normal case.
 	deadline := time.Now().Add(removeTempBudget)
 	backoff := time.Millisecond
 	for {
@@ -118,14 +98,9 @@ func removeTemp(path string) {
 
 // pathLocks serialises this process's writers on one destination.
 //
-// The unique temp name is what stops two writers interleaving into one file;
-// it is not what stops them contending for the rename. On Windows every
-// concurrent ReplaceFileW on one path but the winner gets a sharing violation,
-// and under load the retry window can close before the winner's handles do —
-// the losers then fail a write that had nothing wrong with it and leave their
-// temp files behind. Contention inside one process is self-inflicted, so it is
-// removed here; the retries in replace_windows.go remain for contention with
-// other processes, which no lock of ours can see.
+// Unique temp names prevent writers from interleaving their staged bytes.
+// The destination stripe also serializes in-process publication. Windows
+// retries remain bounded for transient contention from other processes.
 //
 // Striped rather than per-path so a long-lived agent that writes thousands of
 // distinct files does not grow a lock map without bound. A collision between

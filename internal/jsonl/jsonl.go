@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"codenerd/internal/atomicfile"
 	"codenerd/internal/filelock"
@@ -285,8 +286,13 @@ type generation struct {
 func openSnapshot(path string) ([]generation, error) {
 	marker := path + ".lock"
 	lock, err := filelock.AcquireExisting(marker)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if err := checkSnapshotParents(path); err != nil {
+			return nil, err
+		}
 	}
 	files, err := snapshotFiles(path)
 	if lock != nil {
@@ -301,6 +307,26 @@ func openSnapshot(path string) ([]generation, error) {
 		}
 	}
 	return files, err
+}
+
+// Windows reports a path below a file as missing. Verify the nearest
+// existing ancestor before treating a missing lock/generation as an empty log.
+func checkSnapshotParents(path string) error {
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return &os.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
+			}
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if filepath.Dir(dir) == dir {
+			return nil
+		}
+	}
 }
 
 func snapshotFiles(path string) ([]generation, error) {
