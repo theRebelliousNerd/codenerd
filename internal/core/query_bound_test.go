@@ -155,3 +155,56 @@ func TestBoundRows_FallsBackToAnExactFilter(t *testing.T) {
 		t.Fatalf("one public symbol was asserted, the index returns %d", len(public))
 	}
 }
+
+func TestBoundQueriesDoNotBroadenInvalidPositions(t *testing.T) {
+	k := boundQueryKernel(t, 12)
+	cortex := NewCortexKernel("core")
+	if err := cortex.RegisterShard(&KernelShard{
+		domain: "core", kernel: k, ownedPredicates: map[string]bool{"dependency_link": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bare := barePredicateQuerier{rows: map[string][]Fact{
+		"dependency_link": {{Predicate: "dependency_link", Args: []any{"file", "p", "q"}}},
+	}}
+	for _, tc := range []struct {
+		name  string
+		query func(map[int]any) ([]Fact, error)
+	}{
+		{"real", func(bound map[int]any) ([]Fact, error) { return k.QueryBound("dependency_link", 3, bound) }},
+		{"cortex", func(bound map[int]any) ([]Fact, error) { return cortex.QueryBound("dependency_link", 3, bound) }},
+		{"fallback", func(bound map[int]any) ([]Fact, error) { return BoundRows(bare, "dependency_link", 3, bound) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := tc.query(nil)
+			if err != nil || len(rows) == 0 {
+				t.Fatalf("unbound query returned %d rows, err %v", len(rows), err)
+			}
+			for _, pos := range []int{-1, 3} {
+				rows, err := tc.query(map[int]any{pos: "missing"})
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("binding position %d gave %d rows, err %v", pos, len(rows), err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkBareQueryCallback(b *testing.B) {
+	k := boundQueryKernel(b, 1)
+	rows := 0
+	cb := func(Fact) error {
+		rows++
+		return nil
+	}
+	if err := k.QueryCallback("dependency_link", cb); err != nil || rows != 1 {
+		b.Fatalf("warmup got %d rows, err %v", rows, err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		rows = 0
+		if err := k.QueryCallback("dependency_link", cb); err != nil || rows != 1 {
+			b.Fatalf("got %d rows, err %v", rows, err)
+		}
+	}
+}

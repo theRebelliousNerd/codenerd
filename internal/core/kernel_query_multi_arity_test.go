@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -72,7 +73,7 @@ func TestQueryCallbackAndQueryAllAgreeAcrossArities(t *testing.T) {
 
 	facts := []Fact{
 		{Predicate: "multi_arity_probe2", Args: []any{"x"}},
-		{Predicate: "multi_arity_probe2", Args: []any{"y"}},
+		{Predicate: "multi_arity_probe2", Args: []any{"y", "value"}},
 	}
 	require.NoError(t, k.LoadFacts(facts))
 	expected := len(facts)
@@ -96,4 +97,13 @@ func TestQueryCallbackAndQueryAllAgreeAcrossArities(t *testing.T) {
 			t.Fatalf("iteration %d: QueryCallback %d vs expected %d", i, cbCount, expected)
 		}
 	}
+
+	stop := errors.New("stop streaming")
+	calls := 0
+	err := k.QueryCallback("multi_arity_probe2", func(Fact) error {
+		calls++
+		return stop
+	})
+	require.ErrorIs(t, err, stop)
+	require.Equal(t, 1, calls)
 }

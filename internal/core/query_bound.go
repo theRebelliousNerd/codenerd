@@ -38,14 +38,32 @@ func BoundQuery(pred string, arity int, bound map[int]any) string {
 	return b.String()
 }
 
+func validBoundPositions(arity int, bound map[int]any) bool {
+	if arity < 0 {
+		return false
+	}
+	for pos := range bound {
+		if pos < 0 || pos >= arity {
+			return false
+		}
+	}
+	return true
+}
+
 // QueryBound answers BoundQuery(pred, arity, bound) from the store's argument
-// index.
+// index. Bindings outside the requested arity yield no rows.
 func (k *RealKernel) QueryBound(pred string, arity int, bound map[int]any) ([]Fact, error) {
+	if !validBoundPositions(arity, bound) {
+		return nil, nil
+	}
 	return k.Query(BoundQuery(pred, arity, bound))
 }
 
 // QueryBound routes the bound query as Query routes its predicate.
 func (c *CortexKernel) QueryBound(pred string, arity int, bound map[int]any) ([]types.Fact, error) {
+	if !validBoundPositions(arity, bound) {
+		return nil, nil
+	}
 	return c.Query(BoundQuery(pred, arity, bound))
 }
 
@@ -59,6 +77,9 @@ func (c *CortexKernel) QueryBound(pred string, arity int, bound map[int]any) ([]
 func BoundRows(q interface {
 	Query(predicate string) ([]Fact, error)
 }, pred string, arity int, bound map[int]any) ([]Fact, error) {
+	if !validBoundPositions(arity, bound) {
+		return nil, nil
+	}
 	if indexed, ok := q.(interface {
 		QueryBound(pred string, arity int, bound map[int]any) ([]Fact, error)
 	}); ok {
@@ -75,9 +96,6 @@ rows:
 			continue
 		}
 		for pos, want := range bound {
-			if pos < 0 || pos >= arity {
-				continue rows
-			}
 			var w string
 			switch v := want.(type) {
 			case MangleAtom:

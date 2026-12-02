@@ -407,18 +407,29 @@ func (k *RealKernel) QueryCallback(predicate string, cb func(Fact) error) error 
 			}
 		}
 	} else {
-		for pred := range k.programInfo.Decls {
-			if pred.Symbol == predicateName {
-				predicateFound = true
-				err := k.store.GetFacts(ast.NewQuery(pred), func(a ast.Atom) error {
-					fact := atomToFact(a)
-					if err := cb(fact); err != nil {
+		stream := func(pred ast.PredicateSym) error {
+			predicateFound = true
+			return k.store.GetFacts(ast.NewQuery(pred), func(a ast.Atom) error {
+				if err := cb(atomToFact(a)); err != nil {
+					return err
+				}
+				count++
+				return nil
+			})
+		}
+		if k.sandbox {
+			for pred := range k.programInfo.Decls {
+				if pred.Symbol == predicateName {
+					if err := stream(pred); err != nil {
+						timer.Stop()
 						return err
 					}
-					count++
-					return nil
-				})
-				if err != nil {
+				}
+			}
+		} else {
+			declSyms, _ := declSymsForBareQuery(k.programInfo, predicateName)
+			for _, pred := range declSyms {
+				if err := stream(pred); err != nil {
 					timer.Stop()
 					return err
 				}

@@ -211,6 +211,9 @@ checks before their behavioral acceptance is established.
 - `Query` (`kernel_query.go:24-142`) is the basic ask; `QueryWithBindings`
   (`kernel_query.go:145-246`) carries bindings in, and `QueryCallback`
   (`kernel_query.go:249-362`) streams results instead of collecting them.
+  Bare `Query` and `QueryCallback` reuse the declaration index of each
+  immutable program across all declared arities. Sandbox kernels scan
+  their own declarations. Streaming stops at the first callback error.
 - Bulk and derived reads bypass the single-question path: `QueryAll`
   (`kernel_facts.go:791-851`) and `GetDerivedFacts`
   (`kernel_facts.go:1083-1134`).
@@ -350,6 +353,8 @@ predicate's rows whose string arguments at given positions equal given values;
 the kernel answers it from the store's argument index. Callers that want one
 file's or one symbol's rows of a world-sized relation use it instead of
 copying the relation.
+  An invalid binding position (outside the requested arity) yields no rows
+  for both indexed queries and host-side filtering.
 
 `RuntimeMemory` (`internal/core/limits.go:120`) reads heap-object and
 runtime-mapped bytes from `runtime/metrics`, which does not stop the world; the
