@@ -147,18 +147,17 @@ func TestRotationDropsOnlyTheOldestGeneration(t *testing.T) {
 	}
 	_ = a.Close()
 
-	// Exactly two files: the live one and one backup. A third would mean the
-	// bound is not a bound.
+	// Two data files and the shared, non-data lock marker.
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
 	}
-	if len(entries) != 2 {
+	if len(entries) != 3 {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		t.Fatalf("log files = %v, want exactly the live log and one backup", names)
+		t.Fatalf("log files = %v, want exactly the live log, one backup and the lock marker", names)
 	}
 }
 
@@ -266,16 +265,16 @@ func TestReadPreservesGenerationPrefixes(t *testing.T) {
 			wantTruncated: 1,
 		},
 		{
-			name:          "both damaged generations stop at their first bad record",
+			name:          "both damaged generations retain valid later lines",
 			backup:        "{\"n\":1}\ninvalid\n{\"n\":2}\n",
 			live:          "{\"n\":3}\ninvalid\n{\"n\":4}\n",
-			want:          []rec{{N: 1}, {N: 3}},
+			want:          []rec{{N: 1}, {N: 2}, {N: 3}, {N: 4}},
 			wantTruncated: 2,
 		},
 		{
-			name:          "type mismatch preserves only the valid prefix",
+			name:          "type mismatch skips only its own line",
 			live:          "{\"n\":1}\n{\"n\":\"wrong type\"}\n{\"n\":2}\n",
-			want:          []rec{{N: 1}},
+			want:          []rec{{N: 1}, {N: 2}},
 			wantTruncated: 1,
 		},
 	}

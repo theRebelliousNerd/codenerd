@@ -90,7 +90,7 @@ func (s *FileSink) Close() error {
 
 // ReadReceiptLog reads receipts from a JSONL log, oldest first, including the
 // rotated generation when present. The second return is how many generations
-// ended on a truncated line.
+// contained malformed records.
 func ReadReceiptLog(path string) ([]Receipt, int, error) {
 	return jsonl.Read[Receipt](path)
 }

@@ -112,12 +112,12 @@ func (r *CoUseRecorder) appendToLog(atoms []string, outcome Outcome) {
 //
 // The replayed recorder is settled by construction: every record in the log was
 // written at Settle, so there is nothing pending and nothing to wait for. It
-// reports the number of generations that ended on a truncated line so a reader
+// reports the number of generations that contained malformed records so a reader
 // can tell a short sample from a damaged one.
 func LoadSelections(path string) (*CoUseRecorder, int, error) {
-	records, truncated, err := jsonl.Read[SelectionRecord](path)
+	records, damaged, err := jsonl.Read[SelectionRecord](path)
 	if err != nil {
-		return nil, truncated, err
+		return nil, damaged, err
 	}
 
 	rec := NewCoUseRecorder()
@@ -144,5 +144,5 @@ func LoadSelections(path string) (*CoUseRecorder, int, error) {
 		rec.Observe(turnID, ids)
 		rec.Settle(turnID, record.Outcome)
 	}
-	return rec, truncated, nil
+	return rec, damaged, nil
 }

@@ -391,14 +391,7 @@ func TestMeterExplainsAnEmptyWorkspace(t *testing.T) {
 	}
 }
 
-// The other half of TestMeterExplainsAnEmptyWorkspace, and the half that was
-// wrong. A log whose FIRST record will not decode yields zero receipts, and the
-// empty check ran before the truncation check, so a full log of unreadable
-// records reported "run an agent session in this workspace first" -- the one
-// case where that advice is certainly useless, because the sessions ran.
-//
-// The realistic cause is a schema change between binary versions, which is
-// exactly when an operator most needs to be told it is a parse problem.
+// Distinguish a log with incompatible records from an empty workspace.
 func TestMeterDistinguishesAnUnreadableLogFromAnAbsentOne(t *testing.T) {
 	root := t.TempDir()
 	prev := meterWorkspace
@@ -410,10 +403,7 @@ func TestMeterDistinguishesAnUnreadableLogFromAnAbsentOne(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	// One field of the wrong shape on the first line, then perfectly good
-	// records behind it that the stream decoder can never reach.
-	body := `{"purpose":"/reasoning","estimated":{"confidence":{"source":"x"}}}` + "\n" +
-		`{"purpose":"/reasoning","actual":{"input_tokens":10,"calls":1}}` + "\n"
+	body := `{"purpose":"/reasoning","estimated":{"confidence":{"source":"x"}}}` + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatalf("write log: %v", err)
 	}
@@ -436,30 +426,22 @@ func TestMeterDistinguishesAnUnreadableLogFromAnAbsentOne(t *testing.T) {
 	}
 }
 
-// emptyLogError's two branches turn on the truncation count, so the reader
-// contract it depends on is pinned here rather than assumed: a malformed first
-// record must yield zero records AND a non-zero truncation count. If the reader
-// ever started skipping bad lines instead of stopping, the two cases would
-// become indistinguishable again with nothing failing.
-func TestReaderReportsTruncationWhenTheFirstRecordIsBad(t *testing.T) {
+// An unreadable log must be distinguishable from an absent one.
+func TestReaderReportsDamageWhenNoRecordIsReadable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipts.jsonl")
 	if err := os.WriteFile(path, []byte("{not json at all\n"), 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	recs, truncated, err := broker.ReadReceiptLog(path)
+	recs, damaged, err := broker.ReadReceiptLog(path)
 	if err != nil {
 		t.Fatalf("ReadReceiptLog: %v", err)
 	}
-	if len(recs) != 0 {
-		t.Errorf("got %d records from a log with one malformed line", len(recs))
-	}
-	if truncated == 0 {
-		t.Error("truncation not reported for a malformed first record; " +
-			"emptyLogError can no longer tell an unreadable log from an absent one")
+	if len(recs) != 0 || damaged != 1 {
+		t.Errorf("got %d records and %d damaged generations, want 0 records and 1 damaged generation", len(recs), damaged)
 	}
 }
 
-func TestMeterToleratesATruncatedLog(t *testing.T) {
+func TestMeterRecoversRecordsAfterADamagedLine(t *testing.T) {
 	root := meterFixture(t)
 	meterJSON = true
 
@@ -468,7 +450,7 @@ func TestMeterToleratesATruncatedLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open for corruption: %v", err)
 	}
-	if _, err := f.WriteString(`{"purpose":"session","prov`); err != nil {
+	if _, err := f.WriteString("{\"purpose\":\"session\",\"prov\n" + `{"purpose":"/reasoning","actual":{"input_tokens":10,"calls":1}}` + "\n"); err != nil {
 		t.Fatalf("write partial: %v", err)
 	}
 	_ = f.Close()
@@ -478,8 +460,8 @@ func TestMeterToleratesATruncatedLog(t *testing.T) {
 	if err := json.Unmarshal([]byte(runMeter(t)), &s); err != nil {
 		t.Fatalf("decode after truncation: %v", err)
 	}
-	if s.Receipts != 9 {
-		t.Fatalf("receipts = %d, want the 9 complete records before the cut", s.Receipts)
+	if s.Receipts != 10 {
+		t.Fatalf("receipts = %d, want all 10 complete records", s.Receipts)
 	}
 }
 
