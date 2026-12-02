@@ -54,7 +54,7 @@ cmd/nerd/
 
 `factsnap` types and vars: `Codec`, `Options`, `ErrIntegrity`.
 
-`factsnap` funcs: `WritePath`, `Read`, `Verify`, `HasSidecar`, `CodecName` (2026-09-25: `Write`/`WriteCodec`/`WriteOptions`/`CanonicalPath` moved to tests, `LegacyJSON` removed).
+`factsnap` funcs: `WritePath`, `Read`, `VerifyWithSidecar`, `HasSidecar`, `CodecName` (2026-09-25: `Write`/`WriteCodec`/`WriteOptions`/`CanonicalPath` moved to tests, `LegacyJSON` removed).
 
 `snapshot` constants and types: `DirName`, `Entry`, `PredicateCount`.
 

@@ -45,9 +45,9 @@ Match with `errors.Is`.
 | Signature | Location | Notes |
 |-----------|----------|-------|
 | `WritePath(path string, facts []types.Fact, opts Options) (string, error)` | `factsnap.go:120` | returns the file actually written; use this when reporting a location |
-| `Read(path string) ([]types.Fact, error)` | `factsnap.go:299` | verifies sidecar, then suffix + magic-byte detection |
-| `Verify(path string) error` | `factsnap.go` | nil when no sidecar exists; `snapshot.Verify` (below) is the operator form, which refuses a missing sidecar |
-| `HasSidecar(path string) bool` | `factsnap.go:350` | |
+| `Read(path string) ([]types.Fact, error)` | `factsnap.go:314` | verifies sidecar, then suffix + magic-byte detection |
+| `VerifyWithSidecar(path string) (bool, error)` | `factsnap.go:384` | checks the snapshot bytes and reports whether that generation has a checksum; returns false with no error if the checksum is absent |
+| `HasSidecar(path string) bool` | `factsnap.go:430` | checks whether a sidecar exists |
 | `CodecName(c Codec) string` | `factsnap.go:281` | `"gzip"`, `"zstd"`, `"auto"`, `"json"` |
 
 Empty `facts` is allowed and round-trips to an empty slice.
@@ -169,5 +169,5 @@ if err == nil {
   (`factsnap/writers_test.go`) with `CanonicalPath`; `LegacyJSON` was removed
   because `Read` already decodes a `.json` snapshot.
 - `snapshot.Verify(root, ref) (string, error)` resolves a reference and checks
-  it against its sidecar without decoding it; `ErrNoSidecar` when there is no
-  sidecar. Backs `nerd snapshot verify`.
+  its bytes with `factsnap.VerifyWithSidecar`. It returns `ErrNoSidecar` when
+  no checksum is present and backs `nerd snapshot verify`.

@@ -130,8 +130,8 @@ func TestWrite_WhenDefaultOptions_ShouldEmitSha256Sidecar(t *testing.T) {
 	if len(fields) != 2 || len(fields[0]) != 64 || fields[1] != filepath.Base(path) {
 		t.Fatalf("sidecar not sha256sum-shaped: %q", string(raw))
 	}
-	if err := Verify(path); err != nil {
-		t.Fatalf("Verify: %v", err)
+	if present, err := VerifyWithSidecar(path); err != nil || !present {
+		t.Fatalf("VerifyWithSidecar = %v, %v; want true, nil", present, err)
 	}
 }
 
@@ -415,7 +415,7 @@ func TestNameConstant_WhenRoundTripped_ShouldStayMangleAtom(t *testing.T) {
 	}
 }
 
-func TestVerify_WhenNoSidecar_ShouldReturnNil(t *testing.T) {
+func TestVerifyWithSidecar_WhenNoSidecar_ShouldReportAbsent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "snap.gz")
 
@@ -424,13 +424,12 @@ func TestVerify_WhenNoSidecar_ShouldReturnNil(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	err := Verify(path)
-	if err != nil {
-		t.Errorf("Expected nil, got %v", err)
+	if present, err := VerifyWithSidecar(path); err != nil || present {
+		t.Errorf("VerifyWithSidecar = %v, %v; want false, nil", present, err)
 	}
 }
 
-func TestVerify_WhenSidecarMatches_ShouldReturnNil(t *testing.T) {
+func TestVerifyWithSidecar_WhenSidecarMatches_ShouldReportPresent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "snap.gz")
 	data := []byte("test data")
@@ -447,13 +446,12 @@ func TestVerify_WhenSidecarMatches_ShouldReturnNil(t *testing.T) {
 		t.Fatalf("WriteFile sidecar: %v", err)
 	}
 
-	err := Verify(path)
-	if err != nil {
-		t.Errorf("Expected nil, got %v", err)
+	if present, err := VerifyWithSidecar(path); err != nil || !present {
+		t.Errorf("VerifyWithSidecar = %v, %v; want true, nil", present, err)
 	}
 }
 
-func TestVerify_WhenSidecarMismatch_ShouldReturnErrIntegrity(t *testing.T) {
+func TestVerifyWithSidecar_WhenSidecarMismatch_ShouldReturnErrIntegrity(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "snap.gz")
 
@@ -467,17 +465,17 @@ func TestVerify_WhenSidecarMismatch_ShouldReturnErrIntegrity(t *testing.T) {
 		t.Fatalf("WriteFile sidecar: %v", err)
 	}
 
-	err := Verify(path)
+	_, err := VerifyWithSidecar(path)
 	if !errors.Is(err, ErrIntegrity) {
 		t.Errorf("Expected ErrIntegrity, got %v", err)
 	}
 }
 
-func TestVerify_WhenFileMissing_ShouldReturnError(t *testing.T) {
+func TestVerifyWithSidecar_WhenFileMissing_ShouldReturnError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "missing.gz")
 
-	err := Verify(path)
+	_, err := VerifyWithSidecar(path)
 	if err == nil {
 		t.Errorf("Expected error for missing file, got nil")
 	}
@@ -509,7 +507,7 @@ func TestCollectFacts_WhenStoreNil_ShouldReturnError(t *testing.T) {
 	}
 }
 
-func TestVerify_WhenSidecarEmpty_ShouldReturnErrIntegrity(t *testing.T) {
+func TestVerifyWithSidecar_WhenSidecarEmpty_ShouldReturnErrIntegrity(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "snap.sc.gz")
 	if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
@@ -518,12 +516,12 @@ func TestVerify_WhenSidecarEmpty_ShouldReturnErrIntegrity(t *testing.T) {
 	if err := os.WriteFile(path+ExtSHA256, []byte{}, 0o644); err != nil {
 		t.Fatalf("WriteFile sidecar: %v", err)
 	}
-	if err := Verify(path); !errors.Is(err, ErrIntegrity) {
+	if _, err := VerifyWithSidecar(path); !errors.Is(err, ErrIntegrity) {
 		t.Fatalf("expected ErrIntegrity for empty sidecar, got %v", err)
 	}
 }
 
-func TestVerify_WhenSidecarIsDirectory_ShouldReturnReadError(t *testing.T) {
+func TestVerifyWithSidecar_WhenSidecarIsDirectory_ShouldReturnReadError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "snap.sc.gz")
 	if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
@@ -532,7 +530,7 @@ func TestVerify_WhenSidecarIsDirectory_ShouldReturnReadError(t *testing.T) {
 	if err := os.Mkdir(path+ExtSHA256, 0o755); err != nil {
 		t.Fatalf("Mkdir sidecar: %v", err)
 	}
-	err := Verify(path)
+	_, err := VerifyWithSidecar(path)
 	if err == nil {
 		t.Fatal("expected error when sidecar is a directory, got nil")
 	}
@@ -674,7 +672,11 @@ func TestReadAndVerifyWaitForSnapshotChecksumPublication(t *testing.T) {
 		readDone <- err
 	}()
 	go func() {
-		verifyDone <- Verify(oldPath)
+		present, err := VerifyWithSidecar(oldPath)
+		if err == nil && !present {
+			err = errors.New("missing checksum after publication")
+		}
+		verifyDone <- err
 	}()
 	select {
 	case err := <-readDone:

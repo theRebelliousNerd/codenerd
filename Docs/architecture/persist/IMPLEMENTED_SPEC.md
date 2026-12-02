@@ -150,7 +150,7 @@ Callers import the subpackages; `internal/persist` itself exports nothing.
 | `ErrIntegrity` | var | `factsnap.go:73` | sidecar mismatch sentinel |
 | `Options` | type | `factsnap.go:77` | `Codec`, `NoSidecar` |
 | `WriteOptions` / `WritePath` | func | `factsnap.go:112` / `:120` | full-control writes |
-| `Verify` / `HasSidecar` | func | `factsnap.go:341` / `:350` | integrity surface |
+| `VerifyWithSidecar` / `HasSidecar` | func | `factsnap.go:384` / `:430` | checksum verification and sidecar discovery |
 | `CodecName` | func | `factsnap.go:281` | codec → operator string |
 
 Unexported helpers: `writeSnapshot`, `writeFileAtomic`, `lockPath`, `ensureExt`, `detectCodec`, `resolveReadCodec`, `sniffCodec`, `verifyChecksum`, `collectFacts`, `atomToFact`, `baseTermToValue`.

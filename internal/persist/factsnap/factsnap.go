@@ -379,14 +379,6 @@ func decodeLegacyFacts(data []byte) ([]types.Fact, error) {
 	return facts, nil
 }
 
-// Verify recomputes the digest of path and compares it with its sidecar.
-// It returns nil when no sidecar exists — verification is opt-in by the
-// writer, so absence is not a failure — and ErrIntegrity on mismatch.
-func Verify(path string) error {
-	_, err := VerifyWithSidecar(path)
-	return err
-}
-
 // VerifyWithSidecar reports whether this verified generation had a checksum.
 // A missing checksum returns false with no error.
 func VerifyWithSidecar(path string) (bool, error) {
