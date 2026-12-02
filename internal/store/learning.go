@@ -138,19 +138,18 @@ func (ls *LearningStore) openShardDB(shardType string, create bool) (*sql.DB, er
 		return db, nil
 	}
 
-	// Create new DB for this shard type
 	logging.StoreDebug("Opening learning database for shard=%s at %s", shardType, dbPath)
 
-	dsn := dbPath
-	if !create {
-		path := filepath.ToSlash(dbPath)
-		if !strings.HasPrefix(path, "/") {
-			path = "/" + path // Windows drive path
-		}
-		uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=rw"}
-		dsn = uri.String()
+	path := filepath.ToSlash(dbPath)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path // Windows drive path
 	}
-	db, err := sql.Open("sqlite3", dsn)
+	mode := "mode=rw"
+	if create {
+		mode = "mode=rwc"
+	}
+	uri := url.URL{Scheme: "file", Path: path, RawQuery: mode}
+	db, err := sql.Open("sqlite3", uri.String())
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to open learnings db for %s: %v", shardType, err)
 		return nil, fmt.Errorf("failed to open learnings db: %w", err)

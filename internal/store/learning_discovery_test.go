@@ -10,7 +10,11 @@ import (
 func TestLearningDiscoveryDoesNotCreateUnseenShards(t *testing.T) {
 	// The path is deliberately URI-sensitive to exercise reopening an
 	// existing database as well as opening with SQLite's no-create mode.
-	base := filepath.Join(t.TempDir(), "learning # records")
+	name := "learning # records"
+	if os.PathSeparator != '\\' {
+		name += "?archived"
+	}
+	base := filepath.Join(t.TempDir(), name)
 	ls, err := NewLearningStore(base)
 	if err != nil {
 		t.Fatal(err)
