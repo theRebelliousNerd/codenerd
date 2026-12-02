@@ -9,6 +9,11 @@ supersedes: []
 
 # 06 — Retention, eviction, ordering (planned spec)
 
+**GAP-OBSERVATION-01.** A retained evidence window clamps to the remaining
+lines before doing offset arithmetic. Every representable limit returns a
+valid page. The exit is a retained knowledge read starting after the first
+line with an oversized integer limit.
+
 This file answers one question: what the finished retention + eviction +
 ordering capability would exhibit, and which seam in today's code it would
 attach to. It makes no shipped claims. Every code anchor below names a

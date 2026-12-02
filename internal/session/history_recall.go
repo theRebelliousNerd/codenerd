@@ -82,8 +82,8 @@ func (h historyRecall) Recall(ctx context.Context, id string, offset, limit int)
 		return "", fmt.Errorf("invalid history page bounds: offset %d, limit %d, %d chars", offset, limit, len(body))
 	}
 	end := len(body)
-	if limit > 0 {
-		end = min(len(body), offset+limit)
+	if limit > 0 && limit < end-offset {
+		end = offset + limit
 	}
 	data, err := json.Marshal(struct {
 		Handle   string `json:"handle"`

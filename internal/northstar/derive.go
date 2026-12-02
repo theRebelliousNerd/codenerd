@@ -643,10 +643,10 @@ func InstallDerivedVision(store *Store, nerdDir string, draft *Draft) (InstallRe
 		return InstallResult{Installed: false, DerivedPath: path, Vision: draft.Document.ToVision()}, nil
 	}
 	result := InstallResult{Installed: true, Vision: vision}
-	if _, err := WriteVisionJSON(nerdDir, vision); err != nil {
+	if err := store.ExportVisionJSON(nerdDir, vision); err != nil {
 		return result, fmt.Errorf("derived vision installed; JSON export failed: %w", err)
 	}
-	if err := WriteVisionMangle(nerdDir, vision); err != nil {
+	if _, err := store.RepairVisionMangle(nerdDir, vision); err != nil {
 		return result, fmt.Errorf("derived vision installed; Mangle export failed: %w", err)
 	}
 	return result, nil

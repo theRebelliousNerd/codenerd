@@ -80,13 +80,9 @@ type workingLoop struct {
 	// restated maps an observation to the revision it was last restated at
 	// (working_restated).
 	restated map[string]string
-	// viewed identifies the last available view: focus, observed file revision
-	// and rendered content. Other provider inputs can change without that file.
-	viewed string
-	// carriedViews holds the focus-view identities already appended this epoch,
-	// keyed by focus + revision + rendered content. It enforces the ledger rule
-	// that the same file at the same revision is never carried twice.
-	carriedViews map[string]struct{}
+	// carriedViews maps each path to its latest available view this epoch.
+	// The identity covers the observed file revision and rendered content.
+	carriedViews map[string]string
 	// callIDs are the tool-call ids this loop has handed out on the
 	// Piggyback channel (claimCallIDs), so no two calls share one.
 	callIDs map[string]bool
@@ -248,7 +244,7 @@ func (e *Executor) beginWorkingLoop(ctx context.Context, client types.LLMClient,
 		evicted:      make(map[string]bool),
 		appended:     make(map[string]string),
 		restated:     make(map[string]string),
-		carriedViews: make(map[string]struct{}),
+		carriedViews: make(map[string]string),
 		inputCap:     broker.InputWindow(client),
 	}
 	ctx = context.WithValue(ctx, workingLoopKey{}, loop)
@@ -841,8 +837,7 @@ func (e *Executor) updateLedger(ctx context.Context, loop *workingLoop, history 
 		loop.appended = make(map[string]string)
 		loop.snapshots = nil
 		loop.restated = make(map[string]string)
-		loop.viewed = ""
-		loop.carriedViews = make(map[string]struct{})
+		clear(loop.carriedViews)
 		logging.Context("Working ledger: compaction at round %d moved %d result(s) out behind their recall handles", round, len(decision.Evict))
 	}
 	// A retired repair payload is no compaction: no epoch starts, and only the
@@ -893,33 +888,21 @@ func (e *Executor) updateLedger(ctx context.Context, loop *workingLoop, history 
 	// Only a request that cannot fit its window retires them early: the budget
 	// guard (fitWorkingRequest) collapses a view a later one of the same file
 	// supersedes, once, in loop.appended, so it stays collapsed.
+	priorView := loop.carriedViews[loop.focus]
+	var viewIdentity string
 	if view := e.workingFocusView(ctx, loop); view != "" {
-		identity := loop.focus + "\x00" + decision.Revisions[loop.focus] + "\x00" + view
+		identity := decision.Revisions[loop.focus] + "\x00" + view
 		digest := sha256.Sum256([]byte(identity))
-		viewed := hex.EncodeToString(digest[:])
-		if loop.carriedViews == nil {
-			loop.carriedViews = make(map[string]struct{})
-		}
-		if _, dup := loop.carriedViews[viewed]; dup {
-			// Same file at same revision already carried this epoch: never
-			// carry the same focus view twice. Keep viewed current so later
-			// identical views still dedup, but append nothing.
-			if viewed != loop.viewed {
-				logging.Session("Working ledger: focus view of %s deduped (%d chars%s)", loop.focus, len(view), moduleGuidanceNote(view))
-			}
-		} else if viewed != loop.viewed {
+		viewIdentity = hex.EncodeToString(digest[:])
+		if viewIdentity != priorView {
 			notes = append(notes, view)
 			snapshot = view
-			loop.carriedViews[viewed] = struct{}{}
-			logging.Session("Working ledger: focus view of %s appended (%d chars%s)", loop.focus, len(view), moduleGuidanceNote(view))
 		}
-		loop.viewed = viewed
-	} else if loop.viewed != "" {
+	} else if priorView != "" {
 		// Availability is evidence too. Keep the older messages unchanged,
 		// mark their view historical, and allow a later view at the same
 		// file revision to become available again.
 		notes = append(notes, fmt.Sprintf(workingViewUnavailable, loop.focus))
-		loop.viewed = ""
 	}
 	if len(decision.Restate) > 0 {
 		records, err := loop.set.Observations(ctx, decision.Restate)
@@ -946,7 +929,15 @@ func (e *Executor) updateLedger(ctx context.Context, loop *workingLoop, history 
 		}
 		loop.appended[key] = text
 		if snapshot != "" {
+			if loop.carriedViews == nil {
+				loop.carriedViews = make(map[string]string)
+			}
+			loop.carriedViews[loop.focus] = viewIdentity
 			loop.recordSnapshot(key, loop.focus, snapshot)
+			logging.Session("Working ledger: focus view of %s appended (%d chars%s)", loop.focus, len(snapshot), moduleGuidanceNote(snapshot))
+		}
+		if viewIdentity == "" {
+			delete(loop.carriedViews, loop.focus)
 		}
 	}
 	return nil

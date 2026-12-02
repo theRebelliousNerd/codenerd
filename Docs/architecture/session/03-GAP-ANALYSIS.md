@@ -102,10 +102,11 @@ arbitrary carried observation is fresh, coherent or safe: those retain their
 own producer, revision, permission and acceptance contracts.
 
 Status: implemented for working-request focus-view reuse. `updateLedger`
-measures a new render and fingerprints its bytes with the focus identity and
-policy-observed file revision (`internal/session/working_context.go:834`). It
-appends an unavailability notice when a previously available render disappears
-(`:842`), and compaction still clears view identity with the epoch (`:809`).
+fingerprints the rendered bytes and policy-observed file revision, then
+compares the identity with the latest carried view for that focus path
+(`internal/session/working_context.go:891`). It appends an unavailability
+notice when a previously available render disappears, and compaction still
+clears view identity with the epoch.
 The native tool-loop regression and unchanged/reverted dependency controls are
 `TestFocusViewFreshness_NativeRequestsTrackRenderedDependencies`
 (`internal/session/focus_view_freshness_test.go:40`); availability transitions
@@ -443,3 +444,14 @@ Change evidence must pin the resolved Go executable artifact identity at transac
 | GAP-EVIDENCE-GO-ARTIFACT-IDENTITY | Evidence toolchain executable identity | `Begin` pins the resolved executable identity and `Transaction.Verify` compares witness identities (`internal/evidence/change.go:249`, `:326`). | Required contract above | P1 | Implemented; focused tests passed; aggregate verification pending | Existing package interfaces | Replacing a pinned Go shim with identical version/env and forged passing JSON is rejected; genuine unchanged executable produces revision-bound evidence. |
 
 **Verified current:** `TestChangeCarriesExecutedRevisionBoundEvidence` and `TestVerify_RejectsReplacedGoExecutableWithSameVersionAndEnvironment` (`internal/evidence/change_test.go:32`, `:82`) pass, along with the full `internal/evidence` package suite.
+
+## Required contracts for working requests and continuations
+
+| Gap ID | Deficiency | Exit criteria |
+|---|---|---|
+| GAP-SESSION-LATEST-FOCUS | Closed. Online requests deduplicate against the latest render per path. | Native focus-view tests observe restored views as the latest render while preserving the prefix (`internal/session/focus_view_freshness_test.go:40`). |
+| GAP-SESSION-CANCELED-CONSULT | Closed. A canceled consumer can receive a completed receipt and starts no detached producer. Active consumers still share the computation. | `TestConsult_AlreadyCancelledDoesNotSpawn` and the sibling and completed-flight controls pass (`internal/consultation/manager_test.go:490`). |
+| GAP-SESSION-CONSULT-RECEIPT | Closed. Inline References and Caveats survive. Explicit percentages convert to the 0–1 scale and non-finite confidence is invalid. | `TestParseArtifact_RetainsInlineQualifications` and the confidence matrix pass (`internal/consultation/manager_test.go:327`). |
+| GAP-SESSION-VALUES-FRESHNESS | Closed for exact-option replay. A saved local snapshot binds the question pause. Changed or unverifiable evidence leaves the recorded answer unresolved. | `TestValuesReplayRequiresUnchangedWorkspace` checks continued replay on an unchanged workspace and unresolved outcomes for changed, missing, and unavailable revisions (`internal/deliberation/deliberation_test.go:87`). |
+| GAP-SESSION-TEST-RECALL-REVISION | Closed. Test failure bodies share handles within the same source identity. New revisions preserve separate restorable evidence. | The failing-output annotation and Recall regression distinguish old and current handles for identical output (`internal/session/turn_test_facts_test.go`). |
+| GAP-SESSION-HISTORY-PAGE | Closed. Recall bounds the requested count by the remaining history before calculating the endpoint. | `TestHistoryRecall_LargePageEndsAtTheLastCharacter` verifies a valid large count returns the remaining body (`internal/session/history_recall_test.go`). |

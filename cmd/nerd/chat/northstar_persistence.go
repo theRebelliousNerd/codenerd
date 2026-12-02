@@ -24,7 +24,7 @@ import (
 // authority first (Guardian.UpdateVisionFromBase), and only a committed vision
 // is projected anywhere. A rejected or conflicted edit therefore leaves the
 // store, the .mg and JSON exports, the knowledge atoms and the kernel exactly
-// as they were, and an edit equal to the stored vision rewrites nothing.
+// as they were. An edit equal to the stored vision can repair its exports.
 func (m Model) saveNorthstar(startCampaign bool) (tea.Model, tea.Cmd) {
 	w := m.northstarWizard
 
@@ -41,7 +41,7 @@ func (m Model) saveNorthstar(startCampaign bool) (tea.Model, tea.Cmd) {
 	}
 
 	var warnings []string
-	if update.Outcome != northstar.VisionUnchanged {
+	if update.AuthorityChanged {
 		if m.localDB != nil {
 			if errs := saveNorthstarToKnowledgeBase(m.localDB, update.Vision); len(errs) > 0 {
 				warnings = append(warnings, fmt.Sprintf("Knowledge base: %d item(s) failed to save", len(errs)))
@@ -68,9 +68,18 @@ func (m Model) saveNorthstar(startCampaign bool) (tea.Model, tea.Cmd) {
 	var msgBuilder strings.Builder
 	switch update.Outcome {
 	case northstar.VisionUnchanged:
-		msgBuilder.WriteString("## Northstar Unchanged\n\nNothing differs from the stored vision, so nothing was rewritten.\n\n")
+		msgBuilder.WriteString("## Northstar Unchanged\n\n")
+		if update.MangleRepaired {
+			msgBuilder.WriteString("The generated Mangle export was repaired.\n\n")
+		} else {
+			msgBuilder.WriteString("The stored vision and generated Mangle export are current.\n\n")
+		}
 	case northstar.VisionProjectionPending:
-		msgBuilder.WriteString("## Northstar Saved - Projection Pending\n\nThe vision is committed, but not every copy of it was updated:\n")
+		if update.AuthorityChanged {
+			msgBuilder.WriteString("## Northstar Saved - Projection Pending\n\nThe vision is committed. Some projections still need attention.\n")
+		} else {
+			msgBuilder.WriteString("## Northstar Unchanged - Projection Pending\n\nThe stored vision is unchanged. Some projections still need attention.\n")
+		}
 	default:
 		msgBuilder.WriteString("## Northstar Saved!\n\nYour vision has been stored to:\n")
 		msgBuilder.WriteString(fmt.Sprintf("- `%s` (Mangle facts)\n", northstarPath))
@@ -129,7 +138,7 @@ func (m Model) northstarSaveRefused(err error) Model {
 	case errors.Is(err, northstar.ErrVisionBaseStale):
 		m.setInputMode(InputModeNormal)
 		m.textarea.Placeholder = "Ask me anything... (Enter to send, Alt+Enter for newline, Ctrl+C to exit)"
-		msg = fmt.Sprintf("## Northstar Not Saved\n\nThe stored vision changed after you opened it, so your edit was not applied and nothing was written.\n\n%v\n\nRun `/northstar` to edit the current version.", err)
+		msg = fmt.Sprintf("## Northstar Not Saved\n\nThe stored vision changed after you opened it, so your edit was not applied.\n\n%v\n\nRun `/northstar` to edit the current version.", err)
 	case errors.Is(err, northstar.ErrVisionImportRejected), errors.Is(err, northstar.ErrReassessmentRequired):
 		msg = fmt.Sprintf("## Northstar Not Saved\n\nThis edit is not a valid vision, so nothing was written:\n\n%v\n\nType **edit** to change it, or **save** to try again.", err)
 	default:

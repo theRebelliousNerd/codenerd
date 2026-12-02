@@ -100,3 +100,9 @@ Pragmas: `sqlpragmas.ProfileHot` + `PRAGMA foreign_keys = ON`.
 - Cobra `nerd northstar` tree (`cmd/nerd/cmd_northstar.go`) — JSON/MG oriented
 - Prompt atom YAML under `internal/prompt/atoms/northstar/`
 - Campaign risk toggle resolution (`internal/campaign/risk_scoring.go`)
+## Durable projection recovery
+
+Boot reconciliation checks the Mangle export against the current store vision.
+An unchanged wizard save also checks and repairs that export. The repair uses
+the store generation under a SQLite writer reservation and leaves healthy
+artifacts in place (`internal/northstar/store.go:369`).

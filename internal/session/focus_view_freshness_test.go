@@ -145,27 +145,16 @@ func TestFocusViewFreshness_NativeRequestsTrackRenderedDependencies(t *testing.T
 				if tc.changed && i > 0 {
 					wantCount, wantText = 2, tc.after
 					if i == 3 {
-						// Dedup: same file at same revision never carries the same
-						// focus view twice. The reverted render reuses its earlier
-						// snapshot, so the request still holds 2 views, not 3.
-						wantCount, wantText = 2, tc.before
+						wantCount, wantText = 3, tc.before
 					}
 				}
 				text := requestText(request)
 				if got := strings.Count(text, header); got != wantCount {
 					t.Errorf("request %d carries %d view snapshots, want %d", i+1, got, wantCount)
 				}
-				if i == 3 && tc.changed {
-					// Dedup reuses the earlier snapshot for a reverted render:
-					// the bytes are present once, not necessarily as latest.
-					if !strings.Contains(text, wantText) {
-						t.Errorf("request %d never delivered reverted dependency snapshot %q (deduped reuse)", i+1, wantText)
-					}
-				} else {
-					last := strings.LastIndex(text, header)
-					if last < 0 || !strings.Contains(text[last:], wantText) {
-						t.Errorf("request %d never delivered dependency snapshot %q to the offline provider", i+1, wantText)
-					}
+				last := strings.LastIndex(text, header)
+				if last < 0 || !strings.Contains(text[last:], wantText) {
+					t.Errorf("request %d never delivered dependency snapshot %q to the offline provider", i+1, wantText)
 				}
 			}
 		})
@@ -176,6 +165,8 @@ func TestFocusViewFreshness_AvailabilityTransitionsDoNotReuseOldIdentity(t *test
 	for _, initiallyAvailable := range []bool{true, false} {
 		t.Run(fmt.Sprint(initiallyAvailable), func(t *testing.T) {
 			l := newLedgerLoop(t, 1<<20, 2)
+			const restored = "RECOVERED-CURRENT-VIEW"
+			l.files.section = restored
 			if !initiallyAvailable {
 				l.files.section = ""
 			}
@@ -186,16 +177,16 @@ func TestFocusViewFreshness_AvailabilityTransitionsDoNotReuseOldIdentity(t *test
 			if initiallyAvailable && !strings.Contains(requestText(second), "unavailable") {
 				t.Error("a disappeared view left its previous snapshot standing without an availability notice")
 			}
-			l.files.section = "RECOVERED-CURRENT-VIEW"
+			l.files.section = restored
 			third := l.round("read_file", "third observation")
 			requireAppendOnly(t, second, third, "available view restored")
-			if !strings.Contains(requestText(third), "RECOVERED-CURRENT-VIEW") {
-				t.Error("an earlier empty render suppressed the later available view at the same focus digest")
+			if !strings.Contains(requestText(third[len(second):]), restored) {
+				t.Error("the recovered view is missing from the appended request messages")
 			}
 			fourth := l.round("read_file", "fourth observation")
 			requireAppendOnly(t, third, fourth, "unchanged recovered view")
-			if n := strings.Count(requestText(fourth), "RECOVERED-CURRENT-VIEW"); n != 1 {
-				t.Errorf("unchanged recovered render appears %d times, want once", n)
+			if strings.Contains(requestText(fourth[len(third):]), restored) {
+				t.Error("the unchanged recovered render was appended twice")
 			}
 		})
 	}

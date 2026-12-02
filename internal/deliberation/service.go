@@ -8,6 +8,7 @@ import (
 
 	"codenerd/internal/config"
 	"codenerd/internal/core"
+	"codenerd/internal/evidence"
 	"codenerd/internal/sessionlog"
 	"codenerd/internal/types"
 )
@@ -84,6 +85,20 @@ func (s *Service) Run(ctx context.Context, t *Thread) (out Outcome, err error) {
 	if t.Status == "awaiting_values" && len(t.Rounds) > 0 {
 		r := &t.Rounds[len(t.Rounds)-1]
 		if c := choice(*r, t.Answer); c != nil {
+			var current string
+			if t.WorkspaceAtAsk != "" {
+				current, _ = evidence.Snapshot(ctx, s.Workspace)
+			}
+			if err = ctx.Err(); err != nil {
+				return out, err
+			}
+			if current == "" || current != t.WorkspaceAtAsk {
+				t.Status = "stale_evidence"
+				if err = s.Save(t); err != nil {
+					return out, err
+				}
+				return Outcome{Thread: t, Action: "stopped"}, nil
+			}
 			if err = s.assertRound(t.ID, r, add); err != nil {
 				return out, err
 			}

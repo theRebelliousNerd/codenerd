@@ -13,6 +13,12 @@ regression cases are authored but unexecuted. The contract and validation gap
 are recorded in `IMPLEMENTED_SPEC.md` and GAP-SESSION-CONSULT-EVIDENCE; the older
 inventory below has not been remeasured.
 
+Working requests keep the latest available focus-view identity per path.
+Reversions and views restored after an unavailable render append a current
+snapshot (`internal/session/working_context.go:891`). Failing test output
+handles retain source revision identity separately from body text
+(`internal/session/turn_test_facts.go:207`).
+
 ## 1. Inventory summary
 
 | Class | Count | Notes |

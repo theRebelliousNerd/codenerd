@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -323,6 +324,14 @@ func TestParseArtifact_ConfidenceIsOneLine(t *testing.T) {
 	}
 }
 
+func TestParseArtifact_RetainsInlineQualifications(t *testing.T) {
+	a := parseArtifact("k", "coder", "ADVICE: proceed\nCONFIDENCE: 1%\nREFERENCES: design.md\nCAVEATS: requires a migration\n- Back up the database", 0)
+	if a.Confidence != 0.01 || strings.Join(a.References, "|") != "design.md" ||
+		strings.Join(a.Caveats, "|") != "requires a migration|- Back up the database" {
+		t.Fatalf("misstated consultation receipt: %+v", a)
+	}
+}
+
 func TestBuildPrompt_ContractReplacesDefaultFormat(t *testing.T) {
 	p := buildPrompt(Request{Requester: "system", Question: "q", ResponseContract: "VOTE: [APPROVE]"})
 	if strings.Contains(p, "ADVICE:") || !strings.Contains(p, "VOTE: [APPROVE]") {
@@ -344,11 +353,14 @@ func TestParseConfidence_Matrix(t *testing.T) {
 	}{
 		{"85", 0.85, true},
 		{"85%", 0.85, true},
+		{"0.85%", 0.0085, true},
 		{"0.85", 0.85, true},
 		{"100", 1.0, true},
 		{"150", 1.0, true},
 		{"-20", 0.0, true},
 		{"high", 0, false},
+		{"NaN", 0, false},
+		{"+Inf", 0, false},
 		{"", 0, false},
 	}
 	for _, c := range cases {
@@ -473,6 +485,26 @@ func TestConsult_CancelledCtxPrefersCompletedSuccess(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatalf("spawner calls = %d, want 0: completed flight must not spawn", calls.Load())
 	}
+}
+
+func TestConsult_AlreadyCancelledDoesNotSpawn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		m := New(funcSpawner(func(context.Context, string, string) (string, error) {
+			calls.Add(1)
+			return "ADVICE: unexpected", nil
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := m.Consult(ctx, Request{Specialist: "coder", Question: "q"})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("consultation error = %v, want canceled", err)
+		}
+		synctest.Wait()
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("spawner calls = %d, want zero", got)
+		}
+	})
 }
 
 func TestConsult_CancelledCtxPrefersCompletedFailure(t *testing.T) {

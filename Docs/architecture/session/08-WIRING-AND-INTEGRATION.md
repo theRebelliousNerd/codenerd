@@ -94,6 +94,14 @@ TaskRequest{ IntentVerb: "/consult/" + specialistName, Task: task }
 ```
 
 and async-spawns via internal helper. Consultation manager depends on this seam.
+Manager admission checks cancellation before starting a new computation
+(`internal/consultation/manager.go:65`). Completed receipts can still reach
+consumers when completion and cancellation coincide.
+
+The chat values-answer path calls the deliberation service on the saved thread.
+It adopts the selection only when the service reports `ready`. Exact replay
+checks the question's recorded workspace digest before reasserting its round
+(`cmd/nerd/chat/deliberation.go:70` and `internal/deliberation/service.go:86`).
 
 ## 7. Interactive executive gate wiring
 

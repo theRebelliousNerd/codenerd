@@ -51,15 +51,16 @@ and every `nerd northstar` read command. No call site has to remember to do it.
 1. Neither surface has a vision → **noop**.
 2. Only the JSON has one → **import** it into the store, refresh `.mg`.
 3. Only the store has one → **export** JSON and `.mg`.
-4. Both, semantically equal (timestamps ignored) → **noop**. Nothing is
-   rewritten, so repeated boots do not churn mtimes.
+4. Both, semantically equal (timestamps ignored) → **noop** for authority.
+   Reconciliation checks the generated Mangle bytes and refreshes a missing
+   or stale export. Healthy files keep their mtimes.
 5. Both, different → **newer wins**: the JSON file's mtime against the store's
    `updated_at`. Ties go to the store, because the store is what the kernel
    projects. `created_at` always survives.
 
-A JSON document with an empty `Mission` is treated as a half-finished wizard run
-and is **not** imported — importing it would flip `northstar_defined()` on and
-start gating campaigns against nothing.
+A JSON document with an empty `Mission` is an unfinished draft. With an
+existing stored vision, reconciliation reports the incomplete import and
+preserves the draft for the operator.
 
 An unreadable/corrupt `northstar.json` logs a warning and leaves the store as
 sole authority; it never fails the boot.
@@ -68,9 +69,14 @@ sole authority; it never fails the boot.
 
 ### After running the `/northstar` wizard in chat
 
-Nothing to do. `saveNorthstar` calls `Guardian.UpdateVision`, which writes the
-store, re-projects kernel facts, and refreshes both export surfaces in one step.
-Confirm with:
+`saveNorthstar` calls `Guardian.UpdateVisionFromBase`, which commits a
+semantic edit before refreshing its projections. If the wizard reports
+**Projection Pending**, resolve the reported file issue and reopen
+`/northstar` or run `nerd northstar sync`. Saving an unchanged vision checks
+the generated export and retries repair. A campaign requested from the
+wizard waits while this check reports pending.
+
+Confirm the store and live projection with these commands.
 
 ```
 nerd northstar state      # Vision defined: true
@@ -83,8 +89,9 @@ nerd northstar facts      # exactly what the kernel holds
 nerd northstar sync       # reports: Imported <json> into <db>
 ```
 
-Or just start any session — `Guardian.Initialize` reconciles on boot. The `sync`
-command exists so the operator can see which direction it moved before booting.
+Any session also reconciles on boot. The `sync` command reports an import or
+export, an unchanged authority with a repaired Mangle artifact, or an
+already-current export. A failed export is reported as pending.
 
 ### Loading a vision from a file
 

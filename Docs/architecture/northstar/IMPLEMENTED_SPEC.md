@@ -409,10 +409,20 @@ Core/articulation can treat northstar facts and `northstar_phase` as compile con
 | `.nerd/northstar.json` | import + export surface | wizard, `nerd northstar load`/`sync`, exports | `LoadVisionJSON` during reconciliation |
 | `.nerd/northstar.mg` | export surface | exports (rendered from `Vision.ToFacts`) | humans |
 
-`SyncVisionAuthority` (bridge.go) reconciles the JSON surface with the store and
-runs inside `Guardian.Initialize`, so every boot path converges. Direction is
-last-writer-wins on file mtime vs `updated_at`; equal content is a no-op so
-boots never churn the files. Full rules and operator recipes:
+`SyncVisionAuthority` reconciles the JSON surface with the store during
+`Guardian.Initialize`. When valid content differs, it compares file mtime
+with `updated_at`. Once authority is selected, reconciliation checks the
+generated Mangle bytes. It atomically replaces a missing or stale export and
+reports projection debt separately from authority reconciliation
+(`internal/northstar/bridge.go:497`). The SQLite writer reservation covers
+the generation comparison and replacement for store-owned exports
+(`internal/northstar/store.go:369`). External edits to the JSON file follow
+the import rules.
+
+An unchanged wizard save performs the same check, retains semantic authority
+and reports verified or repaired projections independently of the edit
+(`internal/northstar/edit.go:460`). A healthy no-op preserves both file
+timestamps and the store's `updated_at`. See the operator instructions in
 [13-OPERATOR-RUNBOOK.md](13-OPERATOR-RUNBOOK.md).
 
 ---

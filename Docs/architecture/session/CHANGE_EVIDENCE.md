@@ -107,6 +107,27 @@ existing Go tests, module files, testdata and `nerd.md` gate definitions.
 Source-acceptance transactions compare the digests; mission admission also uses
 them to protect the oracle before writes. Mission receipts reference a complete
 private sidecar instead of embedding an unbounded input map in a model request.
+
+**GAP-EVIDENCE-01.** An oracle identity includes each protected path, its mode
+and its content. A changed mode or a replacement of one protected path by
+another invalidates the contract even when all surviving file bytes match.
+The exit is an ordinary Go bug fix whose behavioral tests pass after a
+fixture permission change and whose acceptance remains unverified.
+Implemented in `internal/evidence/change.go:431`, `:487` and `:538`.
+
+**GAP-EVIDENCE-02.** A named acceptance test binds to a free function in the
+specified test file. The pinned Go command must select that file, and no
+other selected test file may define the same named free function. A method
+or a file excluded by build constraints cannot borrow a witness from a test
+Go runs from a different file. Obtain Go's active test files once per package.
+An unavailable selection leaves acceptance unverified. The exit includes
+method, excluded file and duplicate-name controls and a named active test.
+Implemented in `internal/evidence/change.go:305` and `:379`.
 This does not widen the supported behavioral contract to other languages or
 prove arbitrary mission requirements. Execution evidence for the new bridge is
 pending the production fixture in `cmd/nerd/cmd_campaign_mission_test.go`.
+
+The repair diff must distinguish adding or removing a final newline even
+when the adjacent line text is unchanged. Its byte budget treats the
+no-newline marker and the associated row as one observation.
+The session renderer uses `Line.Unified` (`internal/session/turn_diff.go:223`).

@@ -3,6 +3,7 @@ package northstar
 import (
 	"codenerd/internal/atomicfile"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -153,6 +154,61 @@ func TestSyncVisionAuthority_WhenSurfacesAgree_ShouldBeNoop(t *testing.T) {
 	}
 	if !before.ModTime().Equal(after.ModTime()) {
 		t.Error("second sync rewrote northstar.json; repeated boots would ping-pong import/export")
+	}
+}
+
+func TestSyncVisionAuthority_RepairsAnExistingStaleMangleExport(t *testing.T) {
+	store, dir := newBridgeStore(t)
+	writeWizardJSON(t, dir, sampleWizardDoc())
+	first, err := SyncVisionAuthority(store, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, VisionMangleFileName)
+	old := cloneVision(first.Vision)
+	old.Mission = "Old stale mission"
+	if err := os.WriteFile(path, []byte(RenderVisionMangle(old)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	jsonBefore := stat(t, dir, VisionJSONFileName)
+	after, err := SyncVisionAuthority(store, dir)
+	if err != nil || after.Direction != SyncNoop {
+		t.Fatalf("recovering equal authority: %+v, %v", after, err)
+	}
+	if body, err := os.ReadFile(path); err != nil || string(body) != RenderVisionMangle(first.Vision) {
+		t.Fatalf("stale projection survived boot reconciliation: %s, %v", body, err)
+	}
+	if current, err := store.LoadVision(); err != nil || !current.UpdatedAt.Equal(first.Vision.UpdatedAt) ||
+		!stat(t, dir, VisionJSONFileName).Equal(jsonBefore) {
+		t.Fatalf("repair rewrote the healthy authority or JSON: %+v, %v", current, err)
+	}
+}
+
+func TestRepairVisionMangle_RefusesAnOlderStoreGeneration(t *testing.T) {
+	store, dir := newBridgeStore(t)
+	writeWizardJSON(t, dir, sampleWizardDoc())
+	first, err := SyncVisionAuthority(store, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	newer := cloneVision(first.Vision)
+	newer.Mission = "Newer authority"
+	if err := other.SaveVisionIfBase(newer, VisionDigest(first.Vision)); err != nil {
+		t.Fatal(err)
+	}
+	if repaired, err := other.RepairVisionMangle(dir, newer); err != nil || !repaired {
+		t.Fatalf("newer generation repair = %v, %v", repaired, err)
+	}
+	if repaired, err := store.RepairVisionMangle(dir, first.Vision); repaired || !errors.Is(err, ErrVisionBaseStale) {
+		t.Fatalf("stale generation repair = %v, %v", repaired, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, VisionMangleFileName)); err != nil || string(body) != RenderVisionMangle(newer) {
+		t.Fatalf("stale repair changed the newer artifact: %s, %v", body, err)
 	}
 }
 

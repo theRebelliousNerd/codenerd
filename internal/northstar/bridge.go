@@ -1,6 +1,7 @@
 package northstar
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +77,10 @@ type VisionSyncResult struct {
 	Vision    *Vision
 	JSONPath  string
 	ManglePat string
+	// MangleRepaired is true if reconciliation replaced the generated export.
+	MangleRepaired bool
+	// MangleError is projection debt after a successful authority reconciliation.
+	MangleError error
 }
 
 // VisionJSONFileName / VisionMangleFileName are the operator-facing surfaces.
@@ -288,29 +293,34 @@ func WizardDocumentFromVision(v *Vision) *WizardDocument {
 // Returns (nil, nil) when the file does not exist -- an absent import surface is
 // not an error, it just means the store is the only writer.
 func LoadVisionJSON(nerdDir string) (*Vision, error) {
+	v, _, err := readVisionJSON(nerdDir)
+	return v, err
+}
+
+func readVisionJSON(nerdDir string) (*Vision, bool, error) {
 	path := filepath.Join(nerdDir, VisionJSONFileName)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
 	}
 	var doc WizardDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("%w: parse %s: %w", ErrVisionImportRejected, path, err)
+		return nil, true, fmt.Errorf("%w: parse %s: %w", ErrVisionImportRejected, path, err)
 	}
 	v := doc.ToVision()
 	if v == nil || v.Mission == "" {
 		// A JSON file with no mission is a half-finished wizard run, not a
 		// vision. Importing it would flip northstar_defined() on and start
 		// gating campaigns against nothing.
-		return nil, nil
+		return nil, true, nil
 	}
 	if err := ValidateVision(v); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, true, fmt.Errorf("%s: %w", path, err)
 	}
-	return v, nil
+	return v, true, nil
 }
 
 // WriteVisionJSON writes the export surface. It is a no-op when the file
@@ -349,16 +359,41 @@ func WriteVisionJSON(nerdDir string, v *Vision) (bool, error) {
 // generators (chat wizard, cmd_northstar, ToFacts) each decided how to encode a
 // capability, and they had already drifted on persona IDs.
 func WriteVisionMangle(nerdDir string, v *Vision) error {
+	_, err := repairVisionMangleFile(nerdDir, v)
+	return err
+}
+
+func repairVisionMangleFile(nerdDir string, v *Vision) (bool, error) {
 	if v == nil {
-		return fmt.Errorf("vision is nil")
+		return false, fmt.Errorf("vision is nil")
+	}
+	path := filepath.Join(nerdDir, VisionMangleFileName)
+	want := []byte(RenderVisionMangle(v))
+	info, err := os.Lstat(path)
+	switch {
+	case err == nil:
+		if !info.Mode().IsRegular() {
+			return false, fmt.Errorf("generated export %s is not a regular file", path)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			return false, fmt.Errorf("read %s: %w", path, err)
+		}
+		if bytes.Equal(got, want) {
+			return false, nil
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, fmt.Errorf("inspect %s: %w", path, err)
 	}
 	if err := os.MkdirAll(nerdDir, 0755); err != nil {
-		return fmt.Errorf("create %s: %w", nerdDir, err)
+		return false, fmt.Errorf("create %s: %w", nerdDir, err)
 	}
 	// Atomic for the same reason as the JSON surface: this file is loaded into
 	// the kernel, and a half-written fact file is a parse error at boot.
-	path := filepath.Join(nerdDir, VisionMangleFileName)
-	return atomicfile.WriteFile(path, []byte(RenderVisionMangle(v)), 0644)
+	if err := atomicfile.WriteFile(path, want, 0644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // RenderVisionMangle renders a vision as a loadable .mg fact file.
@@ -450,11 +485,16 @@ func normalizeVision(v *Vision) Vision {
 //     path that used to silently report "no vision defined").
 //  3. Only the store has one -> export JSON and .mg (this is the
 //     `nerd northstar load`-then-wizard-reload path).
-//  4. Both, semantically equal -> noop, but the .mg is (re)written if missing.
+//  4. Both, semantically equal -> no authority changes, but repair a stale or
+//     missing generated export.
 //  5. Both, different -> the JSON file's mtime versus the store's updated_at
 //     decides. Wall clock is the only ordering that exists between a file and a
 //     row; ties go to the store because the store is what the kernel projects.
 func SyncVisionAuthority(store *Store, nerdDir string) (VisionSyncResult, error) {
+	return syncVisionAuthority(store, nerdDir, nil)
+}
+
+func syncVisionAuthority(store *Store, nerdDir string, expected *Vision) (VisionSyncResult, error) {
 	res := VisionSyncResult{
 		Direction: SyncNoop,
 		JSONPath:  filepath.Join(nerdDir, VisionJSONFileName),
@@ -468,7 +508,13 @@ func SyncVisionAuthority(store *Store, nerdDir string) (VisionSyncResult, error)
 	if err != nil {
 		return res, fmt.Errorf("load stored vision: %w", err)
 	}
-	fileVision, err := LoadVisionJSON(nerdDir)
+	if expected != nil && VisionDigest(stored) != VisionDigest(expected) {
+		return res, &BaseStaleError{Expected: VisionDigest(expected), Actual: VisionDigest(stored)}
+	}
+	fileVision, jsonExists, err := readVisionJSON(nerdDir)
+	if err == nil && jsonExists && stored != nil && fileVision == nil {
+		err = fmt.Errorf("%w: %s does not define a mission", ErrVisionImportRejected, res.JSONPath)
+	}
 	if err != nil {
 		// A corrupt or invalid import surface must not take the guardian down,
 		// and must not be "repaired" by exporting the store over it: that used
@@ -480,46 +526,47 @@ func SyncVisionAuthority(store *Store, nerdDir string) (VisionSyncResult, error)
 		res.Vision = stored
 		return res, err
 	}
+	repair := func() (VisionSyncResult, error) {
+		var err error
+		res.MangleRepaired, err = store.RepairVisionMangle(nerdDir, res.Vision)
+		if errors.Is(err, ErrVisionBaseStale) {
+			return res, err
+		}
+		if err != nil {
+			res.MangleError = fmt.Errorf("refresh %s: %w", res.ManglePat, err)
+			logging.Get(logging.CategoryNorthstar).Warn("%v", res.MangleError)
+		}
+		return res, nil
+	}
 
 	switch {
 	case stored == nil && fileVision == nil:
 		return res, nil
 
 	case stored == nil && fileVision != nil:
-		if err := store.SaveVision(fileVision); err != nil {
+		if err := store.SaveVisionIfBase(fileVision, NoVisionDigest); err != nil {
 			return res, fmt.Errorf("import vision from %s: %w", res.JSONPath, err)
-		}
-		if err := WriteVisionMangle(nerdDir, fileVision); err != nil {
-			logging.Get(logging.CategoryNorthstar).Warn("failed to refresh %s: %v", res.ManglePat, err)
 		}
 		res.Direction = SyncImported
 		res.Vision = fileVision
 		logging.Get(logging.CategoryNorthstar).Info(
 			"Imported vision from %s into %s (store had none)", res.JSONPath, store.Path())
-		return res, nil
+		return repair()
 
 	case stored != nil && fileVision == nil:
-		if _, err := WriteVisionJSON(nerdDir, stored); err != nil {
+		if err := store.ExportVisionJSON(nerdDir, stored); err != nil {
 			return res, fmt.Errorf("export vision to %s: %w", res.JSONPath, err)
-		}
-		if err := WriteVisionMangle(nerdDir, stored); err != nil {
-			logging.Get(logging.CategoryNorthstar).Warn("failed to refresh %s: %v", res.ManglePat, err)
 		}
 		res.Direction = SyncExported
 		res.Vision = stored
 		logging.Get(logging.CategoryNorthstar).Info(
 			"Exported vision from %s to %s (no JSON surface existed)", store.Path(), res.JSONPath)
-		return res, nil
+		return repair()
 	}
 
 	if VisionsEquivalent(stored, fileVision) {
 		res.Vision = stored
-		if _, statErr := os.Stat(res.ManglePat); statErr != nil {
-			if err := WriteVisionMangle(nerdDir, stored); err != nil {
-				logging.Get(logging.CategoryNorthstar).Warn("failed to write %s: %v", res.ManglePat, err)
-			}
-		}
-		return res, nil
+		return repair()
 	}
 
 	jsonModTime := time.Time{}
@@ -530,32 +577,26 @@ func SyncVisionAuthority(store *Store, nerdDir string) (VisionSyncResult, error)
 		imported := cloneVision(fileVision)
 		imported.CreatedAt = stored.CreatedAt
 		imported.UpdatedAt = time.Time{}
-		if err := store.SaveVision(imported); err != nil {
+		if err := store.SaveVisionIfBase(imported, VisionDigest(stored)); err != nil {
 			return res, fmt.Errorf("import newer vision from %s: %w", res.JSONPath, err)
-		}
-		if err := WriteVisionMangle(nerdDir, imported); err != nil {
-			logging.Get(logging.CategoryNorthstar).Warn("failed to refresh %s: %v", res.ManglePat, err)
 		}
 		res.Direction = SyncImported
 		res.Vision = imported
 		logging.Get(logging.CategoryNorthstar).Info(
 			"Imported newer vision from %s (file %s > store %s)",
 			res.JSONPath, jsonModTime.Format(time.RFC3339), stored.UpdatedAt.Format(time.RFC3339))
-		return res, nil
+		return repair()
 	}
 
-	if _, err := WriteVisionJSON(nerdDir, stored); err != nil {
+	if err := store.ExportVisionJSON(nerdDir, stored); err != nil {
 		return res, fmt.Errorf("export newer vision to %s: %w", res.JSONPath, err)
-	}
-	if err := WriteVisionMangle(nerdDir, stored); err != nil {
-		logging.Get(logging.CategoryNorthstar).Warn("failed to refresh %s: %v", res.ManglePat, err)
 	}
 	res.Direction = SyncExported
 	res.Vision = stored
 	logging.Get(logging.CategoryNorthstar).Info(
 		"Exported newer vision to %s (store %s >= file %s)",
 		res.JSONPath, stored.UpdatedAt.Format(time.RFC3339), jsonModTime.Format(time.RFC3339))
-	return res, nil
+	return repair()
 }
 
 // FactStrings renders a vision's facts as sorted Datalog lines. Used by the CLI

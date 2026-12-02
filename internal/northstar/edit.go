@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -408,8 +409,8 @@ func equalJSON(a, b any) bool {
 type VisionOutcome string
 
 const (
-	// VisionUnchanged: the candidate equals the stored vision. Nothing was
-	// written: not the store, not the exports, not the kernel.
+	// VisionUnchanged: the candidate equals the stored vision and its
+	// durable projections are current. A stale export may have been repaired.
 	VisionUnchanged VisionOutcome = "unchanged"
 	// VisionCommitted: the store holds the candidate and every projection
 	// (guardian cache, JSON, .mg, kernel facts) was installed.
@@ -423,6 +424,10 @@ const (
 // VisionUpdate is the receipt of a successful UpdateVisionFromBase.
 type VisionUpdate struct {
 	Outcome VisionOutcome
+	// AuthorityChanged indicates a semantic edit committed by this call.
+	AuthorityChanged bool
+	// MangleRepaired indicates an unchanged save repaired the durable export.
+	MangleRepaired bool
 	// Vision is the authority after the call, detached from the guardian.
 	Vision *Vision
 	// Digest is VisionDigest(Vision); an editor that keeps editing uses it as
@@ -445,7 +450,8 @@ type VisionUpdate struct {
 //     written.
 //   - conflicted: the stored vision is not base. Error is a *BaseStaleError
 //     carrying what changed; nothing was written.
-//   - unchanged: candidate equals the stored vision, whatever base was.
+//   - unchanged: candidate equals the stored vision, whatever base was,
+//     and durable projection reconciliation succeeded.
 //   - committed / projection pending: see VisionOutcome.
 //
 // Validation runs before any effect, and the base comparison runs inside the
@@ -463,7 +469,26 @@ func (g *Guardian) UpdateVisionFromBase(candidate, base *Vision) (VisionUpdate, 
 		return VisionUpdate{}, err
 	}
 	if VisionDigest(current) == VisionDigest(candidate) {
-		return VisionUpdate{Outcome: VisionUnchanged, Vision: cloneVision(current), Digest: VisionDigest(current)}, nil
+		result, err := syncVisionAuthority(g.store, filepath.Dir(g.store.Path()), current)
+		err = errors.Join(err, result.MangleError)
+		var stale *BaseStaleError
+		if errors.As(err, &stale) {
+			return VisionUpdate{}, stale
+		}
+		digest := VisionDigest(current)
+		if result.Vision != nil && VisionDigest(result.Vision) != digest {
+			return VisionUpdate{}, &BaseStaleError{
+				Expected: digest, Actual: VisionDigest(result.Vision), Changes: DiffVisions(current, result.Vision),
+			}
+		}
+		update := VisionUpdate{
+			Outcome: VisionUnchanged, Vision: cloneVision(current), Digest: digest, MangleRepaired: result.MangleRepaired,
+		}
+		if err != nil {
+			update.Outcome = VisionProjectionPending
+			update.ProjectionErrors = []error{err}
+		}
+		return update, nil
 	}
 
 	candidate = cloneVision(candidate)
@@ -483,6 +508,7 @@ func (g *Guardian) UpdateVisionFromBase(candidate, base *Vision) (VisionUpdate, 
 	}
 	update := VisionUpdate{
 		Outcome:          VisionCommitted,
+		AuthorityChanged: true,
 		Vision:           cloneVision(candidate),
 		Digest:           VisionDigest(candidate),
 		Changes:          DiffVisions(current, candidate),

@@ -348,10 +348,10 @@ func (g *Guardian) publishVision(vision *Vision) (stateErr error, projection []e
 	// anything updates the vision programmatically, and the next boot's
 	// reconciliation has to guess by mtime which half is real.
 	nerdDir := filepath.Dir(g.store.Path())
-	if _, err := WriteVisionJSON(nerdDir, vision); err != nil {
+	if err := g.store.ExportVisionJSON(nerdDir, vision); err != nil {
 		projection = append(projection, fmt.Errorf("export %s: %w", VisionJSONFileName, err))
 	}
-	if err := WriteVisionMangle(nerdDir, vision); err != nil {
+	if _, err := g.store.RepairVisionMangle(nerdDir, vision); err != nil {
 		projection = append(projection, fmt.Errorf("export %s: %w", VisionMangleFileName, err))
 	}
 	if err := g.refreshKernelFacts(); err != nil {

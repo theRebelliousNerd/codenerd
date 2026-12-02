@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -108,6 +109,15 @@ func TestHistoryRecall_NamesTheCurrentHandleForAStaleOne(t *testing.T) {
 	if _, err := recall.Recall(context.Background(), "some-observation-id", 0, 0); err == nil ||
 		!strings.Contains(err.Error(), "working context recall unavailable") {
 		t.Fatalf("an observation id did not go to the working set: %v", err)
+	}
+}
+
+func TestHistoryRecall_LargePageEndsAtTheLastCharacter(t *testing.T) {
+	evicted := []types.Message{{Role: "user", Text: "old"}}
+	recall := historyRecall{handle: historyEvictionHandle(evicted), evicted: evicted}
+	page, err := recall.Recall(t.Context(), recall.handle, 6, math.MaxInt)
+	if err != nil || !strings.Contains(page, `"conversation":"old"`) || !strings.Contains(page, `"next_offset":9`) {
+		t.Fatalf("large page = %s, %v, want the remaining body", page, err)
 	}
 }
 

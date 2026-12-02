@@ -62,6 +62,10 @@ func (m *Manager) Consult(ctx context.Context, req Request) (*Response, error) {
 	if ok {
 		f.waiters++
 	} else {
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("consultation with %s abandoned: %w", req.Specialist, err)
+		}
 		reuse = ReuseComputed
 		// The producer outlives any single consumer's deadline: it keeps the
 		// first caller's values but not its cancellation, and stops when the

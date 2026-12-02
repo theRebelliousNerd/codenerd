@@ -85,9 +85,11 @@ clears prior escalation state. Fileless and unreadable scopes are asked again
 unless the knowledge route applies. All consultation predicates share the
 explicit cortex home in `internal/shards/registration.go:545`.
 
-`internal/consultation/manager.go` continues to coalesce only in-flight work;
-its consumer receipt is not an evidence-revision receipt. Neither route
-measurement nor a consultation authorizes an effect or proves task correctness.
+`internal/consultation/manager.go` coalesces in-flight work. An already-canceled
+consumer can receive a completed receipt but cannot start a new producer.
+Receipts retain inline references and caveats and normalize finite confidence
+to the 0–1 scale (`internal/consultation/prompt.go:72`). A consultation receipt
+is advice and its self-reported confidence carries no acceptance authority.
 
 Evidence status: source-inspected and authored, not executed. Regression cases
 in `internal/session/consult_snapshot_test.go` cover answer transport, source
@@ -869,8 +871,14 @@ and bounded proof envelope is written atomically under
 `.nerd/sessions/<session>/deliberation/<thread>.json`, independently of debug
 logging. Pending values questions retain their options and original intent.
 Session loading restores that question. Runtime deliberation facts are ephemeral
-and are retracted by exact identity on exit; resuming explicitly reasserts the
-saved round rather than restoring all old executive facts at boot.
+and are retracted by exact identity on exit. An exact option reasserts the saved
+round only after the current local evidence snapshot matches the snapshot at
+question publication (`internal/deliberation/outcome.go:68` and
+`internal/deliberation/service.go:86`). A changed, missing, or unavailable
+snapshot leaves the design unresolved and saves the preference for reference.
+The snapshot uses project membership and includes dirty and untracked files.
+This check covers the published question pause. Evidence outside that local
+snapshot retains its own producer's freshness contract.
 
 `cmd/nerd/chat/model_handlers.go` resumes clarification using a saved intent and
 adds the answer to its constraints. It does not substitute the answer for the

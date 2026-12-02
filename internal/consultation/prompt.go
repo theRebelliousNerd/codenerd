@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -107,14 +108,16 @@ func parseArtifact(key, specialist, result string, duration time.Duration) *Arti
 			}
 			continue
 		}
-		if _, ok := cutField(trimmed, "REFERENCES:"); ok {
+		if rest, ok := cutField(trimmed, "REFERENCES:"); ok {
 			flush()
 			section = "references"
+			content.WriteString(rest)
 			continue
 		}
-		if _, ok := cutField(trimmed, "CAVEATS:"); ok {
+		if rest, ok := cutField(trimmed, "CAVEATS:"); ok {
 			flush()
 			section = "caveats"
+			content.WriteString(rest)
 			continue
 		}
 		if section != "" && trimmed != "" {
@@ -160,12 +163,12 @@ func applySection(a *Artifact, section, content string) {
 // 0-100, but models also write ratios ("0.85") and out-of-range values; the
 // first must not parse as zero and the second must not escape the scale.
 func parseConfidence(content string) (float64, bool) {
-	content = strings.TrimSuffix(strings.TrimSpace(content), "%")
+	content, percent := strings.CutSuffix(strings.TrimSpace(content), "%")
 	f, err := strconv.ParseFloat(strings.TrimSpace(content), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
-	if f > 1 {
+	if percent || f > 1 {
 		f /= 100
 	}
 	if f < 0 {

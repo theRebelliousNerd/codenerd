@@ -3,8 +3,11 @@ package northstar
 import (
 	"codenerd/internal/logging"
 	"codenerd/internal/sqlpragmas"
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -320,17 +323,16 @@ func (s *Store) LoadVision() (*Vision, error) {
 	return loadVisionRow(s.db)
 }
 
-// rowQuerier is the part of *sql.DB and *sql.Tx the vision row read needs, so
-// the same read serves the plain load and the in-transaction base comparison.
+// rowQuerier lets a plain load, a save and a projection read the same row.
 type rowQuerier interface {
-	QueryRow(query string, args ...any) *sql.Row
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func loadVisionRow(q rowQuerier) (*Vision, error) {
 	var v Vision
 	var personasJSON, capsJSON, risksJSON, reqsJSON, constraintsJSON sql.NullString
 
-	err := q.QueryRow(`
+	err := q.QueryRowContext(context.Background(), `
 		SELECT mission, problem, vision_statement, personas_json, capabilities_json,
 			risks_json, requirements_json, constraints_json, created_at, updated_at
 		FROM vision WHERE id = 1
@@ -361,6 +363,55 @@ func loadVisionRow(q rowQuerier) (*Vision, error) {
 	}
 
 	return &v, nil
+}
+
+// withCurrentVision fences the generation check and filesystem replacement
+// against other store connections, including those in other processes.
+func (s *Store) withCurrentVision(expected *Vision, project func(*Vision) error) (err error) {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("reserve current vision for projection: %w", err)
+	}
+	defer func() {
+		if _, rollbackErr := conn.ExecContext(ctx, "ROLLBACK"); rollbackErr != nil {
+			// The pooled connection must not retain the reservation.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			err = errors.Join(err, fmt.Errorf("release vision projection reservation: %w", rollbackErr))
+		}
+	}()
+	current, err := loadVisionRow(conn)
+	if err != nil {
+		return err
+	}
+	if actual, want := VisionDigest(current), VisionDigest(expected); actual != want {
+		return &BaseStaleError{Expected: want, Actual: actual}
+	}
+	return project(current)
+}
+
+// RepairVisionMangle converges the generated export for the expected vision.
+func (s *Store) RepairVisionMangle(nerdDir string, expected *Vision) (bool, error) {
+	var repaired bool
+	err := s.withCurrentVision(expected, func(current *Vision) error {
+		var err error
+		repaired, err = repairVisionMangleFile(nerdDir, current)
+		return err
+	})
+	return repaired, err
+}
+
+// ExportVisionJSON writes the store's current vision to the editable surface
+// while fencing off any older, superseded store writer.
+func (s *Store) ExportVisionJSON(nerdDir string, expected *Vision) error {
+	return s.withCurrentVision(expected, func(current *Vision) error {
+		_, err := WriteVisionJSON(nerdDir, current)
+		return err
+	})
 }
 
 // HasVision returns true if a vision is defined.
@@ -793,7 +844,7 @@ func (s *Store) ResetSessionObservations() error {
 
 func lookupVisionCreatedAt(q rowQuerier) (time.Time, error) {
 	var createdAt time.Time
-	err := q.QueryRow(`SELECT created_at FROM vision WHERE id = 1`).Scan(&createdAt)
+	err := q.QueryRowContext(context.Background(), `SELECT created_at FROM vision WHERE id = 1`).Scan(&createdAt)
 	if err == sql.ErrNoRows {
 		return time.Time{}, nil
 	}

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"codenerd/internal/evidence"
 	"codenerd/internal/sessionlog"
 	"codenerd/internal/types"
 )
@@ -62,6 +63,12 @@ func (s *Service) finish(ctx context.Context, t *Thread, r *Round) (Outcome, err
 		t.Status, t.Asked = "awaiting_values", true
 		out.Question = question
 		t.Question, t.Options = question, out.Options
+		// A missing snapshot leaves the question available as a record of
+		// the preference, but cannot license replay of the assessment.
+		t.WorkspaceAtAsk, _ = evidence.Snapshot(ctx, s.Workspace)
+		if err := ctx.Err(); err != nil {
+			return Outcome{}, err
+		}
 	case "stop_values":
 		t.Status = "unresolved_values"
 	default:
@@ -89,6 +96,9 @@ func choice(r Round, answer string) *Candidate {
 func (out Outcome) Note() string {
 	if out.Thread == nil {
 		return ""
+	}
+	if out.Thread.Status == "stale_evidence" {
+		return "Your preference is saved. The workspace evidence changed or could not be verified, so the design remains unresolved."
 	}
 	if out.Thread.Status != "ready" {
 		return "Deliberation: " + out.Thread.Status + "."

@@ -610,6 +610,9 @@ two wins (file mtime versus the store's updated_at); ties go to the store.`,
 		if err != nil {
 			return fmt.Errorf("reconcile vision: %w", err)
 		}
+		if result.MangleError != nil {
+			return fmt.Errorf("vision authority reconciled with projection pending: %w", result.MangleError)
+		}
 
 		switch result.Direction {
 		case northstar.SyncImported:
@@ -621,7 +624,11 @@ two wins (file mtime versus the store's updated_at); ties go to the store.`,
 				fmt.Println("No vision defined in either surface - nothing to reconcile.")
 				return nil
 			}
-			fmt.Println("Already in sync.")
+			if result.MangleRepaired {
+				fmt.Printf("Vision unchanged. Repaired %s.\n", result.ManglePat)
+			} else {
+				fmt.Println("Already in sync.")
+			}
 		}
 		if result.Vision != nil {
 			fmt.Printf("Mission: %s\n", result.Vision.Mission)
@@ -676,12 +683,12 @@ var northstarLoadCmd = &cobra.Command{
 		}
 		fmt.Printf("Wrote %s\n", store.Path())
 
-		if _, err := northstar.WriteVisionJSON(nerdDir, vision); err != nil {
+		if err := store.ExportVisionJSON(nerdDir, vision); err != nil {
 			return fmt.Errorf("export vision JSON (store write succeeded): %w", err)
 		}
 		fmt.Printf("Wrote %s\n", filepath.Join(nerdDir, northstar.VisionJSONFileName))
 
-		if err := northstar.WriteVisionMangle(nerdDir, vision); err != nil {
+		if _, err := store.RepairVisionMangle(nerdDir, vision); err != nil {
 			return fmt.Errorf("export vision facts (store write succeeded): %w", err)
 		}
 		fmt.Printf("Wrote %s\n", filepath.Join(nerdDir, northstar.VisionMangleFileName))

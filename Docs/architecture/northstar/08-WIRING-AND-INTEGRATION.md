@@ -88,6 +88,12 @@ Commands: `show`, `summary`, `query`, `facts`, `export`, `stats`.
 
 All read **filesystem artifacts** (`.nerd/northstar.json`, `.nerd/northstar.mg`), not `internal/northstar.Store`.
 
+Guardian initialization checks the generated Mangle projection through
+`SyncVisionAuthority` (`internal/northstar/guardian.go:179`). The explicit
+CLI sync uses the same result. Chat's unchanged save also consumes the repair
+result and defers a requested campaign while a durable projection is pending
+(`cmd/nerd/chat/northstar_persistence.go:100`).
+
 Wizard (chat) produces those artifacts; Guardian DB is separate unless something bridges them.
 
 ## 8. Workspace init

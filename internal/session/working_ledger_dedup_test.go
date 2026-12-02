@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Same file at same revision must never be carried twice.
+// An unchanged latest focus view need only be carried once.
 func TestWorkingLedger_NeverCarriesSameFocusViewTwice(t *testing.T) {
 	t.Parallel()
 	l := newShedLoop(t, "a.go", "b.go", "a.go")
@@ -121,36 +121,15 @@ func TestWorkingLedger_DedupSavingOnRepeatedSequence(t *testing.T) {
 
 func TestWorkingLedger_CarriedViewsNilGuardInitializes(t *testing.T) {
 	t.Parallel()
-	l := newShedLoop(t, "a.go")
-	if got := len(l.loop.snapshots); got != 1 {
-		t.Fatalf("setup must carry one snapshot, got %d", got)
-	}
-	// Force the zero value the nil guard defends against: a loop with no
-	// dedup set must not panic and must still enforce once-per-view.
+	l := newShedLoop(t)
 	l.loop.carriedViews = nil
 	l.round("a.go")
-	if l.loop.carriedViews == nil {
-		t.Fatalf("carriedViews nil guard did not initialize set on same view")
-	}
-	if got := len(l.loop.carriedViews); got != 0 {
-		t.Fatalf("same file/same revision/same view must not re-append, set size = %d, want 0", got)
-	}
-	if got := len(l.loop.snapshots); got != 1 {
-		t.Fatalf("same view after nil guard must not append, snapshots = %d, want 1", got)
-	}
-	l.round("b.go")
-	if l.loop.carriedViews == nil {
-		t.Fatalf("carriedViews nil guard did not initialize set on new view")
-	}
 	if got := len(l.loop.carriedViews); got != 1 {
-		t.Fatalf("new view after nil guard must populate set, size = %d, want 1", got)
+		t.Fatalf("first view must populate the map, size = %d, want 1", got)
 	}
-	if got := len(l.loop.snapshots); got != 2 {
-		t.Fatalf("new view after nil guard must append, snapshots = %d, want 2", got)
-	}
-	l.round("b.go")
-	if got := len(l.loop.snapshots); got != 2 {
-		t.Fatalf("duplicate view must not append twice, snapshots = %d, want 2", got)
+	l.round("a.go")
+	if got := len(l.loop.snapshots); got != 1 {
+		t.Fatalf("unchanged view must not append twice, snapshots = %d, want 1", got)
 	}
 }
 

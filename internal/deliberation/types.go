@@ -86,6 +86,7 @@ type Thread struct {
 	Fingerprint      string            `json:"fingerprint"`
 	Asked            bool              `json:"asked"`
 	Question         string            `json:"question,omitempty"`
+	WorkspaceAtAsk   string            `json:"question_workspace,omitempty"`
 	Options          []string          `json:"options,omitempty"`
 	Answer           string            `json:"answer,omitempty"`
 	Status           string            `json:"status"`

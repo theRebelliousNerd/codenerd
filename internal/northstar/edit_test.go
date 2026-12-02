@@ -307,6 +307,7 @@ func TestUpdateVisionFromBase_UnchangedRewritesNothing(t *testing.T) {
 	g, dir := newEditGuardian(t)
 	base := seedRich(t, g)
 	before := stat(t, dir, VisionJSONFileName)
+	mangleBefore := stat(t, dir, VisionMangleFileName)
 	time.Sleep(20 * time.Millisecond)
 
 	candidate, err := MergeViewEdit(base, wizardView(base))
@@ -326,6 +327,99 @@ func TestUpdateVisionFromBase_UnchangedRewritesNothing(t *testing.T) {
 	}
 	if !stat(t, dir, VisionJSONFileName).Equal(before) {
 		t.Fatal("a no-op edit rewrote the JSON export")
+	}
+	if !stat(t, dir, VisionMangleFileName).Equal(mangleBefore) {
+		t.Fatal("a no-op edit rewrote the Mangle export")
+	}
+}
+
+func TestUpdateVisionFromBase_UnchangedRecoversPendingMangle(t *testing.T) {
+	g, dir := newEditGuardian(t)
+	base := seedRich(t, g)
+	path := filepath.Join(dir, VisionMangleFileName)
+	old := RenderVisionMangle(base)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	candidate := cloneVision(base)
+	candidate.Mission = "Updated mission requiring projection recovery"
+	admitted, err := g.UpdateVisionFromBase(candidate, base)
+	if err != nil || admitted.Outcome != VisionProjectionPending || len(admitted.ProjectionErrors) == 0 {
+		t.Fatalf("first save: %+v, %v", admitted, err)
+	}
+	retry, err := g.UpdateVisionFromBase(admitted.Vision, admitted.Vision)
+	if err != nil || retry.Outcome != VisionProjectionPending || len(retry.ProjectionErrors) == 0 || len(retry.Changes) != 0 {
+		t.Fatalf("blocked unchanged retry lost projection debt: %+v, %v", retry, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(old), 0644); err != nil {
+		t.Fatal(err)
+	}
+	before := stat(t, dir, VisionJSONFileName)
+	retry, err = g.UpdateVisionFromBase(admitted.Vision, admitted.Vision)
+	if err != nil || retry.Outcome != VisionUnchanged || len(retry.ProjectionErrors) != 0 || len(retry.Changes) != 0 {
+		t.Fatalf("recovered unchanged retry: %+v, %v", retry, err)
+	}
+	if body, err := os.ReadFile(path); err != nil || string(body) != RenderVisionMangle(admitted.Vision) {
+		t.Fatalf("repair failed to restore the admitted export: %s, %v", body, err)
+	}
+	if current, err := g.store.LoadVision(); err != nil || !current.UpdatedAt.Equal(admitted.Vision.UpdatedAt) ||
+		!stat(t, dir, VisionJSONFileName).Equal(before) {
+		t.Fatalf("repair rewrote the healthy authority or JSON: %+v, %v", current, err)
+	}
+}
+
+func TestUpdateVisionFromBase_UnchangedPreservesRejectedJSON(t *testing.T) {
+	for name, edited := range map[string]string{
+		"malformed": `{"Mission":"unclosed`,
+		"draft":     `{"Problem":"my unfinished draft"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, dir := newEditGuardian(t)
+			base := seedRich(t, g)
+			path := filepath.Join(dir, VisionJSONFileName)
+			if err := os.WriteFile(path, []byte(edited), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := stat(t, dir, VisionMangleFileName)
+			update, err := g.UpdateVisionFromBase(base, base)
+			if err != nil || update.Outcome != VisionProjectionPending || len(update.ProjectionErrors) != 1 ||
+				!errors.Is(update.ProjectionErrors[0], ErrVisionImportRejected) {
+				t.Fatalf("unsupported JSON was not surfaced: %+v, %v", update, err)
+			}
+			if body, err := os.ReadFile(path); err != nil || string(body) != edited || !stat(t, dir, VisionMangleFileName).Equal(before) {
+				t.Fatalf("rejected user edit changed during recovery: %s, %v", body, err)
+			}
+		})
+	}
+}
+
+func TestUpdateVisionFromBase_UnchangedReconcilesNewerAuthoredJSON(t *testing.T) {
+	g, dir := newEditGuardian(t)
+	base := seedRich(t, g)
+	edited := cloneVision(base)
+	edited.Mission = "New mission authored in JSON"
+	if _, err := WriteVisionJSON(dir, edited); err != nil {
+		t.Fatal(err)
+	}
+	newer := base.UpdatedAt.Add(2 * time.Second)
+	if err := os.Chtimes(filepath.Join(dir, VisionJSONFileName), newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.UpdateVisionFromBase(base, base); !errors.Is(err, ErrVisionBaseStale) {
+		t.Fatalf("the old wizard should re-open on the accepted JSON vision: %v", err)
+	}
+	current, err := g.store.LoadVision()
+	if err != nil || !VisionsEquivalent(current, edited) {
+		t.Fatalf("approved JSON edit was lost: %+v, %v", current, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, VisionMangleFileName)); err != nil || string(body) != RenderVisionMangle(current) {
+		t.Fatalf("reconciliation published the wrong generation: %s, %v", body, err)
 	}
 }
 

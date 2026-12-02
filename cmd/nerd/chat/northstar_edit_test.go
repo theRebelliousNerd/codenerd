@@ -433,3 +433,49 @@ func TestSaveNorthstar_UnchangedAndCommittedMessages(t *testing.T) {
 		t.Fatalf("commit message = %q", last)
 	}
 }
+
+func TestSaveNorthstar_CampaignWaitsForDurableProjectionRecovery(t *testing.T) {
+	workspace := seedNorthstar(t, richNorthstar())
+	m := InitChat(Config{})
+	t.Cleanup(m.shutdownCancel)
+	m.workspace = workspace
+	m.northstarWizard = openNorthstar(t, workspace)
+	m.northstarWizard.Mission = "Mission under revision"
+	path := filepath.Join(workspace, ".nerd", northstar.VisionMangleFileName)
+	old, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, header := range []string{"Northstar Saved - Projection Pending", "Northstar Unchanged - Projection Pending"} {
+		next, cmd := m.saveNorthstar(true)
+		m = next.(Model)
+		last := m.history[len(m.history)-1].Content
+		if cmd != nil || !strings.Contains(last, header) || !strings.Contains(last, "Campaign not started") {
+			t.Fatalf("pending save returned a campaign or omitted debt: %q", last)
+		}
+		m.northstarWizard = openNorthstar(t, workspace)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, old, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Use the still-open editor. This call itself must verify and repair
+	// rather than rely on the previous reopen of the wizard.
+	next, cmd := m.saveNorthstar(true)
+	m = next.(Model)
+	last := m.history[len(m.history)-1].Content
+	if cmd == nil || !strings.Contains(last, "Northstar Unchanged") || !strings.Contains(last, "Mangle export was repaired") {
+		t.Fatalf("recovered save did not release the campaign command: %q", last)
+	}
+	if body, err := os.ReadFile(path); err != nil || !strings.Contains(string(body), "Mission under revision") {
+		t.Fatalf("new mission is missing from the durable export: %s, %v", body, err)
+	}
+}

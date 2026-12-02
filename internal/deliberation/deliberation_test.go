@@ -1,6 +1,7 @@
 package deliberation
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -80,6 +81,101 @@ func TestChoice_MatchesIDOrOfferedOption(t *testing.T) {
 	}
 	if choice(r, "something else") != nil {
 		t.Error("an unrelated answer chose a candidate")
+	}
+}
+
+func TestValuesReplayRequiresUnchangedWorkspace(t *testing.T) {
+	for _, change := range []string{"unchanged", "edited", "legacy", "unavailable"} {
+		t.Run(change, func(t *testing.T) {
+			root := t.TempDir()
+			file := filepath.Join(root, "request.go")
+			if err := os.WriteFile(file, []byte("package request\nfunc Resume() {}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			kernel, err := core.NewRealKernel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			round := validRound()
+			round.Challenge.Question = "Which resume interface should callers use?"
+			for i := range round.Challenge.Assessments {
+				round.Challenge.Assessments[i].Success = true
+				round.Challenge.Assessments[i].Items = []Item{{Key: "preference", Severity: "critical", Kind: "values"}}
+			}
+			calls := 0
+			service := &Service{Workspace: root, Session: "values", Kernel: kernel, RunShard: func(_ context.Context, role string, _ Frame) (string, error) {
+				calls++
+				var result any = round.Challenge
+				if role == Proposer {
+					result = round.Proposal
+				}
+				body, err := json.Marshal(result)
+				return string(body), err
+			}}
+			thread := &Thread{Request: "Design a resume interface", Mode: "propose", DesignOnly: true}
+			out, err := service.Run(t.Context(), thread)
+			if err != nil || out.Action != "ask_once" {
+				t.Fatalf("values question: outcome=%+v err=%v", out, err)
+			}
+			if change == "edited" {
+				if err := os.WriteFile(file, []byte("package request\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change == "unavailable" {
+				if err := os.Symlink("request.go", filepath.Join(root, "alias.go")); err != nil {
+					t.Skipf("workspace symlinks unavailable: %v", err)
+				}
+			}
+			if change == "legacy" {
+				path, err := service.path(thread.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var old map[string]json.RawMessage
+				if err := json.Unmarshal(body, &old); err != nil {
+					t.Fatal(err)
+				}
+				delete(old, "question_workspace")
+				body, err = json.Marshal(old)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved, err := service.Load(thread.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved.Answer = out.Options[1]
+			answer := saved.Answer
+			out, err = service.Run(t.Context(), saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "unchanged" {
+				if out.Thread.Status != "ready" || out.Candidate == nil || out.Candidate.ID != "b" {
+					t.Fatalf("unchanged workspace should resume the selected option: %+v", out)
+				}
+			} else {
+				if out.Thread.Status != "stale_evidence" || out.Candidate != nil || strings.Contains(out.Note(), "Decided:") {
+					t.Fatalf("historical assessment was accepted: %+v (%s)", out, out.Note())
+				}
+				persisted, err := service.Load(thread.ID)
+				if err != nil || persisted.Status != "stale_evidence" || persisted.Answer != answer || len(persisted.Rounds) != 1 {
+					t.Fatalf("preference or retained history lost: %+v, %v", persisted, err)
+				}
+			}
+			if calls != 2 {
+				t.Fatalf("replaying the exact answer called roles again: calls=%d", calls)
+			}
+		})
 	}
 }
 

@@ -23,6 +23,9 @@ supersedes: []
 
 ## 0. Verification basis and corrections
 
+Retained knowledge recall clamps a requested page to the remaining line
+count before computing the end offset (`internal/observation/knowledge.go:64`).
+
 - Element-index verification this turn covers every symbol range cited below
   (`package_outline internal/context`, 410 rows, complete).
 - Body-read verification this turn (campaign task `task_aab9612b_2_0`) covers:
