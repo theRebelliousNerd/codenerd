@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"codenerd/internal/browser"
@@ -310,7 +309,7 @@ func waitResearchControlEndpoint(ctx context.Context, controlURL string, dial fu
 			if ctx.Err() != nil {
 				return fmt.Errorf("research headless control endpoint did not stop before shutdown expired: %w", ctx.Err())
 			}
-			if errors.Is(err, syscall.ECONNREFUSED) {
+			if isResearchConnectionRefused(err) {
 				return nil
 			}
 			var netErr net.Error

@@ -66,6 +66,7 @@ func TestBrowserEventTelemetry_LiveCDPProvenanceAndCleanup(t *testing.T) {
 	cfg.EvidenceEnabled = &evidenceEnabled
 	cfg.SessionStore = filepath.Join(t.TempDir(), "sessions.json")
 	canceledStarted := make(chan struct{}, 1)
+	releaseCancelHandler := make(chan struct{})
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -74,9 +75,8 @@ func TestBrowserEventTelemetry_LiveCDPProvenanceAndCleanup(t *testing.T) {
 			_, _ = fmt.Fprint(w, `<!doctype html><title>telemetry</title><body>
 <script>
 console.error('access_token=console-secret-marker');
-const aborter = new AbortController();
-fetch('/cancel', {signal: aborter.signal}).catch(() => {});
-setTimeout(() => aborter.abort(), 25);
+window.cancelFixtureRequest = new AbortController();
+fetch('/cancel', {signal: window.cancelFixtureRequest.signal}).catch(() => {});
 fetch('/http-error').catch(() => {});
 const denied = new WebSocket('ws://' + location.host + '/ws-denied');
 denied.onerror = () => {};
@@ -95,7 +95,10 @@ setTimeout(() => { window.__dialogResult = confirm('access_token=dialog-secret-m
 			case canceledStarted <- struct{}{}:
 			default:
 			}
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-releaseCancelHandler:
+			}
 		case "/ws-denied":
 			http.Error(w, "websocket denied", http.StatusForbidden)
 		case "/ws-ok":
@@ -120,7 +123,10 @@ setTimeout(() => { window.__dialogResult = confirm('access_token=dialog-secret-m
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	defer func() {
+		close(releaseCancelHandler)
+		server.Close()
+	}()
 
 	sink := &telemetryLiveSink{}
 	manager := NewSessionManagerWithSink(cfg, sink)
@@ -142,13 +148,24 @@ setTimeout(() => { window.__dialogResult = confirm('access_token=dialog-secret-m
 		t.Fatal("created session has no page")
 	}
 
+	// Abort only after the loopback handler has seen the request.
+	select {
+	case <-canceledStarted:
+	case <-ctx.Done():
+		t.Fatal("cancel fixture request did not reach the local server")
+	}
+	if _, err := page.Context(ctx).Eval(`() => window.cancelFixtureRequest.abort()`); err != nil {
+		t.Fatalf("abort the loopback fixture request: %v", err)
+	}
+
 	initial := waitForTelemetryFacts(t, ctx, sink, func(facts []mangle.Fact) bool {
 		return hasFactMatching(facts, "net_http_error", 2, "/http-error") &&
 			hasFactMatching(facts, "net_http_error", 2, "/asset-error.js") &&
 			hasCanceledRequest(facts, "/cancel") &&
 			hasFactMatching(facts, "js_dialog", 1, "confirm") &&
 			hasFactMatching(facts, "ws_event", 3, "error") &&
-			hasFactMatching(facts, "ws_event", 3, "handshake_response") &&
+			hasSuccessfulWebSocketHandshake(facts, "/ws-ok") &&
+			hasFactMatching(facts, "ws_event", 3, "closed") &&
 			// console.error arrives via Runtime.consoleAPICalled as a
 			// console_event; the Log domain (browser_log) carries
 			// network/security entries, not console API calls, in this
@@ -156,11 +173,6 @@ setTimeout(() => { window.__dialogResult = confirm('access_token=dialog-secret-m
 			// satisfied and timed the test out at 45s.
 			hasFactMatching(facts, "console_event", 2, "access_token")
 	})
-	select {
-	case <-canceledStarted:
-	case <-ctx.Done():
-		t.Fatal("canceled fetch did not reach the local server")
-	}
 
 	startRequestID := requestIDForURL(initial, "/start")
 	if startRequestID == "" || !hasFactWithRequestStatus(initial, "net_response", startRequestID, 200) {

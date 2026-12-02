@@ -799,3 +799,21 @@ func TestBrowserRuntime_Close_UnstartedHeadlessNeedsNoControlEndpoint(t *testing
 		t.Fatalf("runtime context error = %v, want canceled", err)
 	}
 }
+
+func TestWaitResearchControlEndpoint_ClosedLoopbackListener(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlURL := "ws://" + listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	dialer := net.Dialer{Timeout: 100 * time.Millisecond}
+	if err := waitResearchControlEndpoint(ctx, controlURL, dialer.DialContext); err != nil {
+		t.Fatalf("closed loopback listener was not recognized: %v", err)
+	}
+}
