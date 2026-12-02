@@ -36,6 +36,7 @@ package regression
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -420,17 +421,44 @@ func SaveRun(workspace string, summary Summary) (string, error) {
 		return "", fmt.Errorf("create runs dir: %w", err)
 	}
 
-	name := fmt.Sprintf("%s.json", summary.StartedAt.Format("20060102-150405"))
-	path := filepath.Join(dir, name)
-
 	payload, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal summary: %w", err)
 	}
-	if err := os.WriteFile(path, payload, 0644); err != nil {
-		return "", fmt.Errorf("write run record: %w", err)
+	for {
+		stem := summary.StartedAt.UTC().Format(runStamp) + "-" + rand.Text()
+		path := filepath.Join(dir, stem+".json")
+		pending := filepath.Join(dir, stem+".pending")
+		// Exclusive staging reserves this identity across processes until the
+		// completed record is renamed. A previously published name is immutable.
+		f, err := os.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("reserve run record: %w", err)
+		}
+		_, err = os.Lstat(path)
+		if err == nil {
+			f.Close()
+			os.Remove(pending)
+			continue
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			_, err = f.Write(payload)
+		}
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil {
+			err = os.Rename(pending, path)
+		}
+		if err != nil {
+			os.Remove(pending)
+			return "", fmt.Errorf("publish run record: %w", err)
+		}
+		return path, nil
 	}
-	return path, nil
 }
 
 // FormatSummary renders a run as an aligned operator-facing table.
@@ -496,6 +524,37 @@ func firstLine(s string) string {
 	return s
 }
 
+const runStamp = "20060102-150405.000000000"
+
+// The historical publisher wrote the full timestamp as the first JSON field
+// but included only its local wall-clock second in the filename. Read the
+// header without decoding potentially large task output.
+func runOrderKey(path string) string {
+	name := filepath.Base(path)
+	const oldStamp = "20060102-150405"
+	if len(name) != len(oldStamp+".json") {
+		return name
+	}
+	if _, err := time.Parse(oldStamp, strings.TrimSuffix(name, ".json")); err != nil {
+		return name
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return name
+	}
+	defer f.Close()
+	decoder := json.NewDecoder(f)
+	if tok, err := decoder.Token(); err == nil && tok == json.Delim('{') {
+		if field, err := decoder.Token(); err == nil && field == "started_at" {
+			var started time.Time
+			if decoder.Decode(&started) == nil {
+				return started.UTC().Format(runStamp)
+			}
+		}
+	}
+	return name
+}
+
 // ListRuns returns persisted run record paths, newest first.
 func ListRuns(workspace string) ([]string, error) {
 	dir := RunsDir(workspace)
@@ -513,7 +572,10 @@ func ListRuns(workspace string) ([]string, error) {
 		}
 		paths = append(paths, filepath.Join(dir, e.Name()))
 	}
-	// Filenames are timestamp-prefixed, so reverse lexical order is newest first.
-	sort.Sort(sort.Reverse(sort.StringSlice(paths)))
+	keys := make(map[string]string, len(paths))
+	for _, path := range paths {
+		keys[path] = runOrderKey(path)
+	}
+	sort.SliceStable(paths, func(i, j int) bool { return keys[paths[i]] > keys[paths[j]] })
 	return paths, nil
 }

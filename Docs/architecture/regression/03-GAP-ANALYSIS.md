@@ -101,3 +101,9 @@
 | **Blended “shipping subsystem”** | **~35–45%** |
 
 Earlier auto-inventory “90%” scores measured **file presence**, not **product integration**. This corpus treats wiring as first-class.
+
+**GAP-REGRESSION-RUN-IDENTITY.** Same-second saves formerly truncated the same
+path. The exit condition is that simultaneous saves at an identical instant
+retain each distinct result, and a pre-existing record remains readable.
+
+Implemented in `internal/regression/battery.go:418` (SaveRun) and `internal/regression/battery.go:559` (ListRuns). `internal/regression/battery_features_test.go:607` exercises concurrent publication beside a legacy record.

@@ -3,10 +3,12 @@ package regression
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -599,5 +601,45 @@ func TestFirstLine_ShouldHandleCarriageReturnAndSingleLine(t *testing.T) {
 	}
 	if got := firstLine(""); got != "" {
 		t.Errorf("empty input must stay empty, got %q", got)
+	}
+}
+
+func TestConcurrentSaveRetainsEachRun(t *testing.T) {
+	ws := t.TempDir()
+	start := time.Date(2026, 8, 15, 10, 30, 0, 123, time.UTC)
+	if err := os.MkdirAll(RunsDir(ws), 0755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(RunsDir(ws), "20260815-103000.json")
+	original := []byte(`{"started_at":"2026-08-15T10:30:00.000000001Z","total":1}`)
+	if err := os.WriteFile(legacy, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	const saves = 16
+	var group sync.WaitGroup
+	for i := range saves {
+		group.Go(func() {
+			id := fmt.Sprintf("task-%d", i)
+			summ := Summary{StartedAt: start, Total: 1, Results: []Result{{TaskID: id}}}
+			path, err := SaveRun(ws, summ)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			raw, err := os.ReadFile(path)
+			var restored Summary
+			if err != nil || json.Unmarshal(raw, &restored) != nil || len(restored.Results) != 1 || restored.Results[0].TaskID != id {
+				t.Errorf("save %d returned another or incomplete record: %s", i, raw)
+			}
+		})
+	}
+	group.Wait()
+	runs, err := ListRuns(ws)
+	if err != nil || len(runs) != saves+1 || runs[len(runs)-1] != legacy {
+		t.Fatalf("wanted %d distinct saves followed by the older legacy record: %v, %v", saves, runs, err)
+	}
+	if got, err := os.ReadFile(legacy); err != nil || string(got) != string(original) {
+		t.Errorf("old record changed: %s, %v", got, err)
 	}
 }

@@ -128,7 +128,7 @@ nerd regression run → LoadBattery → RunBatteryWithOptions → SaveRun → Fo
 | Path | Role | Created by package? |
 |------|------|---------------------|
 | `{ws}/.nerd/regression/battery.yaml` | Canonical suite | **Yes** — `Seed` writes it when absent |
-| `{ws}/.nerd/regression/runs/` | Run records (`<UTC timestamp>.json`) | **Yes** — `SaveRun` / `RunsDir` |
+| `{ws}/.nerd/regression/runs/` | Run records (UTC nanosecond timestamp with a unique suffix for new records, legacy timestamps also readable) | **Yes** — `SaveRun` / `RunsDir` |
 
 ---
 

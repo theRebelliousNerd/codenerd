@@ -171,3 +171,10 @@ Would require package changes:
 - Fail-all mode  
 - Env injection map  
 - Streaming output callbacks  
+
+### Published run history
+
+Each successful save publishes one complete, immutable JSON record, even when
+two processes supply identical start times. Save attempts allocate independent
+record names. Listing must continue to discover the original second-precision
+filenames and order new runs by their UTC start time.
