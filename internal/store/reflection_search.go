@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -206,6 +207,16 @@ func (ls *LearningStore) RecallLearningsByEmbeddingContext(ctx context.Context, 
 	if strings.TrimSpace(query.ModelID) == "" {
 		return nil, fmt.Errorf("learning recall: the query embedding names no producing engine; its space cannot be matched")
 	}
+	nonzero := false
+	for _, f := range query.Vector {
+		if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
+			return nil, fmt.Errorf("learning recall: query embedding must be finite")
+		}
+		nonzero = nonzero || f != 0
+	}
+	if !nonzero {
+		return nil, fmt.Errorf("learning recall: query embedding has no direction")
+	}
 	if limit <= 0 {
 		limit = 5
 	}
@@ -230,9 +241,22 @@ func (ls *LearningStore) RecallLearningsByEmbeddingContext(ctx context.Context, 
 		return nil, nil
 	}
 
-	sort.Slice(all, func(i, j int) bool { return all[i].Score > all[j].Score })
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Score != all[j].Score {
+			return all[i].Score > all[j].Score
+		}
+		if all[i].ShardType != all[j].ShardType {
+			return all[i].ShardType < all[j].ShardType
+		}
+		return all[i].LearningID < all[j].LearningID
+	})
 	if len(all) > limit {
 		all = all[:limit]
+	}
+	// Preserve signed cosine through both cuts. The prompt receives the
+	// existing [0,1] evidence score after the nearest rows are selected.
+	for i := range all {
+		all[i].Score = clampScore(all[i].Score)
 	}
 	return all, nil
 }
@@ -347,30 +371,36 @@ func (ls *LearningStore) recallLearningsInShard(ctx context.Context, query Query
 			return nil, fmt.Errorf("ensure learning vector index for shard %q: %w", shardType, err)
 		}
 		queryBlob := encodeFloat32Slice(query.Vector)
+		// sqlite-vec yields SQL NULL for undefined cosine, which ascending
+		// sorts would rank first. Exclude invalid distances before LIMIT.
+		// The guard covers the cosine range [0,2] with room for rounding.
 		rows, err := db.QueryContext(ctx, `
+			WITH distances AS MATERIALIZED (
+				SELECT l.id, vec_distance_cosine(v.embedding, ?) AS distance
+				FROM learnings_vec v
+				JOIN learnings l ON l.id = v.learning_id
+				WHERE l.embedding_model_id = ? AND l.embedding_dim = ? AND l.embedding_task = ?
+				  AND v.embedding_model_id = l.embedding_model_id
+				  AND v.embedding_task = l.embedding_task
+				  AND v.handle_hash = COALESCE(l.handle_hash, '')
+			), nearest AS (
+				SELECT id, distance
+				FROM distances WHERE distance BETWEEN -1.0 AND 3.0
+				ORDER BY distance ASC, id ASC
+				LIMIT ?
+			)
 			SELECT l.id, COALESCE(l.semantic_handle, ''), l.fact_predicate, l.shard_type, l.learned_at,
 			       COALESCE(l.embedding_model_id, ''), COALESCE(l.embedding_dim, 0), COALESCE(l.embedding_task, ''),
-			       vec_distance_cosine(v.embedding, ?) AS distance,
-			       COALESCE(l.source_campaign, ''), COALESCE(l.confidence, 0)
-			FROM learnings_vec v
-			JOIN learnings l ON l.id = v.learning_id
-			WHERE l.embedding_model_id = ? AND l.embedding_dim = ? AND l.embedding_task = ?
-			  AND v.embedding_model_id = l.embedding_model_id
-			  AND v.embedding_task = l.embedding_task
-			  AND v.handle_hash = COALESCE(l.handle_hash, '')
-			ORDER BY distance ASC
-			LIMIT ?`, queryBlob, query.ModelID, len(query.Vector), learningDocumentTask(), limit)
+			       1.0 - n.distance, COALESCE(l.source_campaign, ''), COALESCE(l.confidence, 0)
+			FROM nearest n JOIN learnings l ON l.id = n.id
+			ORDER BY n.distance ASC, n.id ASC`, queryBlob, query.ModelID, len(query.Vector), learningDocumentTask(), limit)
 		if err == nil {
 			defer rows.Close()
 			var hits []LearningRecallHit
 			for rows.Next() {
 				var hit LearningRecallHit
-				var distance sql.NullFloat64
-				if err := rows.Scan(&hit.LearningID, &hit.Summary, &hit.Predicate, &hit.ShardType, &hit.LearnedAt, &hit.EmbeddingModelID, &hit.EmbeddingDim, &hit.EmbeddingTask, &distance, &hit.SourceCampaign, &hit.Confidence); err != nil {
-					continue
-				}
-				if distance.Valid {
-					hit.Score = clampScore(1 - distance.Float64)
+				if err := rows.Scan(&hit.LearningID, &hit.Summary, &hit.Predicate, &hit.ShardType, &hit.LearnedAt, &hit.EmbeddingModelID, &hit.EmbeddingDim, &hit.EmbeddingTask, &hit.Score, &hit.SourceCampaign, &hit.Confidence); err != nil {
+					return nil, fmt.Errorf("scan learning recall result for shard %q: %w", shardType, err)
 				}
 				hits = append(hits, hit)
 			}
