@@ -384,6 +384,9 @@ jobs:
           $cases = @(
             'TestWindowsStagedWritePreservesProtectedDestinationDACL',
             'TestWindowsStreamStageRetainsDestinationDACLBeforeAnyPayload',
+            'TestWindowsWriteFilePreservingModeRetainsNamedDataStream',
+            'TestWindowsPrivateStageKeepsItsOwnStreamsAndMergesMissingStreams',
+            'TestWindowsPrivateStageStreamFailureLeavesOriginalAndSuppliedStream',
             'TestWindowsExistingPrivateCorpusUsesRestrictedCandidateAndSidecars',
             'TestWindowsCorpusPublicationPreservesOrdinaryInheritedDACL'
           )

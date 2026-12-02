@@ -25,6 +25,9 @@ func destinationAccess(path string) (*windows.SECURITY_DESCRIPTOR, error) {
 	if !info.Mode().IsRegular() {
 		return nil, nil
 	}
+	if err := rejectResourceAttributes(path); err != nil {
+		return nil, err
+	}
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err == nil && sd == nil {
 		err = errors.New("destination has no security descriptor")
@@ -70,7 +73,7 @@ func preserveStagedAccess(staged, destination string) error {
 	if err := verifyStagedDACL(descriptor, applied); err != nil {
 		return err
 	}
-	return nil
+	return preserveNamedStreams(staged, destination)
 }
 
 // Compare ordered ACEs and the protection bit. Control bookkeeping such
@@ -161,6 +164,9 @@ func createStagedFile(destination, pattern string) (*os.File, error) {
 	applied, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err == nil {
 		err = verifyStagedDACL(descriptor, applied)
+	}
+	if err == nil {
+		err = preserveNamedStreams(path, destination)
 	}
 	if err != nil {
 		_ = file.Close()

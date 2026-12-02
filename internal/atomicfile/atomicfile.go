@@ -189,8 +189,8 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 }
 
 // CreateTempForReplace creates an empty sibling stage. On Windows, an
-// existing regular destination supplies its DACL before the caller can
-// write payload bytes. The caller owns the returned file and its cleanup.
+// existing regular destination supplies its DACL and named data streams.
+// The default stream is empty. The caller owns the returned file and cleanup.
 func CreateTempForReplace(destination, pattern string) (*os.File, error) {
 	return createStagedFile(destination, pattern)
 }
@@ -202,8 +202,8 @@ func CreatePrivateStagingDir(dir, pattern string) (string, error) {
 	return createPrivateStagingDir(dir, pattern)
 }
 
-// ReplacePrivateStage applies existing destination access to a completed
-// candidate inside a private staging directory, then publishes it.
+// ReplacePrivateStage applies existing destination access and missing named
+// streams to a private candidate, then publishes it. Supplied streams win.
 func ReplacePrivateStage(src, dst string) error {
 	mu := lockPath(dst)
 	defer mu.Unlock()
