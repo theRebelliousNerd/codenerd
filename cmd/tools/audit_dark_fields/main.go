@@ -114,12 +114,17 @@ func main() {
 			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			f, perr := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			source, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel := filepath.ToSlash(path)
+			f, perr := parser.ParseFile(fset, rel, source, parser.SkipObjectResolution)
 			if perr != nil {
-				return fmt.Errorf("parse %s: %w", path, perr)
+				return fmt.Errorf("parse %s: %w", rel, perr)
 			}
 			files = append(files, f)
-			paths = append(paths, filepath.ToSlash(path))
+			paths = append(paths, rel)
 			return nil
 		})
 		if err != nil {

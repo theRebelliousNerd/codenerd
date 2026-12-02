@@ -131,6 +131,13 @@ func findModuleRoot(start string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return "", fmt.Errorf("stat %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("stat %s: not a directory", dir)
+	}
 	for {
 		gomod := filepath.Join(dir, "go.mod")
 		st, err := os.Stat(gomod)

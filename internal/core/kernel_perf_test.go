@@ -217,15 +217,16 @@ func TestConePlanMatchesProgramScanOnProductionCorpus(t *testing.T) {
 // evaluation made every write a full fixpoint (8 s on a 575k-fact world).
 func TestEvaluationStats_ProvenanceKeepsWritesIncremental(t *testing.T) {
 	k := newPerfKernel(t, 8)
-	if ev := k.LastEvaluation(); ev.Mode != "full" || ev.EngineDuration <= 0 || ev.Rules != 3 {
-		t.Fatalf("explicit Evaluate recorded %+v, want a full evaluation of 3 rules", ev)
+	if ev := k.LastEvaluation(); ev.Mode != "full" || ev.InputFacts != 24 || ev.Rules != 3 {
+		t.Fatalf("explicit Evaluate recorded %+v, want a full evaluation of 3 rules with 24 input facts", ev)
 	}
 	k.EnableProvenance()
 	if err := k.Assert(Fact{Predicate: "perf_quiet", Args: []any{"n2"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.Query("perf_quiet_seen"); err != nil {
-		t.Fatal(err)
+	facts, err := k.Query(`perf_quiet_seen("n2")`)
+	if err != nil || len(facts) != 1 {
+		t.Fatalf("query derived fact after incremental write: facts=%v err=%v", facts, err)
 	}
 	if ev := k.LastEvaluation(); ev.Mode == "full" {
 		t.Fatalf("a named write with provenance on ran a full evaluation (fallback %q)", ev.ConeFallback)

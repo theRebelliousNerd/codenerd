@@ -176,3 +176,29 @@ func TestParsePromptAtomYAML_PriorityIsIgnoredNotRead(t *testing.T) {
 		t.Fatalf("importance = %v, want unscored: priority must not become a level", got)
 	}
 }
+
+func TestParsePromptAtomYAML_RelativeContentFile(t *testing.T) {
+	for _, path := range []string{"/abs/body.txt", `C:\abs\body.txt`, `\\share\dir\body.txt`, "c:body.txt", "sub/body.txt"} {
+		t.Run(path, func(t *testing.T) {
+			data := []byte(`- schema_version: 1
+  id: test/content-file
+  category: methodology
+  is_mandatory: false
+  content_file: '` + path + `'
+`)
+			parsed, _, err := ParsePromptAtomYAML(data, "fixture.yaml", func(sourcePath, contentPath string) ([]byte, error) {
+				if path != "sub/body.txt" || contentPath != path || sourcePath != "fixture.yaml" {
+					t.Fatalf("unexpected reader call for source %q and content %q", sourcePath, contentPath)
+				}
+				return []byte("fixture content"), nil
+			})
+			if path == "sub/body.txt" {
+				if err != nil || len(parsed) != 1 || parsed[0].Atom.Content != "fixture content" {
+					t.Fatalf("relative content_file: parsed=%+v err=%v", parsed, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "must be relative") {
+				t.Fatalf("expected relative path error, got %v", err)
+			}
+		})
+	}
+}

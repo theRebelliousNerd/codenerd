@@ -25,16 +25,13 @@ func TestFindModuleRootStatErrorBranch(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write blocker file: %v", err)
 	}
-	// blocker is a regular file, so anything beneath it cannot be statted
-	// normally: Stat on blocker/subdir/go.mod fails with ENOTDIR, which
-	// os.IsNotExist reports as false, exercising the stat-error branch.
-	start := filepath.Join(blocker, "subdir")
-	_, err := findModuleRoot(start)
-	if err == nil {
-		t.Fatalf("findModuleRoot(%q) = nil error, want stat error", start)
-	}
-	if !strings.Contains(err.Error(), "stat ") {
-		t.Fatalf("findModuleRoot(%q) error = %q, want stat prefix", start, err.Error())
+	// A valid ancestor module must not mask the invalid starting path.
+	writeFile(t, filepath.Join(tmp, "go.mod"), "module fixture\n")
+	for _, start := range []string{blocker, filepath.Join(blocker, "subdir"), filepath.Join(tmp, "missing")} {
+		got, err := findModuleRoot(start)
+		if err == nil || !strings.Contains(err.Error(), start) {
+			t.Errorf("findModuleRoot(%q) = %q, %v; want a diagnostic for the invalid start", start, got, err)
+		}
 	}
 }
 

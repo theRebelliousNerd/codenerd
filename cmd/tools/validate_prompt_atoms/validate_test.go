@@ -444,14 +444,16 @@ func TestValidateAtomDef_ContentFileBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("absolute content_file errors", func(t *testing.T) {
-		d := newDef()
-		d.Content = ""
-		d.ContentFile = "/abs/path.txt"
-		if msg := errorMessages(validateAtomDef("p.yaml", "p.yaml", d, valid, opts)); !strings.Contains(msg, "must be relative") {
-			t.Fatalf("expected relative error, got %q", msg)
-		}
-	})
+	for _, path := range []string{"/abs/path.txt", "C:/abs/path.txt", `C:\abs\path.txt`, `C:drive-relative.txt`, `\\share\dir\path.txt`} {
+		t.Run("reject rooted content_file "+path, func(t *testing.T) {
+			d := newDef()
+			d.Content = ""
+			d.ContentFile = path
+			if msg := errorMessages(validateAtomDef("p.yaml", "p.yaml", d, valid, opts)); !strings.Contains(msg, "must be relative") {
+				t.Fatalf("expected relative error, got %q", msg)
+			}
+		})
+	}
 
 	t.Run("missing content_file errors", func(t *testing.T) {
 		d := newDef()

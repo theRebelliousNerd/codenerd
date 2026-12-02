@@ -279,7 +279,7 @@ func validateAtomDef(path, relPath string, def atomDefinition, validCategories m
 
 	if inline == "" && contentFile != "" {
 		// Validate referenced content file exists.
-		if filepath.IsAbs(contentFile) {
+		if !prompt.IsRelativeAtomContentPath(contentFile) {
 			issues = append(issues, issue{Severity: severityError, File: path, AtomID: atomID, Message: "content_file must be relative (not absolute)"})
 		} else {
 			full := filepath.Join(filepath.Dir(path), contentFile)

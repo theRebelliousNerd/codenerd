@@ -504,6 +504,22 @@ func legacySelectorFieldCount(fields legacySelectorFields) int {
 		len(fields.Languages) + len(fields.Frameworks) + len(fields.WorldStates)
 }
 
+// IsRelativeAtomContentPath reports whether a content_file path is relative
+// to its atom on either Windows or POSIX. Drive-qualified paths may resolve
+// against another working directory, even when they lack a root separator.
+func IsRelativeAtomContentPath(path string) bool {
+	if path == "" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") {
+		return false
+	}
+	if len(path) >= 2 && path[1] == ':' {
+		drive := path[0]
+		if (drive >= 'a' && drive <= 'z') || (drive >= 'A' && drive <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
 func (definition AtomDefinition) toPromptAtom(sourcePath string, readContent AtomContentReader) (*PromptAtom, error) {
 	definition.ID = strings.TrimSpace(definition.ID)
 	if definition.ID == "" {
@@ -531,7 +547,7 @@ func (definition AtomDefinition) toPromptAtom(sourcePath string, readContent Ato
 		return nil, fmt.Errorf("atom %s sets both content and content_file", definition.ID)
 	}
 	if strings.TrimSpace(content) == "" && contentFile != "" {
-		if filepath.IsAbs(contentFile) {
+		if !IsRelativeAtomContentPath(contentFile) {
 			return nil, fmt.Errorf("atom %s content_file must be relative", definition.ID)
 		}
 		if readContent == nil {
