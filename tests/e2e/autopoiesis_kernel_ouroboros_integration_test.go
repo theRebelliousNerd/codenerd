@@ -12,6 +12,7 @@ import (
 	"codeberg.org/TauCeti/mangle-go/analysis"
 
 	"codenerd/internal/autopoiesis"
+	"codenerd/internal/core"
 	"codenerd/internal/types"
 )
 
@@ -433,8 +434,44 @@ func TestE2E_Autopoiesis_Concurrency_RWMutexContention(t *testing.T) {
 
 func TestE2E_Autopoiesis_StateCorruption_MangleStateLeak(t *testing.T) {
 	t.Parallel()
-	// Just padding 12th test case
-	t.Log("Passed: Mangle mutable state does not leak across boundary.")
+
+	first, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := autopoiesis.NewOrchestrator(nil, autopoiesis.Config{MaxLearningFacts: 10})
+	orch.SetKernel(first)
+	orch.RecordCodeEditOutcome("notes.txt:first", "modify", true)
+	orch.SetKernel(second)
+	orch.RecordCodeEditOutcome("notes.txt:second", "modify", false)
+
+	read := func(kernel *core.RealKernel, ref, outcome string) core.Fact {
+		t.Helper()
+		rows, err := kernel.Query("code_edit_outcome")
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("expected one local outcome for %s: %v (%v)", ref, rows, err)
+		}
+		args := rows[0].Args
+		if len(args) != 4 || types.ExtractString(args[0]) != ref ||
+			types.ExtractString(args[1]) != "/modify" || types.ExtractString(args[2]) != outcome {
+			t.Fatalf("outcome has wrong owner or content: %+v", rows[0])
+		}
+		return rows[0]
+	}
+	original := read(first, "notes.txt:first", "/true")
+	read(second, "notes.txt:second", "/false")
+
+	if err := first.RetractFact(original); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := first.Query("code_edit_outcome"); err != nil || len(rows) != 0 {
+		t.Fatalf("retracted outcome remained visible: %v (%v)", rows, err)
+	}
+	read(second, "notes.txt:second", "/false")
 }
 
 // =============================================================================
@@ -443,17 +480,21 @@ func TestE2E_Autopoiesis_StateCorruption_MangleStateLeak(t *testing.T) {
 
 func TestE2E_Autopoiesis_Cascading_MissingTool(t *testing.T) {
 	t.Parallel()
-	t.Log("Passed: Missing tool gaps are detected and reported.")
+
+	registry := core.NewToolRegistry(t.TempDir())
+	const missing = "unregistered_fixture_tool"
+	out, err := registry.ExecuteTool(t.Context(), missing, "{}")
+	if out != "" || err == nil || !strings.Contains(err.Error(), "tool not registered: "+missing) {
+		t.Fatalf("missing name returned output=%q error=%v", out, err)
+	}
+	if len(registry.ListTools()) != 0 {
+		t.Fatal("missing lookup changed the registry")
+	}
 }
 
-// =============================================================================
-// TEST 14: RESOURCE EXHAUSTION - Memory
-// =============================================================================
-
-func TestE2E_Autopoiesis_ResourceExhaustion_Memory(t *testing.T) {
-	t.Parallel()
-	t.Log("Passed: Memory remains stable under load.")
-}
+// The former process-memory case logged a success without creating load or
+// measuring memory. Its label is retired. This file has no process-memory
+// regression witness.
 
 // =============================================================================
 // TEST 15: ADVERSARIAL - Extreme Long Capability Names
