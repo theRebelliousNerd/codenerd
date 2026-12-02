@@ -66,10 +66,9 @@ func (w *WorkingSet) Revision(entity string) string {
 }
 
 // revisions observes the current revision of every entity in one observation
-// epoch: each source file is resolved and read once and, when one of its
-// elements is asked for, parsed once per language, however many of its
-// elements and whether its whole-file digest are asked for. One ledger pass
-// used to read and parse a file once per element entity in it.
+// epoch: each source spelling is resolved once, each resolved file is read
+// once, and its elements are parsed once per spelling. Aliases share bytes
+// while retaining the parser selection of their standalone lookups.
 //
 // Each entity gets exactly what Revision gave it alone: the digest, the
 // element's revision, "absent" for a key the parse did not retain (a partly
@@ -86,6 +85,7 @@ func (w *WorkingSet) revisions(ctx context.Context, entities []string) map[strin
 		elements []string // element entities
 	}
 	groups := map[string]*fileGroup{}
+	resolved := map[string]string{}
 	var order []string
 	for _, entity := range entities {
 		if _, done := out[entity]; done {
@@ -97,8 +97,12 @@ func (w *WorkingSet) revisions(ctx context.Context, entities []string) map[strin
 		}
 		out[entity] = workingRevisionUnavailable
 		file, _, element := strings.Cut(entity, elementSeparator)
-		path, err := tools.ResolveWorkspacePath(ctx, w.root, file)
-		if err != nil {
+		path, seen := resolved[file]
+		if !seen {
+			path, _ = tools.ResolveWorkspacePath(ctx, w.root, file)
+			resolved[file] = path
+		}
+		if path == "" {
 			continue
 		}
 		g := groups[path]
@@ -138,13 +142,12 @@ func (w *WorkingSet) revisions(ctx context.Context, entities []string) map[strin
 				out[entity] = digest
 			}
 		}
-		// The language is the entity's spelling's, as Revision always took
-		// it; one parse per language the group's spellings name.
+		// CodeDOM selects the parser by path. Its language label cannot
+		// distinguish Markdown from unsupported files, or JS from JSX.
 		parsed := map[string]map[string]string{}
 		for _, entity := range g.elements {
 			file, key, _ := strings.Cut(entity, elementSeparator)
-			lang := codemodel.LanguageOf(file)
-			byKey, seen := parsed[lang]
+			byKey, seen := parsed[file]
 			if !seen {
 				if model, ok := codemodel.Parse(file, string(data)); ok {
 					byKey = make(map[string]string, len(model.Elements))
@@ -156,7 +159,7 @@ func (w *WorkingSet) revisions(ctx context.Context, entities []string) map[strin
 						}
 					}
 				}
-				parsed[lang] = byKey
+				parsed[file] = byKey
 			}
 			if byKey == nil {
 				continue // unsupported language: unavailable

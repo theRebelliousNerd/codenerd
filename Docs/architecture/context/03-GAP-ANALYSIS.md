@@ -124,6 +124,10 @@ A saved or current file/element revision of unavailable or absent cannot establi
 
 **Verified current:** `TestWorkingSetRecall_UnresolvableRevisionIsStale` (`internal/context/working_set_test.go:178`) and `TestWorkingLedger_ARecalledUnresolvableResultStillDrops` (`internal/context/working_ledger_test.go:288`) pass with absent/unavailable negatives and nonfile/unchanged-file controls. Recall returns the stale flag; consumers still have to honor it when using archived bodies.
 
+| Gap ID | Deficiency | Exit criteria |
+|---|---|---|
+| GAP-CTX-REVISION-ALIASES | Closed. A ledger epoch resolves each spelling once and reads each resolved file once. Each spelling selects its own CodeDOM parser (`internal/context/working_revision.go:81`). | `TestWorkingLedger_AliasRevisionsAgreeWithRecall` exercises the ledger and recall freshness decisions and checks both alias orders (`internal/context/working_revision_test.go:171`). |
+
 ## Required contract: what the window shows of a selected entity is derived
 
 The kernel selects the entities a turn's active context is about

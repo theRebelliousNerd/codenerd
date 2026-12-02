@@ -193,6 +193,11 @@ add the proving tests in §7.
   `T-RET-03` pass.
 - `GAP-CTX-03` — revision-joined retrieval (stale evidence must not survive
   a source change). Exit: `T-RET-02` passes.
+- `GAP-CTX-REVISION-ALIASES` — A ledger epoch resolves each source path
+  spelling once and reads each resolved file once. Each spelling's element
+  revisions must match a standalone lookup, even when aliases of the same
+  file select different CodeDOM parsers. Exit: the ledger and recall agree
+  on element freshness regardless of alias order.
 
 ## 9. Non-goals (explicitly out of this file)
 

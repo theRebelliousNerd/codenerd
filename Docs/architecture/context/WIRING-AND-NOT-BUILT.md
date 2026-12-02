@@ -69,6 +69,11 @@ supersedes: []
   `internal/session/working_context.go:556`). Eviction moves results behind
   recall handles; `RecallContextTool` recalls them (`WorkingSet.Recall`,
   `:108`).
+- **Working revision checks.** The session request path calls `Ledger`
+  (`internal/session/working_context.go:814`), which observes working
+  revisions through `internal/context/working_revision.go:81`. The
+  package regression exercises the public Ledger and Recall methods with
+  aliases of one on-disk file (`internal/context/working_revision_test.go:171`).
 
 ## Exists but uncalled
 

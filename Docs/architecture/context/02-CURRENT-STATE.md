@@ -430,11 +430,15 @@ therefore not stated here.
 - Cold-storage delegation is `internal/context/working_set.go:80`
   (`Close`), `internal/context/working_set.go:81` (`Save`), and
   `internal/context/working_set.go:82-84` (`Search`).
-- Recall and identity are `internal/context/working_set.go:88-103`
-  (`Recall`, paged body reads from a character offset),
-  `internal/context/working_set.go:107-113` (`Entity`, file name for an
-  archived observation), and `internal/context/working_set.go:116-134`
-  (`Revision`, content identity so uncommitted edits invalidate views).
+- `Recall` (`internal/context/working_set.go:107`) returns a page of an
+  archived body from a character offset and checks its content identity.
+  `Entity` (`internal/context/working_set.go:138`) looks up the entity
+  recorded on an observation. `Ledger` (`internal/context/working_set.go:235`)
+  checks content identity in a batch so uncommitted edits invalidate views.
+  It resolves each source spelling once, shares file bytes among aliases
+  and observes element revisions with each spelling's CodeDOM parser
+  (`internal/context/working_revision.go:81`). The alias regression checks
+  that Ledger and Recall agree (`internal/context/working_revision_test.go:171`).
 - Loop-protocol shapes are `internal/context/working_set.go:136-141`
   (`WorkingSelection`), `internal/context/working_set.go:145-157`
   (`WorkingProgress`), and `internal/context/working_set.go:163-171`

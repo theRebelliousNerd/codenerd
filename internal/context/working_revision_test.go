@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -164,6 +165,56 @@ func TestWorkingRevisions_CanceledEpochIsUnavailable(t *testing.T) {
 	got := w.revisions(ctx, []string{"a.go", ElementEntity("a.go", "x")})
 	for entity, revision := range got {
 		require.Equal(t, workingRevisionUnavailable, revision, entity)
+	}
+}
+
+func TestWorkingLedger_AliasRevisionsAgreeWithRecall(t *testing.T) {
+	t.Parallel()
+	w, root := ledgerSet(t, 4096, 1)
+	const source = "# Guide\n\nInstructions.\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "guide.md"), []byte(source), 0600))
+	if err := os.Symlink("guide.md", filepath.Join(root, "guide.txt")); err != nil {
+		t.Skipf("workspace symlinks unavailable: %v", err)
+	}
+	keys := elementKeys(t, "guide.md", source)
+	markdown := ElementEntity("guide.md", keys[0])
+	unsupported := ElementEntity("guide.txt", keys[0])
+	revision := w.Revision(markdown)
+	require.NotEqual(t, workingRevisionUnavailable, revision)
+	require.NotEqual(t, workingRevisionAbsent, revision)
+
+	entities := []string{markdown, unsupported}
+	var entries []LedgerEntry
+	for i, entity := range entities {
+		id := fmt.Sprintf("alias-%d", i)
+		require.NoError(t, w.Save(t.Context(), WorkingRecord{
+			ID: id, Entity: entity, Revision: revision, Kind: "get_element", Body: source,
+		}))
+		entries = append(entries, LedgerEntry{Call: id, ID: id, Bytes: len(source), Round: 1})
+	}
+	decision, err := w.Ledger(t.Context(), LedgerRound{Entries: entries, Round: 1, Room: unboundedRoom})
+	require.NoError(t, err)
+	require.Equal(t, []string{"alias-1"}, decision.Restate)
+	for i, entry := range entries {
+		handle, err := w.Handle(t.Context(), entry.ID)
+		require.NoError(t, err)
+		body, err := w.Recall(t.Context(), handle, 0, 0)
+		require.NoError(t, err)
+		var result struct {
+			Revision string `json:"current_revision"`
+			Stale    bool   `json:"stale"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &result))
+		require.Equal(t, decision.Revisions[entities[i]], result.Revision)
+		require.Equal(t, i == 1, result.Stale)
+	}
+
+	// The unsupported alias used to inherit the Markdown revision or suppress
+	// it for both entities, depending on which spelling was parsed first.
+	for _, order := range [][]string{entities, {unsupported, markdown}} {
+		got := w.revisions(t.Context(), order)
+		require.Equal(t, revision, got[markdown])
+		require.Equal(t, workingRevisionUnavailable, got[unsupported])
 	}
 }
 

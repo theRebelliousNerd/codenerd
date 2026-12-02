@@ -285,6 +285,11 @@ accounting, serialization, storage, and learning support. File by file
 
 ## 5. Working set and working store (bounded retrieval funnel)
 
+- When `Ledger` checks a batch of revisions, source aliases share the same
+  file bytes. Each alias keeps the CodeDOM parser its spelling selects, so
+  its element revisions agree with `Recall`. Resolution and parsing are
+  scoped to one epoch (`internal/context/working_revision.go:81` and
+  `internal/context/working_revision_test.go:171`).
 - Scope and handles: `WorkingSet`
   (`internal/context/working_set.go:33-40`) built by `NewWorkingSet`
   (`internal/context/working_set.go:42-78`) over `WorkingWorld`
