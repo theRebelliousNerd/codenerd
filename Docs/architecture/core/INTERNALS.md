@@ -353,8 +353,11 @@ predicate's rows whose string arguments at given positions equal given values;
 the kernel answers it from the store's argument index. Callers that want one
 file's or one symbol's rows of a world-sized relation use it instead of
 copying the relation.
-  An invalid binding position (outside the requested arity) yields no rows
-  for both indexed queries and host-side filtering.
+An omitted position is a wildcard. Invalid positions, unsupported explicit
+values, and malformed name tokens yield no rows. The indexed query
+distinguishes names from strings before converting terms into facts. Host-side
+filtering matches only string-like arguments, since plain fact readback
+represents both names and strings as Go strings.
 
 `RuntimeMemory` (`internal/core/limits.go:120`) reads heap-object and
 runtime-mapped bytes from `runtime/metrics`, which does not stop the world; the

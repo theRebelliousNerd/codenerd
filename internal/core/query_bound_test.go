@@ -208,3 +208,88 @@ func BenchmarkBareQueryCallback(b *testing.B) {
 		}
 	}
 }
+
+func TestBoundQueriesRespectExplicitValues(t *testing.T) {
+	k := setupMockKernel(t)
+	k.AppendPolicy(`
+Decl typed_bound_probe(Value, Label) bound [/any, /string].
+typed_bound_probe(42, "number").
+typed_bound_probe("42", "string").
+typed_bound_probe(/a/b/c, "name").
+`)
+	if err := k.Evaluate(); err != nil {
+		t.Fatal(err)
+	}
+	const escaped = "x\r\v\x00界"
+	if err := k.Assert(Fact{Predicate: "typed_bound_probe", Args: []any{escaped, "escaped"}}); err != nil {
+		t.Fatal(err)
+	}
+	cortex := NewCortexKernel("fixture")
+	if err := cortex.RegisterShard(&KernelShard{
+		domain: "fixture", kernel: k, ownedPredicates: map[string]bool{"typed_bound_probe": true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := k.Query("typed_bound_probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := barePredicateQuerier{rows: map[string][]Fact{"typed_bound_probe": rows}}
+	for _, backend := range []struct {
+		name  string
+		query func(string, int, map[int]any) ([]Fact, error)
+	}{
+		{"real", k.QueryBound},
+		{"cortex", cortex.QueryBound},
+		{"fallback", func(pred string, arity int, bound map[int]any) ([]Fact, error) {
+			return BoundRows(bare, pred, arity, bound)
+		}},
+	} {
+		t.Run(backend.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				bound map[int]any
+				count int
+				label string
+			}{
+				{"absent", nil, 4, ""},
+				{"explicit nil", map[int]any{0: nil}, 0, ""},
+				{"explicit integer", map[int]any{0: 42}, 0, ""},
+				{"variable atom", map[int]any{0: MangleAtom("X")}, 0, ""},
+				{"malformed name", map[int]any{0: MangleAtom("/a//b")}, 0, ""},
+				{"name", map[int]any{0: MangleAtom("/a/b/c")}, 1, "name"},
+				{"numeric string", map[int]any{0: "42"}, 1, "string"},
+				{"escaped string", map[int]any{0: escaped}, 1, "escaped"},
+				{"invalid UTF-8", map[int]any{0: "\xff"}, 0, ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					got, err := backend.query("typed_bound_probe", 2, tc.bound)
+					if err != nil || len(got) != tc.count {
+						t.Fatalf("query returned %d rows, err %v, want %d rows", len(got), err, tc.count)
+					}
+					if tc.label != "" && got[0].Args[1] != tc.label {
+						t.Fatalf("got row %v, want %q", got[0], tc.label)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestBoundRowsKeepsExplicitFallbackNameTypes(t *testing.T) {
+	bare := barePredicateQuerier{rows: map[string][]Fact{
+		"typed_bound_probe": {{Predicate: "typed_bound_probe", Args: []any{MangleAtom("/explicit")}}},
+	}}
+	for _, tc := range []struct {
+		value any
+		count int
+	}{
+		{MangleAtom("/explicit"), 1},
+		{"/explicit", 0},
+	} {
+		got, err := BoundRows(bare, "typed_bound_probe", 1, map[int]any{0: tc.value})
+		if err != nil || len(got) != tc.count {
+			t.Fatalf("binding %T(%q) returned %d rows, err %v, want %d rows", tc.value, tc.value, len(got), err, tc.count)
+		}
+	}
+}
