@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"container/list"
+	"slices"
 	"sync"
 	"time"
 )
@@ -40,12 +41,15 @@ type KeywordHitCache struct {
 	// epoch counts the domain changes the cache has absorbed. A result
 	// stamped with an older epoch was read before one of them.
 	epoch uint64
+	// pending hides entries that still need maintenance in this epoch.
+	pending bool
 }
 
 type cacheEntry struct {
 	key       string
 	result    keywordResult
 	timestamp time.Time
+	epoch     uint64
 	element   *list.Element
 }
 
@@ -65,6 +69,10 @@ func NewKeywordHitCache(maxSize int, ttl time.Duration) *KeywordHitCache {
 func (c *KeywordHitCache) Begin(domain string) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.beginLocked(domain)
+}
+
+func (c *KeywordHitCache) beginLocked(domain string) uint64 {
 	if domain != c.domain {
 		c.clearLocked()
 		c.domain = domain
@@ -77,18 +85,51 @@ func (c *KeywordHitCache) Get(keyword string) (keywordResult, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	entry, ok := c.entries[keyword]
-	if !ok {
+	entry := c.getLocked(keyword)
+	if entry == nil {
 		return keywordResult{}, false
+	}
+	// A copy: callers append to and reorder what they get.
+	return keywordResult{hits: append([]KeywordHit(nil), entry.result.hits...), overflow: entry.result.overflow}, true
+}
+
+func (c *KeywordHitCache) getLocked(keyword string) *cacheEntry {
+	entry := c.entries[keyword]
+	if entry == nil || (c.pending && entry.epoch != c.epoch) {
+		return nil
 	}
 	if time.Since(entry.timestamp) > c.ttl {
 		c.list.Remove(entry.element)
 		delete(c.entries, keyword)
-		return keywordResult{}, false
+		return nil
 	}
 	c.list.MoveToFront(entry.element)
-	// A copy: callers append to and reorder what they get.
-	return keywordResult{hits: append([]KeywordHit(nil), entry.result.hits...), overflow: entry.result.overflow}, true
+	return entry
+}
+
+// lookup admits all cached results against one domain and epoch.
+func (c *KeywordHitCache) lookup(domain string, keywords []string) (epoch uint64, hits []KeywordHit, missing, overflowed []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	epoch = c.beginLocked(domain)
+	for _, keyword := range keywords {
+		entry := c.getLocked(keyword)
+		if entry == nil {
+			missing = append(missing, keyword)
+			continue
+		}
+		hits = append(hits, entry.result.hits...)
+		if entry.result.overflow {
+			overflowed = append(overflowed, keyword)
+		}
+	}
+	return
+}
+
+func (c *KeywordHitCache) current(epoch uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.epoch == epoch
 }
 
 // Set stores a keyword's result if the domain has not changed since epoch,
@@ -102,6 +143,7 @@ func (c *KeywordHitCache) Set(keyword string, result keywordResult, epoch uint64
 	result.hits = append([]KeywordHit(nil), result.hits...)
 	if entry, ok := c.entries[keyword]; ok {
 		entry.result = result
+		entry.epoch = epoch
 		entry.timestamp = time.Now()
 		c.list.MoveToFront(entry.element)
 		return true
@@ -109,7 +151,7 @@ func (c *KeywordHitCache) Set(keyword string, result keywordResult, epoch uint64
 	if c.list.Len() >= c.maxSize {
 		c.evictOldest()
 	}
-	entry := &cacheEntry{key: keyword, result: result, timestamp: time.Now()}
+	entry := &cacheEntry{key: keyword, result: result, timestamp: time.Now(), epoch: epoch}
 	entry.element = c.list.PushFront(entry)
 	c.entries[keyword] = entry
 	return true
@@ -139,17 +181,30 @@ func (c *KeywordHitCache) Clear() {
 	c.clearLocked()
 }
 
+// discardDelta drops unrefreshed evidence after a failed maintenance pass.
+func (c *KeywordHitCache) discardDelta(epoch uint64) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch != epoch || !c.pending {
+		return 0
+	}
+	dropped := len(c.entries)
+	c.clearLocked()
+	return dropped
+}
+
 func (c *KeywordHitCache) clearLocked() {
 	c.entries = make(map[string]*cacheEntry)
 	c.list.Init()
 	c.epoch++
+	c.pending = false
 }
 
 // beginDelta opens a change to the domain's content: it moves the epoch, so
 // no scan already in flight publishes, drops every overflowed entry (a
 // change can surface a member the cap hid), and returns the keywords still
 // cached, whose results applyDelta brings up to date.
-func (c *KeywordHitCache) beginDelta() []string {
+func (c *KeywordHitCache) beginDelta() (uint64, []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
@@ -162,7 +217,8 @@ func (c *KeywordHitCache) beginDelta() []string {
 		}
 		keywords = append(keywords, key)
 	}
-	return keywords
+	c.pending = len(keywords) > 0
+	return c.epoch, keywords
 }
 
 // applyDelta maintains each cached result through a change:
@@ -176,26 +232,23 @@ func (c *KeywordHitCache) beginDelta() []string {
 // pushes past maxHitsPerKeyword is dropped, not truncated: which hits a cold
 // scan keeps past the cap is walk order, and the entry would claim a
 // completeness it does not have. It returns how many entries changed.
-func (c *KeywordHitCache) applyDelta(keywords []string, changed func(KeywordHit) bool, added map[string][]KeywordHit) int {
+func (c *KeywordHitCache) applyDelta(epoch uint64, keywords []string, changed func(KeywordHit) bool, added map[string][]KeywordHit) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if epoch != c.epoch || !c.pending {
+		return 0
+	}
+	c.pending = false
 	touched := 0
 	for _, key := range keywords {
 		entry, ok := c.entries[key]
-		if !ok {
+		if !ok || entry.epoch == epoch {
 			continue
 		}
-		kept := entry.result.hits[:0:0]
-		removed := 0
-		for _, hit := range entry.result.hits {
-			if changed(hit) {
-				removed++
-				continue
-			}
-			kept = append(kept, hit)
-		}
+		entry.epoch = epoch
+		kept := slices.DeleteFunc(entry.result.hits, changed)
 		fresh := added[key]
-		if removed == 0 && len(fresh) == 0 {
+		if len(kept) == len(entry.result.hits) && len(fresh) == 0 {
 			continue
 		}
 		touched++

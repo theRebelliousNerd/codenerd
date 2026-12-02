@@ -46,12 +46,13 @@ func (r *SparseRetriever) searchDomain() (string, error) {
 // its scan started in.
 func (r *SparseRetriever) SearchKeywords(ctx context.Context, keywords *IssueKeywords) ([]KeywordHit, TierOutcome) {
 	out := TierOutcome{Tier: TierKeyword, Status: StatusComplete, Reason: ReasonNone, Attempted: r.backendName(), Used: r.backendName()}
-	if keywords == nil || (len(keywords.AllKeywords()) == 0 && len(keywords.MentionedFiles) == 0) {
+	if keywords == nil {
 		return nil, out
 	}
 
+	allKeywords := keywords.AllKeywords()
 	// Route files-only keyword search fallback candidates correctly
-	if len(keywords.AllKeywords()) == 0 && len(keywords.MentionedFiles) > 0 {
+	if len(allKeywords) == 0 {
 		var hits []KeywordHit
 		for _, file := range keywords.MentionedFiles {
 			hits = append(hits, KeywordHit{
@@ -66,7 +67,6 @@ func (r *SparseRetriever) SearchKeywords(ctx context.Context, keywords *IssueKey
 		return hits, out
 	}
 
-	allKeywords := keywords.AllKeywords()
 	out.Queries = len(allKeywords)
 	logging.Context("SparseRetriever: searching %d keywords", len(allKeywords))
 
@@ -75,28 +75,15 @@ func (r *SparseRetriever) SearchKeywords(ctx context.Context, keywords *IssueKey
 	domain, domainErr := r.searchDomain()
 	cacheable := domainErr == nil
 	var epoch uint64
-	if cacheable {
-		epoch = r.cache.Begin(domain)
-	}
-
 	var allHits []KeywordHit
-	var missing []string
+	missing := allKeywords
 	var overflowed []string
-	for _, keyword := range allKeywords {
-		if cacheable {
-			if cached, ok := r.cache.Get(keyword); ok {
-				r.metrics.cacheHits.Add(1)
-				out.CacheHits++
-				allHits = append(allHits, cached.hits...)
-				if cached.overflow {
-					overflowed = append(overflowed, keyword)
-				}
-				continue
-			}
-		}
-		r.metrics.cacheMisses.Add(1)
-		missing = append(missing, keyword)
+	if cacheable {
+		epoch, allHits, missing, overflowed = r.cache.lookup(domain, allKeywords)
 	}
+	out.CacheHits = len(allKeywords) - len(missing)
+	r.metrics.cacheHits.Add(int64(out.CacheHits))
+	r.metrics.cacheMisses.Add(int64(len(missing)))
 
 	var failed []string
 	var searchErr error
@@ -148,6 +135,14 @@ func (r *SparseRetriever) SearchKeywords(ctx context.Context, keywords *IssueKey
 				logging.ContextDebug("SparseRetriever: %q not cached; the workspace changed while it was searched", keyword)
 			}
 		}
+	}
+
+	if cacheable && !r.cache.current(epoch) {
+		out.Status, out.Reason = StatusUnavailable, ReasonWorkspaceChanged
+		out.CacheHits = 0
+		out.Incomplete = allKeywords
+		out.Detail = "keyword search invalidated by a concurrent workspace change"
+		return nil, out
 	}
 
 	out.Incomplete = append(append([]string(nil), failed...), overflowed...)

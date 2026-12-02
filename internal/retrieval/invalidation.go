@@ -1,7 +1,9 @@
 package retrieval
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -40,27 +42,52 @@ var invalidationPredicates = []string{"file_written", "file_modified_externally"
 // a change to one is a new domain, and every cached result goes.
 var membershipFiles = map[string]bool{".gitignore": true, ".ignore": true}
 
-// changeMatcher matches a hit in any of the given changed paths. Matching is
-// suffix-based on the normalized path because the cache stores the scanner's
-// paths (rooted at the retriever's workDir) while the kernel stores whatever
-// the writer used; a workspace-relative path and its absolute form must match
-// each other.
-func changeMatcher(paths []string) func(KeywordHit) bool {
-	needles := make([]string, 0, len(paths))
-	for _, p := range paths {
-		n := strings.ToLower(normalizePathSeparators(filepath.Clean(p)))
-		if n != "" && n != "." {
-			needles = append(needles, n)
+// changeMatcher uses the full scanner path, so another file with the same
+// basename or path suffix cannot lose its cached evidence.
+func (r *SparseRetriever) changeMatcher(paths []string) func(KeywordHit) bool {
+	absoluteRoot := filepath.IsAbs(r.workDir)
+	key := func(path string) string {
+		if absoluteRoot && !filepath.IsAbs(path) {
+			path = filepath.Join(r.workDir, path)
 		}
+		return filepath.Clean(path)
 	}
+	changed := make(map[string]struct{}, len(paths))
+	caseVariants := make(map[string][]string, len(paths))
+	for _, path := range paths {
+		path = key(path)
+		changed[path] = struct{}{}
+		folded := strings.ToLower(path)
+		caseVariants[folded] = append(caseVariants[folded], path)
+	}
+	aliases := map[string]bool{}
 	return func(hit KeywordHit) bool {
-		candidate := strings.ToLower(normalizePathSeparators(filepath.Clean(hit.FilePath)))
-		for _, n := range needles {
-			if candidate == n || strings.HasSuffix(candidate, "/"+n) || strings.HasSuffix(n, "/"+candidate) {
-				return true
+		path := key(hit.FilePath)
+		if _, match := changed[path]; match {
+			return true
+		}
+		variants := caseVariants[strings.ToLower(path)]
+		if len(variants) == 0 {
+			return false
+		}
+		if match, seen := aliases[path]; seen {
+			return match
+		}
+		// File identity disambiguates alternate spelling on insensitive
+		// volumes from distinct entries on sensitive volumes.
+		info, err := os.Lstat(path)
+		match := errors.Is(err, os.ErrNotExist)
+		if err == nil {
+			for _, variant := range variants {
+				other, statErr := os.Lstat(variant)
+				if statErr == nil && os.SameFile(info, other) {
+					match = true
+					break
+				}
 			}
 		}
-		return false
+		aliases[path] = match
+		return match
 	}
 }
 
@@ -70,6 +97,9 @@ func changeMatcher(paths []string) func(KeywordHit) bool {
 func (r *SparseRetriever) scannerPath(p string) (string, bool) {
 	clean := filepath.Clean(p)
 	if !filepath.IsAbs(clean) {
+		if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return "", false
+		}
 		return filepath.Join(r.workDir, clean), true
 	}
 	absRoot, err := filepath.Abs(r.workDir)
@@ -89,7 +119,7 @@ func (r *SparseRetriever) scannerPath(p string) (string, bool) {
 //
 //	H_next(q) = (H_prev(q) minus hits in changed files) union Search(q, changed files)
 //
-// Each changed member file is read once for every cached keyword. A change
+// Each changed member file is read once for all cached keywords. A change
 // that can move membership (an ignore file, git metadata) or that the
 // external backend's semantics cannot be maintained under empties the cache
 // instead; so does a failure to ask the workspace which files are members.
@@ -115,20 +145,21 @@ func (r *SparseRetriever) ApplyFileChanges(paths ...string) int {
 	if len(changed) == 0 {
 		return 0
 	}
+	r.deltaMu.Lock()
+	defer r.deltaMu.Unlock()
 	if wide {
 		dropped := r.cache.Len()
 		r.cache.Clear()
 		return dropped
 	}
 
-	keywords := r.cache.beginDelta()
+	epoch, keywords := r.cache.beginDelta()
 	if len(keywords) == 0 {
 		return 0
 	}
 	mem, err := membershipFor(r.workDir)
 	if err != nil {
-		dropped := r.cache.Len()
-		r.cache.Clear()
+		dropped := r.cache.discardDelta(epoch)
 		logging.Context("SparseRetriever: cache emptied; membership unavailable for a delta: %v", err)
 		return dropped
 	}
@@ -158,7 +189,7 @@ func (r *SparseRetriever) ApplyFileChanges(paths ...string) int {
 			}
 		}
 	}
-	return r.cache.applyDelta(keywords, changeMatcher(changed), added)
+	return r.cache.applyDelta(epoch, keywords, r.changeMatcher(changed), added)
 }
 
 // fileWriteEventID identifies one file_written fact, including its path,

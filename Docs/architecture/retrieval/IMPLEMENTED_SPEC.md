@@ -1,5 +1,24 @@
 # retrieval — Implemented Spec (Deep-Dive)
 
+## Keyword cache generation
+
+Multi-keyword lookup captures one generation and copies only admitted results
+into the returned hit buffer (`internal/retrieval/keyword_cache.go:111`).
+Native maintenance hides pending entries and publishes only against its
+original epoch. A completed cold rescan in that epoch owns its replacement
+entry (`internal/retrieval/keyword_cache.go:207`, `:235`). Cold and warm
+results are withheld if their epoch is superseded during the search
+(`internal/retrieval/search.go:140`). The existing brief policy surfaces
+`workspace_changed` through the unavailable-tier caveat
+(`internal/core/defaults/policy/retrieval.mg:51`).
+
+Delta maintenance uses full scanner paths, preserves distinct file identities
+when names differ by case, and rejects outside paths
+(`internal/retrieval/invalidation.go:47`, `:97`). Native keyword matching keeps
+the existing lowercase match semantics and returns byte coordinates from the
+original source, including when UTF-8 rune widths change during case mapping
+(`internal/retrieval/scan_native.go:148`, `:228`).
+
 ## Tier-3 workspace membership
 
 Import targets are context candidates only after the shared workspace membership

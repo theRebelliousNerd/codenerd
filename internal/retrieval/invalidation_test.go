@@ -240,7 +240,7 @@ func TestApplyFileChanges_MatchesRelativeAndAbsoluteForms(t *testing.T) {
 	}
 	// A path outside the workspace is outside the domain.
 	r.cache.Set("kw", keywordResult{hits: []KeywordHit{{FilePath: abs, Keyword: "kw"}}}, r.cache.Begin(""))
-	if changed := r.ApplyFileChanges(filepath.Join(filepath.Dir(dir), "elsewhere.go")); changed != 0 {
+	if changed := r.ApplyFileChanges(filepath.Join(filepath.Dir(dir), "elsewhere.go"), "../elsewhere.go"); changed != 0 {
 		t.Fatalf("an outside path changed %d results", changed)
 	}
 }
@@ -319,5 +319,174 @@ func TestSearchKeywords_OverflowIsPartial(t *testing.T) {
 	_, outcome := r.SearchKeywords(context.Background(), &IssueKeywords{Primary: []string{"kw"}})
 	if outcome.Status != StatusPartial || outcome.Reason != ReasonOverflow || outcome.CacheHits != 1 {
 		t.Fatalf("outcome = %s, want partial (overflow) from the cache", outcome)
+	}
+}
+
+func TestCacheDelta_LeavesNewerResultsAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		domain string
+	}{
+		{name: "same domain replacement", domain: "original"},
+		{name: "new domain replacement", domain: "replacement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := NewKeywordHitCache(10, DefaultSparseRetrieverConfig(".").CacheTTL)
+			old := KeywordHit{FilePath: "old.go"}
+			if !cache.Set("quasar", keywordResult{hits: []KeywordHit{old}}, cache.Begin("original")) {
+				t.Fatal("could not seed cache")
+			}
+
+			epoch, keys := cache.beginDelta()
+			_, hits, missing, _ := cache.lookup("original", []string{"quasar"})
+			if len(hits) != 0 || len(missing) != 1 {
+				t.Errorf("pending evidence was admitted: hits %v, missing %v", hits, missing)
+			}
+
+			replacement := KeywordHit{FilePath: "current.go"}
+			if !cache.Set("quasar", keywordResult{hits: []KeywordHit{replacement}}, cache.Begin(tc.domain)) {
+				t.Fatal("could not publish replacement")
+			}
+			removed := func(hit KeywordHit) bool { return hit == replacement }
+			cache.applyDelta(epoch, keys, removed, map[string][]KeywordHit{"quasar": {old}})
+			_, hits, missing, _ = cache.lookup(tc.domain, []string{"quasar"})
+			if len(hits) != 1 || hits[0] != replacement || len(missing) != 0 {
+				t.Fatalf("obsolete delta changed the replacement: hits %v, missing %v", hits, missing)
+			}
+		})
+	}
+}
+
+type invalidationBarrierBackend struct {
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (invalidationBarrierBackend) Name() string { return "barrier" }
+
+func (b invalidationBarrierBackend) Search(ctx context.Context, _, keyword string, _ []string) (BackendResult, error) {
+	close(b.started)
+	select {
+	case <-b.resume:
+		return BackendResult{Hits: []KeywordHit{{FilePath: "cold.go", Keyword: keyword}}}, nil
+	case <-ctx.Done():
+		return BackendResult{}, ctx.Err()
+	}
+}
+
+func TestSearchKeywords_DiscardsResultsWhenInvalidatedDuringScan(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultSparseRetrieverConfig(dir)
+	backend := invalidationBarrierBackend{started: make(chan struct{}), resume: make(chan struct{})}
+	cfg.Backend = backend
+	r := NewSparseRetriever(cfg)
+	domain, err := r.searchDomain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cache.Set("warm", keywordResult{hits: []KeywordHit{{FilePath: "warm.go", Keyword: "warm"}}}, r.cache.Begin(domain))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var hits []KeywordHit
+	var outcome TierOutcome
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hits, outcome = r.SearchKeywords(ctx, &IssueKeywords{Primary: []string{"warm", "cold"}})
+	}()
+	select {
+	case <-backend.started:
+	case <-done:
+		t.Fatalf("search skipped the cold scan: %v", outcome)
+	}
+	r.ApplyFileChanges("warm.go")
+	close(backend.resume)
+	<-done
+	if len(hits) != 0 || outcome.Status != StatusUnavailable || outcome.Reason != ReasonWorkspaceChanged || len(outcome.Incomplete) != 2 {
+		t.Fatalf("superseded search emitted results: hits %v, outcome %+v", hits, outcome)
+	}
+	if r.cache.Len() != 0 {
+		t.Fatal("superseded cold scan repopulated the cache")
+	}
+
+	kernel := newSeedKernel(t)
+	issueID := NewTaskIssueID()
+	if err := kernel.LoadFacts(OutcomeFacts(issueID, []TierOutcome{outcome})); err != nil {
+		t.Fatal(err)
+	}
+	caveats, err := Caveats(kernel, issueID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if brief := RenderBrief(nil, caveats); !strings.Contains(brief, "workspace changed") {
+		t.Fatalf("invalidation caveat missing from policy brief: %q", brief)
+	}
+}
+
+func TestCacheDelta_KeepsHitsFromUnchangedPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		unchanged string
+		changed   string
+	}{
+		{name: "same suffix", unchanged: "nested/alpha.go", changed: "alpha.go"},
+		{name: "case distinction", unchanged: "alpha.go", changed: "Alpha.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "nested"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			unchanged := writeFile(t, dir, tc.unchanged, []byte("// quasar\n"))
+			changed := writeFile(t, dir, tc.changed, []byte("// quasar\n"))
+			unchangedInfo, err := os.Stat(unchanged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changedInfo, err := os.Stat(changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if os.SameFile(unchangedInfo, changedInfo) {
+				t.Skip("filesystem uses the same file for both spellings")
+			}
+			t.Chdir(dir)
+			r := newBoundedRetriever(t, ".")
+			keywords := &IssueKeywords{Primary: []string{"quasar"}}
+			hits, _ := r.SearchKeywords(context.Background(), keywords)
+			if len(hits) != 2 {
+				t.Fatalf("setup found %v, want both paths", hits)
+			}
+			if err := os.Remove(changed); err != nil {
+				t.Fatal(err)
+			}
+			r.ApplyFileChanges(tc.changed)
+			hits, outcome := r.SearchKeywords(context.Background(), keywords)
+			if len(hits) != 1 || hits[0].FilePath != filepath.FromSlash(tc.unchanged) || outcome.CacheHits != 1 {
+				t.Fatalf("change erased unrelated evidence: hits %v, outcome %+v", hits, outcome)
+			}
+		})
+	}
+}
+
+func TestCacheDelta_UpdatesAlternateCaseSpellingOnInsensitiveVolume(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFile(t, dir, "alpha.go", []byte("// quasar\n"))
+	alternate := filepath.Join(dir, "Alpha.go")
+	if _, err := os.Stat(alternate); errors.Is(err, os.ErrNotExist) {
+		t.Skip("filesystem distinguishes case spellings")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	r := newBoundedRetriever(t, dir)
+	if hits, _ := searchOne(t, r, "quasar"); len(hits) != 1 {
+		t.Fatalf("baseline hits = %v", hits)
+	}
+	if err := os.Remove(alternate); err != nil {
+		t.Fatal(err)
+	}
+	r.ApplyFileChanges(alternate)
+	if hits, outcome := searchOne(t, r, "quasar"); len(hits) != 0 || outcome.CacheHits != 1 {
+		t.Fatalf("deletion via %s left evidence for %s: hits %v, outcome %+v", alternate, path, hits, outcome)
 	}
 }

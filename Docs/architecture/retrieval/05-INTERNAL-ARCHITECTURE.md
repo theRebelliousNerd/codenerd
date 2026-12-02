@@ -165,3 +165,32 @@ Soft-failure design prefers **partial context over hard fail** — important for
 | Language import graph | new helpers parallel to `extractImports` |
 | Embedding T4 | replace body of `semanticExpansion` |
 | Alternate backend (rg) | interface behind `searchSingleKeyword` |
+
+### Keyword cache generation contract
+
+A keyword answer is scoped to a membership domain and mutation epoch. A lookup
+captures its domain, epoch and cached results for all requested keywords in one
+cache transaction. A recognized native file change advances the epoch before
+changed-file reads and makes pre-change entries ineligible for lookups. Cold
+scans can publish replacements during maintenance. Delta publication requires
+the captured epoch and may repair only entries from before that epoch. Domain
+replacement or cache clear retires the pending delta. When an epoch changes
+during a search, the keyword tier withholds the superseded evidence and reports
+an unavailable outcome for policy to surface. Mangle retains control of brief
+admission and caveats.
+
+Keep changed-file-only maintenance for stable membership. Acquire the cache lock
+once for a multi-keyword lookup and retain unmodified hits without copying them
+during maintenance. Test a delayed delta against a domain replacement, a cold
+replacement under the same key and lookups before publication.
+
+### Keyword source identity
+
+Changed-file maintenance keys hits by the full normalized scanner path.
+Workspace-relative and absolute spellings of the same file identify that file.
+Distinct directories and case-distinct names on case-sensitive hosts retain
+independent evidence, and paths outside the workspace leave its cache alone.
+
+The native scanner matches lowercased text while reporting line context and
+byte columns in the original source. Translate folded offsets back to original
+byte offsets when Unicode case mapping changes UTF-8 rune width.

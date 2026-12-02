@@ -47,6 +47,10 @@ VirtualStore actions stay under permitted(...)
 
 Stages 0–3 are **retrieval**; stage 4 is **core/context**. Retrieval proposes; logic disposes.
 
+Keyword evidence carries a coherent source generation, workspace member identity
+and original source coordinates. A superseded acquisition leaves a coverage
+caveat the executive can surface.
+
 ### Non-goals
 
 - Becoming a full code search product UI

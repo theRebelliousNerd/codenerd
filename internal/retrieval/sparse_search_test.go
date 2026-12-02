@@ -215,3 +215,29 @@ func findRelevant(ctx context.Context, r *SparseRetriever, issue string, limit i
 	}
 	return r.RankFiles(hits, keywords, limit), nil
 }
+
+func TestSearchKeywords_UnicodeFoldUsesOriginalCoordinates(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "source.go", []byte("// K\n// needle\n// Ⱥ needle İ\n// Kelvin\n"))
+	r := newBoundedRetriever(t, dir)
+	hits, outcome := r.SearchKeywords(context.Background(), &IssueKeywords{Primary: []string{"needle", "kelvin"}})
+	if outcome.Status != StatusComplete || len(hits) != 3 {
+		t.Fatalf("hits %v, outcome %+v", hits, outcome)
+	}
+	want := []struct {
+		keyword string
+		line    int
+		column  int
+		context string
+	}{
+		{keyword: "needle", line: 2, column: 4, context: "// needle"},
+		{keyword: "needle", line: 3, column: 7, context: "// Ⱥ needle İ"},
+		{keyword: "kelvin", line: 4, column: 4, context: "// Kelvin"},
+	}
+	for i, hit := range hits {
+		w := want[i]
+		if hit.Keyword != w.keyword || hit.Line != w.line || hit.Column != w.column || hit.Context != w.context {
+			t.Errorf("hit %d = %+v, want %+v", i, hit, w)
+		}
+	}
+}

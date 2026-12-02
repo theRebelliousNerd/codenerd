@@ -155,3 +155,17 @@ an explicit floor 50 admits them through the existing policy.
 | Gap ID | Deficiency | Target and exit criterion | State |
 |---|---|---|---|
 | GAP-RETRIEVAL-MODULE-IDENTITY | The former single-token regex retained quotes or captured `(` and lost same-module neighbors. | Equivalent declaration spellings yield the same selected neighbor and `tiered_context_file`; a real session turn receives the neighbor at floor 50 and excludes it at floor 60. Missing/malformed, external, stdlib and cache controls hold. | Implemented; focused verification and race checks passed. |
+
+| Gap ID | Capability | Current state / deficiency | Target | Severity | Phase | Dependencies | Exit criteria |
+|---|---|---|---|---|---|---|---|
+| GAP-RETRIEVAL-DELTA-GENERATION | Coherent keyword cache maintenance | A native delta could modify a replacement entry and pending entries stayed readable (`bcd905a2:internal/retrieval/keyword_cache.go:148`). | Keyword cache generation contract in [Internal Architecture](05-INTERNAL-ARCHITECTURE.md#keyword-cache-generation-contract) | P1 | Closed with package verification | Existing keyword outcome policy | Deterministic tests prove pending entries miss, obsolete deltas cannot overwrite replacements, and an invalidated search emits no previous-generation hits. |
+| GAP-RETRIEVAL-KEYWORD-SOURCE-IDENTITY | Exact path identity and source coordinates | Delta matching used case-insensitive suffix aliases and the scanner reported folded-string offsets as original byte offsets (`bcd905a2:internal/retrieval/invalidation.go:48`, `bcd905a2:internal/retrieval/scan_native.go:157`). | [Keyword source identity](05-INTERNAL-ARCHITECTURE.md#keyword-source-identity) | P1 | Closed with package verification | Native scanner and shared cache | Native searches retain unrelated hits after same-suffix or case-distinct edits and return the original line, context and byte column around length-changing Unicode folds. |
+
+Coverage includes pending reads, same-key replacement in the same domain, a
+new domain, and a real-kernel caveat for superseded scan evidence
+(`internal/retrieval/invalidation_test.go:325`, `:377`). Native scan regressions
+cover nested paths, case distinctions, and original byte columns
+(`internal/retrieval/invalidation_test.go:426`,
+`internal/retrieval/sparse_search_test.go:219`). The case-alias control runs
+when the fixture volume uses case-insensitive lookup
+(`internal/retrieval/invalidation_test.go:472`).

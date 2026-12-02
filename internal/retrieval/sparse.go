@@ -24,6 +24,7 @@ import (
 type SparseRetriever struct {
 	workDir string
 	cache   *KeywordHitCache
+	deltaMu sync.Mutex // serializes maintenance without blocking cold searches
 
 	// mu guards the invalidation cursor and the exact file_written facts at its
 	// timestamp. Writers currently record Unix seconds, so a new fact can share

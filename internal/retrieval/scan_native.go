@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"codenerd/internal/workspace"
 )
@@ -137,6 +139,48 @@ func (r *SparseRetriever) excludedPath(path string) bool {
 	return false
 }
 
+// sourceOffsetShift records a change in the source-to-folded byte offset.
+type sourceOffsetShift struct {
+	foldedEnd int
+	delta     int
+}
+
+func lowerForScan(data []byte) ([]byte, []sourceOffsetShift) {
+	lowered := make([]byte, len(data))
+	for i, b := range data {
+		if b >= utf8.RuneSelf {
+			return lowerUnicodeSuffix(data, lowered[:i], i)
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		lowered[i] = b
+	}
+	return lowered, nil
+}
+
+func lowerUnicodeSuffix(data, lowered []byte, source int) ([]byte, []sourceOffsetShift) {
+	var shifts []sourceOffsetShift
+	for source < len(data) {
+		r, width := utf8.DecodeRune(data[source:])
+		foldedStart := len(lowered)
+		lowered = utf8.AppendRune(lowered, unicode.ToLower(r))
+		source += width
+		if len(lowered)-foldedStart != width {
+			shifts = append(shifts, sourceOffsetShift{foldedEnd: len(lowered), delta: source - len(lowered)})
+		}
+	}
+	return lowered, shifts
+}
+
+func sourceOffset(folded int, shifts []sourceOffsetShift) int {
+	i := sort.Search(len(shifts), func(i int) bool { return shifts[i].foldedEnd > folded })
+	if i == 0 {
+		return folded
+	}
+	return folded + shifts[i-1].delta
+}
+
 // scanFile reads one file once and matches it against every keyword: per
 // keyword index, its word-bounded hits (at most maxHitsPerFile), each
 // carrying its running count in the file. ok is false when the file is
@@ -152,7 +196,7 @@ func (r *SparseRetriever) scanFile(path string, keywords []string, lowered [][]b
 		return nil, false
 	}
 	r.metrics.filesScanned.Add(1)
-	lowerData := bytes.ToLower(data)
+	lowerData, shifts := lowerForScan(data)
 
 	hits = make([][]KeywordHit, len(keywords))
 	var lines [][]byte
@@ -181,6 +225,7 @@ func (r *SparseRetriever) scanFile(path string, keywords []string, lowered [][]b
 			if !isWordBoundary(lowerData, offset, len(kwBytes)) {
 				continue
 			}
+			offset = sourceOffset(offset, shifts)
 			lineIdx := sort.SearchInts(lineOffsets, offset+1) - 1
 			if lineIdx < 0 {
 				lineIdx = 0

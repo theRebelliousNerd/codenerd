@@ -59,7 +59,7 @@ Inside `SeedIssueFacts`:
 
 1. Truncate issue text to 4000 chars (caller-side).
 2. `ExtractKeywords` → `issue_text/2`, `issue_keyword/3`, `keyword_weight/2`.
-3. `InvalidateFromKernel` — drop cached hits for files written since the last pass.
+3. `InvalidateFromKernel` — advance keyword evidence for newly observed changes.
 4. `TieredContextBuilder.BuildContext` under the budget (T1 mentions → T2 keyword
    ranking → T3 import neighbors → T4 semantic/definition).
 5. Resolve and relativize paths → `file_mentioned/2`, `context_tier/2`,
@@ -131,11 +131,16 @@ Priorities also appear in `internal/context/types.go` and
 
 ## 5. Cache invalidation wiring
 
-Driven from Mangle rather than from the write path: `InvalidateFromKernel` reads
-`file_written/4` and `file_modified_externally/1` out of the EDB and drops the
-affected keyword-cache entries, advancing a timestamp cursor guarded by
-`SparseRetriever.mu`. No writer has to know the retriever exists, so a new
-write path cannot forget to invalidate.
+Every seed reads writes, external modifications, and deletions from the
+kernel before building context (`internal/retrieval/facts.go:221`,
+`internal/retrieval/invalidation.go:213`). The shared retriever repairs the
+native cache over changed files and clears it for membership controls or
+external-backend changes (`internal/retrieval/invalidation.go:127`).
+A concurrent cache generation change produces a keyword `workspace_changed`
+outcome without hits (`internal/retrieval/search.go:140`). The seed
+transduces tier outcomes at `internal/retrieval/facts.go:278`, and
+`retrieval_brief_caveat` admits the unavailable outcome independently of
+candidate selection (`internal/core/defaults/policy/retrieval.mg:51`).
 
 ## 6. CLI surface
 

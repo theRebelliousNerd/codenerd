@@ -45,15 +45,16 @@ const (
 
 // Reasons a tier gives for its status. "none" is a complete tier's.
 const (
-	ReasonNone            = "none"
-	ReasonTimeout         = "timeout"
-	ReasonCanceled        = "canceled"
-	ReasonBackendError    = "backend_error"
-	ReasonMembership      = "membership_error"
-	ReasonOverflow        = "overflow"
-	ReasonEmbedPending    = "embedding_pending"
-	ReasonEmbedIncomplete = "embed_incomplete"
-	ReasonNoSemanticHits  = "no_semantic_hits"
+	ReasonNone             = "none"
+	ReasonTimeout          = "timeout"
+	ReasonCanceled         = "canceled"
+	ReasonBackendError     = "backend_error"
+	ReasonMembership       = "membership_error"
+	ReasonWorkspaceChanged = "workspace_changed"
+	ReasonOverflow         = "overflow"
+	ReasonEmbedPending     = "embedding_pending"
+	ReasonEmbedIncomplete  = "embed_incomplete"
+	ReasonNoSemanticHits   = "no_semantic_hits"
 )
 
 // Backends a tier can attempt or use.

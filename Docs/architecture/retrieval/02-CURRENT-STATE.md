@@ -4,6 +4,19 @@
 > Package: `internal/retrieval/`  
 > Mode: complete internal coverage of on-disk sources
 
+## Keyword evidence generation
+
+A shared cache performs domain-scoped, atomic multi-keyword admission
+(`internal/retrieval/search.go:82`). Changed-file maintenance advances the
+epoch, excludes pending entries from reads, and avoids changing any replacement
+published by a newer scan (`internal/retrieval/keyword_cache.go:111`, `:207`,
+`:235`). The native reuse path still maintains complete results without
+walking the repository again (`internal/retrieval/invalidation_test.go:45`).
+Maintenance uses full paths and checks file identity for case aliases
+(`internal/retrieval/invalidation.go:47`). The native scanner maps folded
+offsets to the original byte column and line context
+(`internal/retrieval/scan_native.go:148`, `:228`).
+
 ## 1. Inventory summary
 
 | Class | Count | Notes |
