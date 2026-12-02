@@ -11,6 +11,7 @@ internal/core/virtual_store.go	CodeDOMScopePredicates
 internal/core/virtual_store.go	NewVirtualStore
 internal/evidence/change.go	Manifest.Len
 internal/gates/findings.go	Findings
+internal/logging/llm_io_logger.go	CloseLLMIOLogger
 internal/logging/logger.go	ClearInjectedConfig
 internal/northstar/registry.go	GuardianRefCount
 internal/northstar/registry.go	ResetGuardianRegistry
@@ -19,7 +20,6 @@ internal/retrieval/tiered_context.go	TieredContextBuilder.importNeighbors
 internal/session/importer_packages.go	discoverImporterPackages
 internal/sessionlog/capture.go	UnderlyingTransport
 internal/sessionlog/transcript.go	indentEvent
-internal/specs/store.go	Store.Load
 internal/specs/store.go	Store.Path
 internal/sqlpragmas/metrics.go	ResetPragmaMetrics
 internal/tools/capability.go	BuiltinCapabilityNames
