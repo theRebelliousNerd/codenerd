@@ -12,6 +12,7 @@ import (
 	"github.com/smacker/go-tree-sitter/cpp"
 	"github.com/smacker/go-tree-sitter/csharp"
 	"github.com/smacker/go-tree-sitter/java"
+	"github.com/smacker/go-tree-sitter/php"
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
 )
@@ -48,6 +49,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return rust.GetLanguage(), rustCompiledDecls
 	case LangRuby:
 		return ruby.GetLanguage(), rubyDeclarations
+	case LangPHP:
+		return php.GetLanguage(), phpDeclarations
 	}
 	return nil, nil
 }
@@ -189,7 +192,12 @@ func (s *compiledScan) walkChildren(n *sitter.Node, owner string) {
 	for i := 0; i < int(n.NamedChildCount()); i++ {
 		child := n.NamedChild(i)
 		s.walk(child, owner)
-		if child.Type() == "file_scoped_namespace_declaration" && !child.HasError() {
+		// A semicolon PHP namespace, like C#'s file-scoped form, owns
+		// subsequent siblings until a new namespace. Braced namespaces
+		// own only their explicit body and never change sibling scope.
+		fileScoped := child.Type() == "file_scoped_namespace_declaration" ||
+			(s.file.Language == LangPHP && child.Type() == "namespace_definition" && child.ChildByFieldName("body") == nil)
+		if fileScoped && !child.HasError() {
 			if name := child.ChildByFieldName("name"); name != nil {
 				owner = compiledNamespaceKey(name.Content(s.source))
 			}
@@ -198,7 +206,7 @@ func (s *compiledScan) walkChildren(n *sitter.Node, owner string) {
 }
 
 func compiledNamespaceKey(name string) string {
-	parts := strings.Split(strings.ReplaceAll(name, "::", "."), ".")
+	parts := strings.Split(strings.ReplaceAll(strings.ReplaceAll(name, "::", "."), "\\", "."), ".")
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
 	}

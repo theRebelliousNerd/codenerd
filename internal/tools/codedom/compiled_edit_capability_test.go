@@ -61,3 +61,17 @@ func TestRubyDeclarationModelRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed the source: %v, %v", file, err)
 	}
 }
+
+func TestPHPDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "<?php namespace App; class Demo { function value() { return 1; } }\n"
+	ctx, path := writeElementFixture(t, "Demo.php", source)
+	ref := path + ":App.Demo.value"
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": ref, "source": "function value() { return 2; }"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for php") {
+		t.Fatalf("expected read-only PHP declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed the source: %v, %v", file, err)
+	}
+}

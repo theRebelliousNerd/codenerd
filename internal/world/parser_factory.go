@@ -212,6 +212,7 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 		{root: projectRoot, language: codemodel.LangCSharp, extensions: []string{".cs"}},
 		{root: projectRoot, language: codemodel.LangJava, extensions: []string{".java"}},
 		{root: projectRoot, language: codemodel.LangRuby, extensions: []string{".rb"}},
+		{root: projectRoot, language: codemodel.LangPHP, extensions: []string{".php"}},
 	} {
 		factory.Register(&parser)
 	}

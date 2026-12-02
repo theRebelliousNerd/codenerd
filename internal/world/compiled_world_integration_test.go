@@ -26,6 +26,7 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 		{"java/Worker.java", "/java", "OldJava", "package app; class Worker { int OldJava() { return 1; } }\n"},
 		{"rust/worker.rs", "/rust", "old_rust", "pub fn old_rust() -> i32 { 1 }\n"},
 		{"ruby/worker.rb", "/ruby", "old_ruby", "class Worker\n  def self.old_ruby = 1\nend\n"},
+		{"php/worker.php", "/php", "old_php", "<?php namespace App\\Api; class Worker { public function old_php() { return 1; } }\n"},
 	}
 	for _, fixture := range files {
 		writeWorkspaceFile(t, root, fixture.path, fixture.source)
@@ -149,6 +150,12 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(rubyAbs, []byte(strings.Replace(ruby.source, ruby.identifier, "new_ruby", 1)), 0o644))
 	require.NoError(t, os.Chtimes(rubyAbs, rubyStat.ModTime(), rubyStat.ModTime()))
+	php := files[6]
+	phpAbs := filepath.Join(root, php.path)
+	phpStat, err := os.Stat(phpAbs)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(phpAbs, []byte(strings.Replace(php.source, php.identifier, "new_php", 1)), 0o644))
+	require.NoError(t, os.Chtimes(phpAbs, phpStat.ModTime(), phpStat.ModTime()))
 	require.NoError(t, os.Remove(filepath.Join(root, files[2].path)))
 	_, err = NewScanner().Refresh(ctx, root, db, kernel, opts)
 	require.NoError(t, err)
@@ -159,6 +166,19 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	require.True(t, slices.ContainsFunc(rubyRows, func(f store.WorldFactInput) bool {
 		return f.Predicate == "symbol_graph" && types.ExtractString(f.Args[0]) == ruby.path+":Worker.self.new_ruby"
 	}))
+	findCompiledDefinition(t, kernel, php.path, refs[php.path], 0)
+	phpRef := php.path + ":App.Api.Worker.new_php"
+	phpRows, _, err := db.LoadWorldFactsForFile(php.path, "fast")
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(phpRows, func(f store.WorldFactInput) bool {
+		return f.Predicate == "symbol_graph" && f.Args[0] == phpRef
+	}))
+	require.NoError(t, os.Remove(phpAbs))
+	_, err = NewScanner().Refresh(ctx, root, db, kernel, opts)
+	require.NoError(t, err)
+	phpRows, _, err = db.LoadWorldFactsForFile(php.path, "fast")
+	require.NoError(t, err)
+	require.Empty(t, phpRows)
 	findCompiledDefinition(t, kernel, files[2].path, refs[files[2].path], 0)
 	rows, _, err := db.LoadWorldFactsForFile(files[2].path, "fast")
 	require.NoError(t, err)
@@ -296,5 +316,22 @@ func TestOpenRubyFileScopeContainsOnlyObservedFile(t *testing.T) {
 	}))
 	require.True(t, slices.ContainsFunc(facts, func(f core.Fact) bool {
 		return f.Predicate == "file_in_scope" && f.Args[0] == path && f.Args[2] == "/ruby"
+	}))
+}
+
+func TestOpenPHPFileScopeContainsOnlyObservedFile(t *testing.T) {
+	root := t.TempDir()
+	const path = "runtime.v2/app.PHP"
+	writeWorkspaceFile(t, root, path, "<?php namespace App\\Api; function run() { return 17; }")
+	writeWorkspaceFile(t, root, "runtime.v2/unrelated.php", "<?php function other() {}")
+	scope := NewFileScope(root)
+	require.NoError(t, scope.Open(filepath.Join(root, path)))
+	require.Equal(t, []string{filepath.Join(root, filepath.FromSlash(path))}, scope.InScope)
+	facts := scope.ScopeFacts()
+	require.True(t, slices.ContainsFunc(facts, func(f core.Fact) bool {
+		return f.Predicate == "code_element" && f.Args[0] == path+":App.Api.run"
+	}))
+	require.True(t, slices.ContainsFunc(facts, func(f core.Fact) bool {
+		return f.Predicate == "file_in_scope" && f.Args[0] == path && f.Args[2] == "/php"
 	}))
 }

@@ -384,7 +384,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List every element of one file with its line span, kind, ref, rev, signature and doc line: for Go the header (package clause, file doc, build tags, imports) and every func, method, type, const and var; for Mangle every Decl, rule, fact and query; for Markdown every section (a heading with its body and nested sections, ref \"docs/guide.md:Install > Linux\"), fenced code block and table. " +
-			"A file that does not parse is listed too, with its errors and its broken region as a syntax_error element. Pass a row's ref to get_element to see the source. C, C++, C#, Java, Rust and Ruby have read-only declaration models.",
+			"A file that does not parse is listed too, with its errors and its broken region as a syntax_error element. Pass a row's ref to get_element to see the source. C, C++, C#, Java, Rust, Ruby and PHP have read-only declaration models.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
