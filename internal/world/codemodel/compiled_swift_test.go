@@ -60,22 +60,57 @@ func top() { func local() {} }
 	}
 }
 
-func TestSwiftGrammarKeepsTypedThrowsParseLimitVisible(t *testing.T) {
+func TestSwiftGrammarPreservesSimpleTypedThrowsSource(t *testing.T) {
 	const source = `@attached(member)
 public macro Traced() = #externalMacro(module: "Macros", type: "TracedMacro")
 enum ParseError: Error { case invalid }
-func unsupported() throws(ParseError) { throw .invalid }
+protocol Reader { func read() throws(ParseError) -> String }
+struct Worker {
+    init() throws(ParseError) {}
+    func inspect() throws(ParseError) -> String { "café" }
+}
 func supported() throws {}
 `
-	model, ok := Parse("Modern.swift", source)
-	if !ok || model.Parsed || len(model.Errors) == 0 {
-		t.Fatalf("expected positioned typed-throws syntax limitation: %+v", model)
+	model, ok := Parse("Modern.swift", strings.ReplaceAll(source, "\n", "\r\n"))
+	if !ok || !model.Parsed || len(model.Errors) != 0 || model.Source != source {
+		t.Fatalf("expected clean source-preserving declaration evidence: %+v", model)
 	}
-	found := map[string]Kind{}
-	for _, declaration := range model.Elements {
-		found[declaration.Name] = declaration.Kind
+	for _, key := range []string{"Reader.read", "Worker.init", "Worker.inspect"} {
+		e := model.Element(key)
+		if e == nil || e.Kind != KindMethod || !strings.Contains(model.Text(e), "throws(ParseError)") ||
+			model.Source[e.NameStart:e.NameEnd] != e.Name || e.Revision != Revision(model.Text(e)) {
+			t.Errorf("typed throws lost span, signature or revision for %s: %+v", key, e)
+		}
 	}
-	if found["Traced"] != KindMacro || found["supported"] != KindFunction || found["unsupported"] != "" {
-		t.Fatalf("unexpected recovered declaration evidence: %v", found)
+	for name, kind := range map[string]Kind{"Traced": KindMacro, "supported": KindFunction} {
+		if e := model.Element(name); e == nil || e.Kind != kind {
+			t.Errorf("unaffected declaration %s = %+v", name, e)
+		}
+	}
+	if e := model.Element("Worker.inspect"); e == nil || model.Text(e) != `func inspect() throws(ParseError) -> String { "café" }` {
+		t.Fatalf("literal declaration bytes were not preserved: %+v", e)
+	}
+}
+
+func TestSwiftGrammarKeepsRealAndUnsupportedErrorsVisible(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing token":               "func bad() throws(ParseError {}",
+		"keyword instead of type":     "func bad() throws(true) {}",
+		"placeholder instead of type": "func bad() throws(_) {}",
+		"rethrows":                    "func bad() rethrows(ParseError) {}",
+		"duplicate throws":            "func bad() throws(ParseError) throws {}",
+		"misplaced async":             "func bad() throws(ParseError) async {}",
+		"invalid body":                "func bad() throws(ParseError) { throw }",
+		"qualified type":              "func bad() throws(Module.ParseError) {}",
+		"function parameter type":     "func bad(body: () throws(ParseError) -> Void) {}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := "enum ParseError: Error { case invalid }\n" + body + "\nfunc adjacent() {}\n"
+			model, ok := Parse("Modern.swift", source)
+			if !ok || model.Parsed || len(model.Errors) == 0 || model.Errors[0].Line != 2 ||
+				model.Source != source || model.Element("bad") != nil {
+				t.Fatalf("expected original positioned syntax error for %s: %+v", body, model)
+			}
+		})
 	}
 }

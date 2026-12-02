@@ -1,6 +1,8 @@
 package codemodel
 
 import (
+	"bytes"
+	"context"
 	"strings"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -125,4 +127,101 @@ func swiftPublic(n *sitter.Node) bool {
 		}
 	}
 	return false
+}
+
+// The pinned Swift grammar recovers the simple typed-throws header as an
+// exact ERROR node. Retry with only its type tokens blanked and keep the
+// byte offsets for the declaration. Source and revisions still use the
+// original bytes. An unrelated syntax error leaves the original tree intact.
+func reparseSwiftSimpleTypedThrows(parser *sitter.Parser, root *sitter.Node, source []byte) *sitter.Tree {
+	var compatible []byte
+	var visit func(*sitter.Node) bool
+	visit = func(n *sitter.Node) bool {
+		if n.IsError() {
+			start, end, ok := swiftSimpleTypedThrowsSpan(n, source)
+			if !ok {
+				return false
+			}
+			if compatible == nil {
+				compatible = bytes.Clone(source)
+			}
+			for i := start; i < end; i++ {
+				if compatible[i] != '\n' {
+					compatible[i] = ' '
+				}
+			}
+			return true
+		}
+		if n.IsMissing() {
+			return false
+		}
+		if n.HasError() {
+			for i := 0; i < int(n.ChildCount()); i++ {
+				if !visit(n.Child(i)) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if !visit(root) || compatible == nil {
+		return nil
+	}
+	tree, err := parser.ParseCtx(context.Background(), nil, compatible)
+	if tree == nil {
+		return nil
+	}
+	if err != nil || tree.RootNode().HasError() {
+		tree.Close()
+		return nil
+	}
+	return tree
+}
+
+func swiftSimpleTypedThrowsSpan(n *sitter.Node, src []byte) (start, end uint32, ok bool) {
+	parent := n.Parent()
+	if parent == nil || n.ChildCount() != 4 {
+		return 0, 0, false
+	}
+	switch parent.Type() {
+	case "function_declaration", "protocol_function_declaration", "init_declaration":
+	default:
+		return 0, 0, false
+	}
+	previous := n.PrevSibling()
+	if previous == nil || previous.Type() != ")" || previous.IsMissing() {
+		return 0, 0, false
+	}
+	if next := n.NextSibling(); next != nil {
+		switch next.Type() {
+		case "->", "type_constraints", "function_body":
+		default:
+			return 0, 0, false
+		}
+	} else if parent.Type() != "protocol_function_declaration" {
+		return 0, 0, false
+	}
+	keyword, open, name, close := n.Child(0), n.Child(1), n.Child(2), n.Child(3)
+	if keyword.Type() != "throws" || keyword.Content(src) != "throws" ||
+		open.Type() != "(" || name.Type() != "simple_identifier" || close.Type() != ")" ||
+		open.IsMissing() || name.IsMissing() || close.IsMissing() ||
+		!swiftSimpleThrownType(name.Content(src)) {
+		return 0, 0, false
+	}
+	return open.StartByte(), close.EndByte(), true
+}
+
+// The grammar's recovery node can also label keywords like true, return,
+// and self as simple_identifier. Restrict recovery to ASCII nominal names
+// starting with a capital letter. The grammar still reports all other forms.
+func swiftSimpleThrownType(name string) bool {
+	if name == "" || name[0] < 'A' || name[0] > 'Z' {
+		return false
+	}
+	for _, c := range name[1:] {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			return false
+		}
+	}
+	return true
 }

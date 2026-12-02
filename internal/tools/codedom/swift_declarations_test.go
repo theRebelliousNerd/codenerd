@@ -66,3 +66,27 @@ extension Worker where T: Hashable {
 		t.Fatal("removed Swift source left symbols")
 	}
 }
+
+func TestSwiftTypedThrowsThroughRegisteredTools(t *testing.T) {
+	const path = "Sources/Typed.swift"
+	const declaration = `public func read() throws(ReadFailure) -> String { "café" }`
+	const source = "enum ReadFailure: Error { case unavailable }\n" + declaration + "\n"
+	const brokenPath = "Sources/Broken.swift"
+	reg, _ := structWorkspace(t, map[string]string{
+		path:       strings.ReplaceAll(source, "\n", "\r\n"),
+		brokenPath: "func invalid() throws(ReadFailure) { throw }\n",
+	})
+	listing := run(t, reg, "get_elements", map[string]any{"path": path})
+	if !strings.Contains(listing, "throws(ReadFailure)") || !strings.Contains(listing, "rev ") || strings.Contains(listing, "syntax_error") {
+		t.Fatalf("typed throws produced an incomplete outline: %s", listing)
+	}
+	out := run(t, reg, "get_element", map[string]any{"ref": path + ":read"})
+	header, body, ok := strings.Cut(out, "\n")
+	if !ok || !strings.Contains(header, path+":2-2  rev ") || body != "2  "+declaration+"\n" {
+		t.Fatalf("typed throws declaration did not preserve bytes or line: %s", out)
+	}
+	broken := run(t, reg, "get_elements", map[string]any{"path": brokenPath})
+	if !strings.Contains(broken, "syntax_error") {
+		t.Fatalf("an unrelated syntax error was concealed: %s", broken)
+	}
+}

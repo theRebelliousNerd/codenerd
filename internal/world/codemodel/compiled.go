@@ -79,6 +79,12 @@ func parseCompiled(path, src string) *File {
 		f.Errors = []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}
 		return f
 	}
+	if f.Language == LangSwift && tree.RootNode().HasError() {
+		if compatible := reparseSwiftSimpleTypedThrows(parser, tree.RootNode(), bytes); compatible != nil {
+			tree.Close()
+			tree = compatible
+		}
+	}
 	defer tree.Close()
 	root := tree.RootNode()
 	f.Parsed = !root.HasError()

@@ -18,7 +18,7 @@ func TestSwiftWorldScanIdentityAndStaleDeepRange(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	const path = "Sources/Worker.swift"
-	const text = "struct Worker { func oldName() -> Int { 17 } }\n"
+	const text = "enum ReadFailure: Error { case unavailable }\nstruct Worker { func oldName() throws(ReadFailure) -> Int { 17 } }\n"
 	const oldRef = path + ":Worker.oldName"
 	writeWorkspaceFile(t, root, path, text)
 	db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "world.db"))
@@ -34,7 +34,8 @@ func TestSwiftWorldScanIdentityAndStaleDeepRange(t *testing.T) {
 	fast, _, err := db.LoadWorldFactsForFile(path, "fast")
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(fast, func(f store.WorldFactInput) bool {
-		return f.Predicate == "symbol_graph" && types.ExtractString(f.Args[0]) == oldRef
+		return f.Predicate == "symbol_graph" && types.ExtractString(f.Args[0]) == oldRef &&
+			strings.Contains(types.ExtractString(f.Args[4]), "throws(ReadFailure)")
 	}))
 	require.True(t, slices.ContainsFunc(fast, func(f store.WorldFactInput) bool {
 		return f.Predicate == "file_topology" && types.ExtractString(f.Args[2]) == "/swift"
