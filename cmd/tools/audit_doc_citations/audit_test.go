@@ -680,3 +680,42 @@ func TestMarkdownFiles_SkipsExcludedDirsAndSorts(t *testing.T) {
 		t.Error("missing docs dir should fail")
 	}
 }
+
+func TestCitationKindsStayDistinctBesideGoPaths(t *testing.T) {
+	root := writeFixture(t)
+	writeFile(t, filepath.Join(root, "internal", "pkg", "a_test.go"), "package pkg_test\nfunc TestDeclaredHere() {}\n")
+	writeFile(t, filepath.Join(root, "internal", "source", "source.go"), "package source\nfunc Called() {}\n")
+	writeFile(t, filepath.Join(root, "internal", "knowledge", "index.go"), "package knowledge\n")
+	doc := strings.Join([]string{
+		"`TestDeclaredHere` (`internal/pkg/a_test.go:2`).",
+		"`internal/pkg/a_test.go#pkg_test.TestDeclaredHere`.",
+		"`source.Called()` (`internal/pkg/a.go:1`).",
+		"`keep_me/1` (`internal/pkg/a.go:1`).",
+		"`keep_me` (`internal/pkg/a.go:1`).",
+		"Open `knowledge.db`.",
+		"`internal/pkg/a_test.go#TestMissing`.",
+		"`pkg.TestDeclaredHere` is not a production declaration.",
+		"`internal/pkg/a.go#source.Called` is a file-qualified declaration citation.",
+		"`internal/pkg/a.go#keep_me` is explicitly a Go declaration citation.",
+		"`absent_pred/1` (`internal/pkg/a.go:1`).",
+		"`source.Absent` (`internal/pkg/a.go:1`).",
+	}, "\n")
+	writeFile(t, filepath.Join(root, "docs", "distinction", "cases.md"), doc)
+	rep, err := Audit(Options{RepoRoot: root, DocsRoot: "docs/distinction"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{7: kindSymbolNotDeclared, 8: kindSymbolNotDeclared, 9: kindSymbolNotDeclared, 10: kindSymbolNotDeclared, 11: kindPredicateNotDeclared, 12: kindSymbolNotDeclared}
+	if rep.Broken != len(want) {
+		t.Errorf("broken = %d, want %d; findings = %+v", rep.Broken, len(want), rep.Findings)
+	}
+	for _, f := range rep.Findings {
+		if want[f.Line] != f.Kind {
+			t.Errorf("unexpected finding: %+v", f)
+		}
+		delete(want, f.Line)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing findings: %v", want)
+	}
+}

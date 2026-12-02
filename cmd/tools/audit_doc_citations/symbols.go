@@ -38,6 +38,34 @@ func (c *checker) loadPkg(dir string) (*docdecl.Package, error) {
 	return p, nil
 }
 
+// loadTestFile indexes only the explicitly cited test file. Tests in a
+// package must not satisfy production citations by package name.
+func (c *checker) loadTestFile(rel string) *docdecl.Package {
+	if p, ok := c.tests[rel]; ok {
+		return p
+	}
+	p := docdecl.NewPackage(pkgDir(rel))
+	p.AddFile(nil, absJoin(c.root, rel), rel, nil)
+	if c.tests == nil {
+		c.tests = map[string]*docdecl.Package{}
+	}
+	c.tests[rel] = p
+	return p
+}
+
+func (c *checker) packageDeclares(pkg, rest, sym string) (bool, error) {
+	for _, dir := range c.dirs[pkg] {
+		pk, err := c.loadPkg(dir)
+		if err != nil {
+			return false, err
+		}
+		if pk.Has(sym) || pk.Has(rest) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func predicateName(sym string) string {
 	if i := strings.IndexByte(sym, '/'); i > 0 {
 		return sym[:i]

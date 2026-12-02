@@ -206,7 +206,7 @@ var fileExt = map[string]bool{
 	"css": true, "png": true, "jpg": true, "jpeg": true, "svg": true,
 	"gif": true, "sql": true, "sh": true, "ps1": true, "mod": true,
 	"sum": true, "exe": true, "lock": true, "csv": true, "tsv": true,
-	"proto": true,
+	"proto": true, "db": true, "sqlite": true, "sqlite3": true,
 }
 
 // FileShapedSymbol reports a backtick that is a filename, not a declaration.

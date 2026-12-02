@@ -17,8 +17,10 @@
 // directory for go.mod. Nothing here is an absolute path.
 //
 // A path must exist, a line must fall inside the file, a Go symbol must be
-// declared in the cited file or its package, and a Mangle predicate must have
-// a Decl somewhere in the .mg corpus. A backticked filename (`nerd.md`,
+// declared in the cited file or its package. An adjacent qualified Go symbol
+// can also identify the target of a call from the cited file. A Mangle
+// predicate must have a Decl somewhere in the .mg corpus. A cited _test.go
+// file contributes declarations to its own citations. A backticked filename (`nerd.md`,
 // `feedback.go`, `usage.json`) is not a symbol: the symbol grammar allows a
 // dot, and those were being graded against a directory of the same base name.
 // A name the standard library declares (`sync.Map`, `fmt.Errorf`,

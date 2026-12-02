@@ -160,6 +160,7 @@ type checker struct {
 	preds map[string]bool
 	dirs  map[string][]string
 	pkgs  map[string]*docdecl.Package
+	tests map[string]*docdecl.Package
 	lines map[string]int
 	// stdCache holds parsed standard-library packages keyed by qualifier.
 	// A nil value means the qualifier was looked up and is not a stdlib package.
@@ -291,8 +292,9 @@ func (c *checker) judgeBoundSymbol(doc string, lineNo int, sym string, p docdecl
 		return Finding{}, true, false, nil
 	}
 	cit := "`" + sym + "` at " + p.Raw
-	switch strings.ToLower(filepath.Ext(p.Rel)) {
-	case ".mg":
+	explicit := p.Hash == sym
+	if strings.EqualFold(filepath.Ext(p.Rel), ".mg") || docdecl.PredicateShaped(sym) ||
+		(!explicit && strings.ContainsRune(sym, '_') && c.preds[sym]) {
 		name := predicateName(sym)
 		if c.preds[name] {
 			return Finding{}, false, false, nil
@@ -301,30 +303,43 @@ func (c *checker) judgeBoundSymbol(doc string, lineNo int, sym string, p docdecl
 			Doc: doc, Line: lineNo, Citation: cit, Kind: kindPredicateNotDeclared,
 			Reason: fmt.Sprintf("no Decl `%s` in the .mg corpus", name),
 		}, false, true, nil
-	default:
-		dir := pkgDir(p.Rel)
-		pk, err := c.loadPkg(dir)
-		if err != nil {
-			return Finding{}, false, false, err
+	}
+	dir := pkgDir(p.Rel)
+	pk, err := c.loadPkg(dir)
+	if err != nil {
+		return Finding{}, false, false, err
+	}
+	cited := pk
+	if strings.HasSuffix(p.Rel, "_test.go") {
+		cited = c.loadTestFile(p.Rel)
+		if cited.Has(sym) {
+			return Finding{}, false, false, nil
 		}
-		// The qualifier is this package, or a type declared in it (`Engine.Cache`).
-		// Anything else that the standard library declares is the library the
-		// file calls, not a declaration the file was supposed to contain.
+	}
+	if pk.Has(sym) {
+		return Finding{}, false, false, nil
+	}
+	// An adjacent path can name a call site. An explicitly qualified
+	// selector can identify a declaration in another package.
+	if !explicit {
 		if c.foreignStdlib(pk, sym) {
 			return Finding{}, true, false, nil
 		}
-		if pk.Has(sym) {
-			return Finding{}, false, false, nil
+		if q, rest, ok := splitPkg(sym); ok && !pk.PkgNames[q] && q != pk.DirBase && !pk.Names[q] {
+			declared, err := c.packageDeclares(q, rest, sym)
+			if err != nil || declared {
+				return Finding{}, false, false, err
+			}
 		}
-		reason := fmt.Sprintf("`%s` is not declared in %s or package %s", sym, p.Rel, pk.DirBase)
-		if pe, ok := pk.ParseErr[p.Rel]; ok {
-			reason += " (cited file did not parse: " + pe + ")"
-		}
-		return Finding{
-			Doc: doc, Line: lineNo, Citation: cit, Kind: kindSymbolNotDeclared,
-			Reason: oneLine(reason),
-		}, false, true, nil
 	}
+	reason := fmt.Sprintf("`%s` is not declared in %s or package %s", sym, p.Rel, pk.DirBase)
+	if pe, ok := cited.ParseErr[p.Rel]; ok {
+		reason += " (cited file did not parse: " + pe + ")"
+	}
+	return Finding{
+		Doc: doc, Line: lineNo, Citation: cit, Kind: kindSymbolNotDeclared,
+		Reason: oneLine(reason),
+	}, false, true, nil
 }
 
 // foreignStdlib reports whether sym is `pkg.Sel` for a standard-library
@@ -373,14 +388,12 @@ func (c *checker) judgeGlobal(doc string, lineNo int, sym string) (int, *Finding
 	if docdecl.FileShapedSymbol(sym) || c.stdlibHas(pkg, rest) {
 		return 0, nil, nil
 	}
-	for _, dir := range dirs {
-		pk, err := c.loadPkg(dir)
-		if err != nil {
-			return 0, nil, err
-		}
-		if pk.Has(sym) || pk.Has(rest) {
-			return 1, nil, nil
-		}
+	declared, err := c.packageDeclares(pkg, rest, sym)
+	if err != nil {
+		return 0, nil, err
+	}
+	if declared {
+		return 1, nil, nil
 	}
 	f := Finding{
 		Doc: doc, Line: lineNo,
