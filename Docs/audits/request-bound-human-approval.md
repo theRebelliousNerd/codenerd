@@ -237,3 +237,9 @@ The first useful milestone is not “Approve button appears.” It is one author
 Shipped design re-read as present; `internal/approval`, the policy human-approval tests and the session/MCP/UI approval tests pass. Built since: the modal review can be left without deciding (`q`/`esc` steps aside, the request keeps waiting and its worker stays blocked; only an unseen request reopens it; `/approvals review` returns). `cmd/nerd/chat/approval_host.go`, tested in `approval_host_test.go`.
 Ruled out: removing the dormant appeal arm now (`permitted <- has_active_override` in constitution.mg) - it cannot fire and `learned_grant_path_test.go` pins its heads as refused; deleting it needs those tests and `HandleAppeal` retired together.
 Open: APPROVAL-05 (live human trials), distributed approvers, the `Reserve`-to-write external-writer race, the appeal-arm removal above.
+
+## Shared journal identity
+
+A process shares one broker and reference count across relative, absolute, and
+directory-alias spellings of the same journal path. This also applies when the
+journal directory has yet to be created.

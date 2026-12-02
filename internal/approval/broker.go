@@ -3,6 +3,8 @@ package approval
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -611,16 +613,26 @@ func OpenShared(opts Options) (*Broker, func() error, error) {
 	if opts.JournalPath == "" {
 		return nil, nil, fmt.Errorf("a shared approval broker needs a journal path")
 	}
+	path, err := filepath.Abs(opts.JournalPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve approval journal path: %w", err)
+	}
+	dir, err := resolveJournalDirectory(filepath.Dir(path))
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve approval journal directory: %w", err)
+	}
+	path = filepath.Join(dir, filepath.Base(path))
+	opts.JournalPath = path
 	shared.Lock()
 	defer shared.Unlock()
-	entry := shared.byPath[opts.JournalPath]
+	entry := shared.byPath[path]
 	if entry == nil {
 		b, err := NewBroker(opts)
 		if err != nil {
 			return nil, nil, err
 		}
 		entry = &sharedBroker{broker: b}
-		shared.byPath[opts.JournalPath] = entry
+		shared.byPath[path] = entry
 	}
 	entry.refs++
 	var once sync.Once
@@ -631,13 +643,31 @@ func OpenShared(opts Options) (*Broker, func() error, error) {
 			defer shared.Unlock()
 			entry.refs--
 			if entry.refs == 0 {
-				delete(shared.byPath, opts.JournalPath)
+				delete(shared.byPath, path)
 				err = entry.broker.Close()
 			}
 		})
 		return err
 	}
 	return entry.broker, release, nil
+}
+
+// Resolve existing directory aliases even when NewBroker still has to create
+// the journal directory. The filename itself is an atomic replacement target.
+func resolveJournalDirectory(dir string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err == nil || !os.IsNotExist(err) {
+		return resolved, err
+	}
+	parent := filepath.Dir(dir)
+	if parent == dir {
+		return "", err
+	}
+	resolvedParent, err := resolveJournalDirectory(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolvedParent, filepath.Base(dir)), nil
 }
 
 // endedUndecided reports a request that closed without a person's decision

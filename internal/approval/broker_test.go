@@ -593,3 +593,44 @@ func TestStabilize_DecideValidationPins(t *testing.T) {
 	}
 	_ = ctx
 }
+
+func TestOpenShared_DirectoryAliasSharesJournalLifecycle(t *testing.T) {
+	parent := t.TempDir()
+	workspace := filepath.Join(parent, "workspace")
+	if err := os.Mkdir(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(parent, "alias")
+	if err := os.Symlink(workspace, alias); err != nil {
+		t.Skipf("directory aliases unavailable: %v", err)
+	}
+
+	opts := Options{TTL: time.Minute, PreviewMaxBytes: 4096, JournalRetention: time.Hour}
+	opts.JournalPath = filepath.Join(alias, ".nerd", "approvals", "journal.jsonl")
+	first, releaseFirst, err := OpenShared(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = releaseFirst() })
+	host, err := first.AttachHost("tui:test", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(host.Detach)
+
+	opts.JournalPath = filepath.Join(workspace, ".nerd", "approvals", "journal.jsonl")
+	second, releaseSecond, err := OpenShared(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = releaseSecond() })
+	if first != second || !second.HostAttached() {
+		t.Fatal("equivalent journal paths did not share the attached host")
+	}
+	if err := releaseFirst(); err != nil {
+		t.Fatal(err)
+	}
+	if !second.HostAttached() {
+		t.Fatal("releasing the first holder closed the shared approval host")
+	}
+}
