@@ -52,8 +52,10 @@ func insertProjectAtom(t *testing.T, db *sql.DB, id string) {
 // stands in for `nerd prompt sync` or another process.
 func generationCompiler(t *testing.T) (*JITPromptCompiler, *sql.DB) {
 	t.Helper()
-	compiler := cacheProbeCompiler(t)
 	path := filepath.Join(t.TempDir(), "corpus.db")
+	// cacheProbeCompiler registers Close. Register it after TempDir so the
+	// compiler-owned reader closes before the directory is removed.
+	compiler := cacheProbeCompiler(t)
 	writer, err := sql.Open("sqlite3", path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = writer.Close() })

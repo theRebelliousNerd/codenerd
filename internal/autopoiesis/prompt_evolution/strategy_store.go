@@ -424,7 +424,7 @@ func (ss *StrategyStore) scanStrategies(rows *sql.Rows) []*Strategy {
 func (ss *StrategyStore) getCached(key string) ([]*Strategy, bool) {
 	ss.cacheMu.Lock()
 	defer ss.cacheMu.Unlock()
-	if time.Since(ss.cacheTime) > ss.cacheTTL {
+	if ss.cacheTTL <= 0 || time.Since(ss.cacheTime) >= ss.cacheTTL {
 		ss.cache = make(map[string][]*Strategy)
 		return nil, false
 	}

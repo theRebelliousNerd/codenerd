@@ -155,11 +155,11 @@ func TestLLMIOTrace_WhenPromptLengthReported_ShouldCountOriginalChars(t *testing
 }
 func TestLLMIOTrace_ProbeBeforeInitializationLeavesTraceAvailable(t *testing.T) {
 	resetAllLoggingState(t)
-	t.Cleanup(func() { resetAllLoggingState(t) })
 	if IsLLMIOTracingEnabled() {
 		t.Fatal("tracing is active without a workspace")
 	}
 	workspace := newWorkspace(t, `"debug_mode":true,"trace_llm_io":true`)
+	t.Cleanup(func() { resetAllLoggingState(t) })
 	if err := Initialize(workspace); err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +170,8 @@ func TestLLMIOTrace_ProbeBeforeInitializationLeavesTraceAvailable(t *testing.T) 
 
 func TestLLMIOTrace_ConcurrentWriteAndClose(t *testing.T) {
 	resetAllLoggingState(t)
-	t.Cleanup(func() { resetAllLoggingState(t) })
 	workspace := newWorkspace(t, `"debug_mode":true,"trace_llm_io":true`)
+	t.Cleanup(func() { resetAllLoggingState(t) })
 	if err := Initialize(workspace); err != nil || !IsLLMIOTracingEnabled() {
 		t.Fatalf("init trace: %v", err)
 	}
