@@ -15,8 +15,10 @@ import (
 	"codenerd/internal/autopoiesis"
 	userconfig "codenerd/internal/config"
 	"codenerd/internal/core"
+	coreshards "codenerd/internal/core/shards"
 	jitconfig "codenerd/internal/jit/config"
 	"codenerd/internal/perception"
+	"codenerd/internal/sessionlog"
 	"codenerd/internal/system"
 	"codenerd/internal/types"
 )
@@ -209,8 +211,11 @@ func assertGeneratedPermission(t *testing.T, kernel core.Kernel, callID string, 
 }
 
 func TestExecutor_Process_RealGeneratedBinaryFeedbackRoundTrip(t *testing.T) {
-	t.Parallel()
+	// Cortex installs the process-wide transcript store. Run this fixture
+	// without parallel tests that could start their own agents in that store.
 	workspace := t.TempDir()
+	previousStore := sessionlog.Current()
+	t.Cleanup(func() { sessionlog.Install(previousStore) })
 	identity := installSessionGeneratedFixture(t, workspace)
 	model := &generatedRoundTripModel{toolName: identity.Name}
 	userConfig := userconfig.DefaultUserConfig()
@@ -316,11 +321,12 @@ func TestExecutor_Process_RealGeneratedBinaryFeedbackRoundTrip(t *testing.T) {
 		t.Fatalf("refused attempts reached generated binary: count=%q err=%v", count, err)
 	}
 
+	shutdownProbe := startShutdownProbe(t, cortex)
 	if err := cortex.Close(); err != nil {
 		t.Fatal(err)
 	}
 	closed = true
-	assertShardTranscriptsFinal(t, workspace)
+	assertShutdownProbeFinal(t, workspace, shutdownProbe)
 	reopened := autopoiesis.NewLearningStore(filepath.Join(workspace, ".nerd", "tools", ".learnings"))
 	ack, ackOK := reopened.ExecutionAcknowledgment(request.Key())
 	feedback, feedbackOK := reopened.ExecutionFeedback(request.Key())
@@ -345,32 +351,63 @@ func TestExecutor_Process_RealGeneratedBinaryFeedbackRoundTrip(t *testing.T) {
 // by the shard's goroutine after its agent returns; Close used to return
 // before that goroutine ended, and the late write under .nerd raced this
 // test's TempDir cleanup ("directory not empty").
-func assertShardTranscriptsFinal(t *testing.T, workspace string) {
+const shutdownProbeRole = "shutdown_probe"
+
+type shutdownProbeAgent struct {
+	*coreshards.BaseShardAgent
+	started chan struct{}
+}
+
+func (a *shutdownProbeAgent) Execute(ctx context.Context, _ string) (string, error) {
+	close(a.started)
+	<-ctx.Done()
+	return "shutdown complete", nil
+}
+
+func startShutdownProbe(t *testing.T, cortex *system.Cortex) string {
 	t.Helper()
-	transcripts, err := filepath.Glob(filepath.Join(workspace, ".nerd", "sessions", "*", "*", "transcript.json"))
+	started := make(chan struct{})
+	cortex.ShardManager.DefineProfile(shutdownProbeRole, types.ShardConfig{Name: shutdownProbeRole, Type: types.ShardTypeSystem})
+	cortex.ShardManager.RegisterShard(shutdownProbeRole, func(id string, config types.ShardConfig) types.ShardAgent {
+		return &shutdownProbeAgent{BaseShardAgent: coreshards.NewBaseShardAgent(id, config), started: started}
+	})
+	id, err := cortex.ShardManager.SpawnAsync(t.Context(), shutdownProbeRole, "wait for the fixture's Cortex to close")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range transcripts {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var transcript struct {
-			Events []struct {
-				Kind string `json:"kind"`
-			} `json:"events"`
-		}
-		if err := json.Unmarshal(data, &transcript); err != nil {
-			t.Fatalf("shard transcript %s: %v", path, err)
-		}
-		final := false
-		for _, ev := range transcript.Events {
-			final = final || ev.Kind == "final"
-		}
-		if !final {
-			t.Errorf("shard transcript %s has no final record after Cortex.Close returned:\n%s", path, data)
-		}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown probe did not start")
+	}
+	return sessionlog.AgentFolder(shutdownProbeRole, id)
+}
+
+func assertShutdownProbeFinal(t *testing.T, workspace, ownedShard string) {
+	t.Helper()
+	transcripts, err := filepath.Glob(filepath.Join(workspace, ".nerd", "sessions", "*", ownedShard, "transcript.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transcripts) != 1 {
+		t.Fatalf("shutdown probe %q transcripts = %v, want exactly one", ownedShard, transcripts)
+	}
+	path := transcripts[0]
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var transcript struct {
+		Events []struct {
+			Kind string `json:"kind"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal(data, &transcript); err != nil {
+		t.Fatalf("shard transcript %s: %v", path, err)
+	}
+	events := transcript.Events
+	if len(events) == 0 || events[len(events)-1].Kind != sessionlog.EventFinal {
+		t.Fatalf("shard transcript %s has no final record after Cortex.Close returned:\n%s", path, data)
 	}
 }
 
