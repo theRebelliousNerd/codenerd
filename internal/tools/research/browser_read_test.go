@@ -283,6 +283,29 @@ setInterval(function() {
 	}
 }
 
+func TestReadBrowserPage_DoesNotReturnDOMChangedDuringCapture(t *testing.T) {
+	withBoundResearchRuntime(t)
+	const doc = `<!doctype html><html><body><p id="slot">placeholder</p><script>
+const slot = document.getElementById("slot");
+let captures = 0;
+Object.defineProperty(document.body, "innerText", {get() {
+  slot.textContent = "partial view " + ++captures;
+  return slot.textContent;
+}});
+</script></body></html>`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, doc)
+	}))
+	t.Cleanup(ts.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	page, err := readBrowserPage(ctx, ts.URL)
+	if err == nil || !strings.Contains(err.Error(), "DOM stability") || page.Text != "" || page.HTML != "" {
+		t.Fatalf("page=%+v error=%v, want the changing capture withheld", page, err)
+	}
+}
+
 func TestReadBrowserPage_UnboundRuntimeIsAnError(t *testing.T) {
 	bindForTest(t, nil)
 

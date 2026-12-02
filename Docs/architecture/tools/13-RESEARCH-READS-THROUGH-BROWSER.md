@@ -24,6 +24,22 @@ a web page with `net/http` any more.
   `browser_wait` tool uses), reads the rendered HTML and text, and always closes the tab. A page
   that never goes quiet is an error with no body, never a blank-frame extract. A non-2xx document
   response is reported as `HTTP <code>`.
+
+**GAP-TOOLS-RESEARCH-DOM-QUIET.** Measure an event-query polling window as
+of the completed observation pass, including updates published during a
+query. The research reader must also confirm that its live DOM observer is
+present and the configured DOM-idle interval has elapsed in the browser
+when it serializes the page. Asynchronous event delivery can otherwise
+make the kernel's observation appear quiet while the browser is changing.
+Unconfirmed frames remain pending within the existing timeout. The exit
+covers a delayed polling pass, a local changing page and a local page that
+settles before capture.
+
+Implemented in `internal/tools/research/browser_reasoning.go:686` and
+`internal/tools/research/browser_read.go:247`, `:475`. Regressions cover
+updates published during polling and a DOM that changes as the page is read
+(`internal/tools/research/browser_reasoning_test.go:240`,
+`internal/tools/research/browser_read_test.go:286`).
 - **Headless by default.** `research.browser_headless` (`internal/config/research.go:52`, default
   true at `internal/config/research.go:69`) runs research reads in a separate headless Chrome
   (`BrowserRuntime.headlessManager`, `internal/tools/research/browser_runtime.go`), so a read never pops

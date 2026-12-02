@@ -243,7 +243,17 @@ func readBrowserPage(ctx context.Context, rawURL string) (result browserPage, er
 	if err != nil {
 		return browserPage{}, err
 	}
-	stable, err := waitForStableBrowser(ctx, lease.kernel, session.ID, time.Now().UnixMilli(), stableFor, researchPageStablePoll, researchPageNetworkIdle, researchPageDOMIdle)
+	var rendered renderedPage
+	stable, err := waitForStableBrowserConfirmed(ctx, lease.kernel, session.ID, time.Now().UnixMilli(), stableFor, researchPageStablePoll, researchPageNetworkIdle, researchPageDOMIdle, func(observeCtx context.Context) (bool, error) {
+		// Quiet is only evidence of a quiet page if the observers are working.
+		if incomplete := watch.incomplete(mgr.SessionFactStats(session.ID)); incomplete != nil {
+			return false, fmt.Errorf("DOM observation incomplete: %w", incomplete)
+		}
+		var settled bool
+		var readErr error
+		rendered, settled, readErr = evalRenderedPage(p.Context(observeCtx), researchPageDOMIdle)
+		return settled, readErr
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return browserPage{}, ctx.Err()
@@ -257,18 +267,11 @@ func readBrowserPage(ctx context.Context, rawURL string) (result browserPage, er
 		}
 		return browserPage{}, fmt.Errorf("page did not reach DOM stability (%v); refusing a blank-frame extract", status)
 	}
-	// Quiet is only evidence of a quiet page if the observers were working.
+	// Observer publication can fail while the browser serializes the frame.
 	if incomplete := watch.incomplete(mgr.SessionFactStats(session.ID)); incomplete != nil {
 		return browserPage{}, fmt.Errorf("DOM observation incomplete for %s, so a quiet page is not proof of a stable one; refusing the extract: %w", safeURL, incomplete)
 	}
 
-	rendered, err := evalRenderedPage(p)
-	if err != nil {
-		if ctx.Err() != nil {
-			return browserPage{}, ctx.Err()
-		}
-		return browserPage{}, fmt.Errorf("read rendered page %s: %w", safeURL, err)
-	}
 	return browserPage{
 		URL:         rawURL,
 		DocumentURL: rendered.documentURL,
@@ -375,18 +378,23 @@ func watchResearchDOM(page *rod.Page, mgr *browser.SessionManager, sessionID str
 	}
 	if _, err := page.Eval(`() => {
 		const w = window;
-		if (w.__codenerdResearchDOM) return true;
-		w.__codenerdResearchDOM = true;
-		let last = 0;
+		let lastMutation = performance.now();
+		let lastPublished = -Infinity;
 		const ping = () => {
-			const now = Date.now();
-			if (now - last < 50) return;
-			last = now;
+			const now = performance.now();
+			lastMutation = now;
+			if (now - lastPublished < 50) return;
+			lastPublished = now;
 			if (typeof codenerdResearchDOM === "function") codenerdResearchDOM("1");
 		};
-		new MutationObserver(ping).observe(document.documentElement, {
+		const observer = new MutationObserver(ping);
+		observer.observe(document.documentElement, {
 			subtree: true, childList: true, attributes: true, characterData: true
 		});
+		w.__codenerdResearchDOMQuiet = (quietMS) => {
+			if (observer.takeRecords().length > 0) ping();
+			return performance.now() - lastMutation >= quietMS;
+		};
 		return true;
 	}`); err != nil {
 		watch.fail(fmt.Errorf("install DOM mutation observer: %w", err))
@@ -464,30 +472,42 @@ type renderedPage struct {
 	html, text, documentURL, baseURI string
 }
 
-func evalRenderedPage(p *rod.Page) (renderedPage, error) {
+func evalRenderedPage(p *rod.Page, domIdle time.Duration) (renderedPage, bool, error) {
 	// body > pre is how Chrome presents a text/plain or text/markdown
 	// response. textContent matches the source bytes more closely than
 	// innerText, which collapses whitespace. document.URL and baseURI are
 	// read in the same evaluation, so they describe the same document.
-	obj, err := p.Eval(`() => {
+	obj, err := p.Eval(`(idle) => {
+		const quiet = window.__codenerdResearchDOMQuiet;
+		if (typeof quiet !== "function") return {state: "unobserved"};
+		if (!quiet(idle)) return {state: "mutating"};
 		const pre = document.querySelector("body > pre");
 		const text = pre ? (pre.textContent || "") : (document.body ? (document.body.innerText || "") : "");
 		const html = document.documentElement ? document.documentElement.outerHTML : "";
-		return {html: html, text: text, url: document.URL || "", base: document.baseURI || ""};
-	}`)
+		const frame = {state: "stable", html: html, text: text, url: document.URL || "", base: document.baseURI || ""};
+		if (!quiet(idle)) return {state: "mutating"};
+		return frame;
+	}`, domIdle.Milliseconds())
 	if err != nil {
-		return renderedPage{}, err
+		return renderedPage{}, false, err
 	}
 	if obj == nil {
-		return renderedPage{}, fmt.Errorf("page DOM eval returned no value")
+		return renderedPage{}, false, fmt.Errorf("page DOM eval returned no value")
 	}
 	fields := obj.Value.Map()
+	switch fields["state"].Str() {
+	case "mutating":
+		return renderedPage{}, false, nil
+	case "stable":
+	default:
+		return renderedPage{}, false, fmt.Errorf("DOM observation missing at capture")
+	}
 	return renderedPage{
 		html:        fields["html"].Str(),
 		text:        fields["text"].Str(),
 		documentURL: fields["url"].Str(),
 		baseURI:     fields["base"].Str(),
-	}, nil
+	}, true, nil
 }
 
 // cutGuardBytes bounds one response body. The limit is the caller's process

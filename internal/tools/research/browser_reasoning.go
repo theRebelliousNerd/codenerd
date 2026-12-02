@@ -680,7 +680,17 @@ func waitForBrowserConditions(ctx context.Context, kernel types.Kernel, sessionI
 }
 
 func waitForStableBrowser(ctx context.Context, kernel types.Kernel, sessionID string, sinceMS int64, timeout, poll, networkIdle, domIdle time.Duration) (map[string]any, error) {
+	return waitForStableBrowserConfirmed(ctx, kernel, sessionID, sinceMS, timeout, poll, networkIdle, domIdle, nil)
+}
+
+func waitForStableBrowserConfirmed(ctx context.Context, kernel types.Kernel, sessionID string, sinceMS int64, timeout, poll, networkIdle, domIdle time.Duration, confirm func(context.Context) (bool, error)) (map[string]any, error) {
 	start := time.Now()
+	confirmCtx := ctx
+	if confirm != nil {
+		var cancel context.CancelFunc
+		confirmCtx, cancel = context.WithDeadline(ctx, start.Add(timeout))
+		defer cancel()
+	}
 	watermark := sinceMS
 	if watermark <= 0 || watermark > start.UnixMilli() {
 		watermark = start.UnixMilli()
@@ -695,7 +705,6 @@ func waitForStableBrowser(ctx context.Context, kernel types.Kernel, sessionID st
 	defer ticker.Stop()
 
 	for {
-		now := time.Now()
 		requests, err := queryScopedBrowserFacts(ctx, kernel, "net_request", "net_request", sessionID)
 		if err != nil {
 			return nil, err
@@ -712,15 +721,27 @@ func waitForStableBrowser(ctx context.Context, kernel types.Kernel, sessionID st
 		if err != nil {
 			return nil, err
 		}
+		// The queries can wait behind the event producer. Include updates
+		// that arrived during this observation pass.
+		now := time.Now()
 		recentRequests := filterFactsByTime(requests, browserPredicateSpecs["net_request"], now.Add(-networkIdle).UnixMilli(), now.UnixMilli())
 		recentDOM := filterFactsByTime(domUpdates, browserPredicateSpecs["dom_updated"], now.Add(-domIdle).UnixMilli(), now.UnixMilli())
 		active := activeRequestCount(requests, watermark, responses, failures)
-		if time.Since(start) >= minimumQuiet && len(recentRequests) == 0 && len(recentDOM) == 0 && active == 0 {
-			return map[string]any{
-				"success": true, "status": "stable", "session_id": sessionID,
-				"duration_ms": time.Since(start).Milliseconds(), "network_idle_ms": networkIdle.Milliseconds(), "dom_idle_ms": domIdle.Milliseconds(),
-				"evidence_handles": []string{fmt.Sprintf("browser:%s:wait:stable:%d", sessionID, watermark)},
-			}, nil
+		if now.Sub(start) >= minimumQuiet && now.Sub(start) < timeout && len(recentRequests) == 0 && len(recentDOM) == 0 && active == 0 {
+			ready := true
+			if confirm != nil {
+				ready, err = confirm(confirmCtx)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if ready && time.Since(start) < timeout {
+				return map[string]any{
+					"success": true, "status": "stable", "session_id": sessionID,
+					"duration_ms": time.Since(start).Milliseconds(), "network_idle_ms": networkIdle.Milliseconds(), "dom_idle_ms": domIdle.Milliseconds(),
+					"evidence_handles": []string{fmt.Sprintf("browser:%s:wait:stable:%d", sessionID, watermark)},
+				}, nil
+			}
 		}
 
 		select {

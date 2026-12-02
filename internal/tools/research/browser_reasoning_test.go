@@ -225,6 +225,27 @@ func TestWaitForStableBrowserTreatsNetworkFailureAsCompletion(t *testing.T) {
 	}
 }
 
+type updatingDOMQueryKernel struct{ browserReasoningKernel }
+
+func (k *updatingDOMQueryKernel) Query(query string) ([]types.Fact, error) {
+	if query != "dom_updated" {
+		return k.browserReasoningKernel.Query(query)
+	}
+	// Model a kernel query stalled behind the event producer. The event
+	// exists when the query responds but did not exist before it started.
+	time.Sleep(5 * time.Millisecond)
+	return []types.Fact{{Predicate: "dom_updated", Args: []any{"session-a", time.Now().UnixMilli()}}}, nil
+}
+
+func TestWaitForStableBrowserIncludesEventsPublishedDuringTheQuery(t *testing.T) {
+	kernel := &updatingDOMQueryKernel{}
+	result, err := waitForStableBrowser(t.Context(), kernel, "session-a", 0,
+		80*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond, 20*time.Millisecond)
+	if err != nil || result["status"] != "timeout" {
+		t.Fatalf("result=%v, %v, want an ongoing update to withhold stability", result, err)
+	}
+}
+
 func TestBrowserManglePagesTheWholeResult(t *testing.T) {
 	window := pinResearchDefaults(t).BrowserReasonItems
 	const total = 30
