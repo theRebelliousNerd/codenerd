@@ -63,12 +63,17 @@ func Kind(path string) (string, bool) {
 	if path == "" {
 		return "", false
 	}
+	// Opening a FIFO for reading can block before we obtain a file handle.
+	// Stat follows symlinks so a regular target still uses the same format test.
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", false
 	}
 	defer func() { _ = f.Close() }()
-	if info, err := f.Stat(); err != nil || info.IsDir() {
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
 	return kindOfReader(f)

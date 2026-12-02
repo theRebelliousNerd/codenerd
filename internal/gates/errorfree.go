@@ -1,7 +1,6 @@
 package gates
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 
 	"codenerd/internal/build"
 	"codenerd/internal/lintreport"
+	"codenerd/internal/processutil"
 )
 
 // The error-free gates: the ladder's table of checks that must read zero on
@@ -55,7 +55,8 @@ type Measurement struct {
 	Argv     []string             `json:"argv,omitempty"`
 	ExitCode *int                 `json:"exit_code,omitempty"`
 	// Output is what the gate printed that was neither a finding nor a
-	// compile error, kept whole: a failure that named nothing says why here.
+	// compile error. If capture truncated the report, Status is unverified
+	// and Output contains the retained head and tail.
 	Output string `json:"output,omitempty"`
 	// Unenumerated: the gate failed in a way its findings do not account
 	// for (it exited non-zero and named nothing). Its findings are not the
@@ -192,6 +193,10 @@ func MeasureErrorFree(ctx context.Context, root string, opts MeasureOptions) Sna
 	return snap
 }
 
+// errorFreeStreamLimit bounds each report stream held during measurement. A
+// truncated report cannot enumerate the complete set of findings.
+const errorFreeStreamLimit = 16 << 20
+
 // commandGate is a gate that runs a program and reads its report.
 type commandGate struct {
 	gate, label, binary string
@@ -238,7 +243,8 @@ func (g commandGate) Measure(ctx context.Context, root string) Measurement {
 	args = append(args, g.packages...)
 	start := time.Now()
 	stdout, stderr, err := g.run(ctx, root, args, &m)
-	if g.buildOutput && err != nil && strings.Contains(stderr.String(), "no main packages to build") {
+	if g.buildOutput && err != nil && ctx.Err() == nil && stderr.dropped == 0 &&
+		stdout.dropped == 0 && strings.Contains(stderr.String(), "no main packages to build") {
 		// Nothing is linkable, so -o refuses; a plain build of such packages
 		// compiles and discards everything, writing nothing either.
 		stdout, stderr, err = g.run(ctx, root, plain, &m)
@@ -249,6 +255,7 @@ func (g commandGate) Measure(ctx context.Context, root string) Measurement {
 	switch {
 	case ctx.Err() != nil:
 		m.Status, m.Reason = MeasureUnverified, "stopped: "+ctx.Err().Error()
+		m.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 		return m
 	case err == nil:
 	case errors.As(err, &exitErr) && exitErr.Exited():
@@ -259,6 +266,12 @@ func (g commandGate) Measure(ctx context.Context, root string) Measurement {
 		return m
 	}
 	m.ExitCode = &code
+	if stdout.dropped > 0 || stderr.dropped > 0 {
+		m.Status = MeasureUnverified
+		m.Reason = fmt.Sprintf("%s ran (exit %d) but its report exceeded the capture limit (%d bytes omitted)", g.binary, code, stdout.dropped+stderr.dropped)
+		m.Output = strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+		return m
+	}
 	findings, rest, rerr := g.read(stdout.String(), stderr.String(), root)
 	if rerr != nil {
 		m.Status = MeasureUnverified
@@ -284,7 +297,7 @@ func (g commandGate) Measure(ctx context.Context, root string) Measurement {
 
 // run starts the gate's program with args in root, under the workspace build
 // env, and records its argv on m.
-func (g commandGate) run(ctx context.Context, root string, args []string, m *Measurement) (stdout, stderr *bytes.Buffer, err error) {
+func (g commandGate) run(ctx context.Context, root string, args []string, m *Measurement) (stdout, stderr *boundedBuffer, err error) {
 	var cmd *exec.Cmd
 	if g.binary == "go" {
 		env, goArgs := build.GoInvocation(root, root, args)
@@ -297,9 +310,9 @@ func (g commandGate) run(ctx context.Context, root string, args []string, m *Mea
 		m.Argv = append([]string{g.binary}, args...)
 	}
 	cmd.Dir = root
-	stdout, stderr = &bytes.Buffer{}, &bytes.Buffer{}
+	stdout, stderr = &boundedBuffer{limit: errorFreeStreamLimit}, &boundedBuffer{limit: errorFreeStreamLimit}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	return stdout, stderr, cmd.Run()
+	return stdout, stderr, processutil.Run(cmd)
 }
 
 func readCompile(stdout, stderr, dir string) ([]lintreport.Finding, string, error) {

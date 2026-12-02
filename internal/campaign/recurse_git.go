@@ -2,7 +2,6 @@ package campaign
 
 import (
 	"bytes"
-	"codenerd/internal/types"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"codenerd/internal/processutil"
+	"codenerd/internal/types"
 )
 
 // recurseGit is the ratchet's hands: it names what an attempt changed, commits
@@ -41,7 +43,7 @@ func (g recurseGit) run(ctx context.Context, stdin []byte, args ...string) (stri
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		return stdout.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil

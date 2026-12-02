@@ -8,6 +8,7 @@ import (
 
 	"codenerd/internal/config"
 	"codenerd/internal/logging"
+	"codenerd/internal/processutil"
 )
 
 // GoInvocation prepares a `go` subcommand that codeNERD runs on a workspace's
@@ -67,7 +68,7 @@ func BuildBinary(ctx context.Context, workspaceRoot, outputBinary, pkg string) (
 	cmd := exec.CommandContext(ctx, "go", argv...)
 	cmd.Dir = workspaceRoot
 	cmd.Env = env
-	return cmd.CombinedOutput()
+	return processutil.CombinedOutput(cmd)
 }
 
 // WorkspaceUserConfig loads <workspaceRoot>/.nerd/config.json for a caller

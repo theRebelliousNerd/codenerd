@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"codenerd/internal/tactile"
 	"codenerd/internal/tactile/python"
 )
 
@@ -191,5 +192,48 @@ func TestHarness_Evaluate_NilEnvironment_ShouldError(t *testing.T) {
 	}
 	if _, err := h.EvaluateWithReset(context.Background(), &Prediction{}); err == nil {
 		t.Error("EvaluateWithReset with nil environment should return an error")
+	}
+}
+
+type interruptedEvaluationRuntime struct {
+	tactile.ContainerRuntime
+	tests int
+}
+
+func (*interruptedEvaluationRuntime) CreateContainer(context.Context, tactile.ContainerCreateOptions) (*tactile.PersistentContainer, error) {
+	return &tactile.PersistentContainer{ID: "benchmark-fixture"}, nil
+}
+
+func (*interruptedEvaluationRuntime) StartContainer(context.Context, string) error { return nil }
+
+func (r *interruptedEvaluationRuntime) ExecInContainer(_ context.Context, opts tactile.ContainerExecOptions) (*tactile.ExecutionResult, error) {
+	if strings.HasSuffix(opts.Binary, "/bin/python") {
+		r.tests++
+		if r.tests == 2 {
+			return &tactile.ExecutionResult{Success: true, ExitCode: -1, Killed: true, KillReason: "timeout", Combined: "partial"}, nil
+		}
+	}
+	return &tactile.ExecutionResult{Success: true, ExitCode: 0}, nil
+}
+
+func TestHarness_Evaluate_InterruptedTestsRemainPartial(t *testing.T) {
+	runtime := &interruptedEvaluationRuntime{}
+	harness := NewHarness(&Instance{
+		InstanceID: "fixture", Repo: "fixture/project",
+		FailToPass: []string{"first", "interrupted", "unreached"},
+		PassToPass: []string{"regression"},
+	}, python.DefaultConfig(), runtime)
+	if err := harness.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := harness.Evaluate(t.Context(), &Prediction{InstanceID: "fixture"})
+	if err != nil || got == nil || !got.PatchApplied || got.Resolved || got.ErrorPhase != "test" {
+		t.Fatalf("incomplete test batch reported a verdict: result=%+v err=%v", got, err)
+	}
+	if runtime.tests != 2 || got.TotalTests != 4 || got.PassedTests != 1 || got.FailedTests != 0 || got.ErroredTests != 1 {
+		t.Fatalf("wrong test accounting: calls=%d result=%+v", runtime.tests, got)
+	}
+	if got.FailToPassResults["interrupted"].Output != "partial" || len(got.PassToPassResults) != 0 {
+		t.Fatalf("test evidence lost or invented: %+v", got)
 	}
 }

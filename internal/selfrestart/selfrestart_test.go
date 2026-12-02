@@ -662,3 +662,36 @@ func TestRestarter_InitialState(t *testing.T) {
 		t.Fatalf("Restart with replaced exec = %v, called = %v; want error and called", err, called)
 	}
 }
+
+func TestReadState_ConcurrentReadersResumeOnce(t *testing.T) {
+	path, err := WriteState(t.TempDir(), State{
+		SessionID: "one-session",
+		Draft:     strings.Repeat("saved work\n", 100000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const readers = 16
+	start := make(chan struct{})
+	results := make(chan error, readers)
+	for range readers {
+		go func() {
+			<-start
+			_, err := ReadState(path)
+			results <- err
+		}()
+	}
+	close(start)
+	var resumed int
+	for range readers {
+		err := <-results
+		if err == nil {
+			resumed++
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("concurrent read failed for a reason other than consumption: %v", err)
+		}
+	}
+	if resumed != 1 {
+		t.Fatalf("restore resumed %d times, want one", resumed)
+	}
+}

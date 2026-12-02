@@ -398,7 +398,7 @@ func TestResetRequiresSnapshotStabilize(t *testing.T) {
 
 func TestRunTestsFanoutStabilize(t *testing.T) {
 	ctx := context.Background()
-	fake := &stabilizeFakeRuntime{execResult: &tactile.ExecutionResult{ExitCode: 0, Combined: "ok"}}
+	fake := &stabilizeFakeRuntime{execResult: &tactile.ExecutionResult{Success: true, ExitCode: 0, Combined: "ok"}}
 	env := newStabilizeEnv(fake)
 	env.container = &tactile.PersistentContainer{ID: "run-id"}
 	single, err := env.RunTest(ctx, "test_one")

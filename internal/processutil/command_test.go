@@ -124,3 +124,12 @@ func TestCombinedOutputReturnsOutputOnFailure(t *testing.T) {
 		t.Fatalf("combined output = %q, want both markers", out)
 	}
 }
+
+func TestCombinedOutputAcceptsCommandWithoutContext(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperPrint$")
+	cmd.Env = append(os.Environ(), "CODENERD_HELLO_HELPER=1")
+	output, err := CombinedOutput(cmd)
+	if err != nil || !strings.Contains(string(output), "hello") {
+		t.Fatalf("CombinedOutput returned %q, %v", output, err)
+	}
+}

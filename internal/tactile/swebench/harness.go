@@ -161,6 +161,7 @@ func (h *Harness) Evaluate(ctx context.Context, prediction *Prediction) (*Evalua
 		FailToPassResults: make(map[string]TestResult),
 		PassToPassResults: make(map[string]TestResult),
 		StartedAt:         startTime,
+		TotalTests:        len(h.instance.FailToPass) + len(h.instance.PassToPass),
 	}
 	finish := func() {
 		evalResult.CompletedAt = time.Now()
@@ -189,79 +190,60 @@ func (h *Harness) Evaluate(ctx context.Context, prediction *Prediction) (*Evalua
 	// Run FAIL_TO_PASS tests
 	logging.Tactile("Running FAIL_TO_PASS tests (%d)", len(h.instance.FailToPass))
 	ftpResults, err := h.RunFailToPassTests(ctx)
+	recordEvaluationTests(evalResult, evalResult.FailToPassResults, ftpResults)
 	if err != nil {
 		evalResult.Error = err.Error()
 		evalResult.ErrorPhase = "test"
 		finish()
 		return evalResult, nil
-	}
-	for name, result := range ftpResults {
-		if result == nil {
-			evalResult.FailToPassResults[name] = TestResult{
-				TestName:     name,
-				Passed:       false,
-				ErrorMessage: "nil test result",
-			}
-			evalResult.FailedTests++
-			continue
-		}
-		evalResult.FailToPassResults[name] = TestResult{
-			TestName:     result.TestName,
-			Passed:       result.Passed,
-			Duration:     result.Duration,
-			Output:       result.Output,
-			ErrorMessage: result.ErrorMessage,
-			ExitCode:     result.ExitCode,
-		}
-		if result.Passed {
-			evalResult.PassedTests++
-		} else {
-			evalResult.FailedTests++
-		}
 	}
 
 	// Run PASS_TO_PASS tests
 	logging.Tactile("Running PASS_TO_PASS tests (%d)", len(h.instance.PassToPass))
 	ptpResults, err := h.RunPassToPassTests(ctx)
+	recordEvaluationTests(evalResult, evalResult.PassToPassResults, ptpResults)
 	if err != nil {
 		evalResult.Error = err.Error()
 		evalResult.ErrorPhase = "test"
 		finish()
 		return evalResult, nil
 	}
-	for name, result := range ptpResults {
-		if result == nil {
-			evalResult.PassToPassResults[name] = TestResult{
-				TestName:     name,
-				Passed:       false,
-				ErrorMessage: "nil test result",
-			}
-			evalResult.FailedTests++
-			continue
-		}
-		evalResult.PassToPassResults[name] = TestResult{
-			TestName:     result.TestName,
-			Passed:       result.Passed,
-			Duration:     result.Duration,
-			Output:       result.Output,
-			ErrorMessage: result.ErrorMessage,
-			ExitCode:     result.ExitCode,
-		}
-		if result.Passed {
-			evalResult.PassedTests++
-		} else {
-			evalResult.FailedTests++
-		}
-	}
 
 	// Calculate final metrics
-	evalResult.TotalTests = len(h.instance.FailToPass) + len(h.instance.PassToPass)
 	evalResult.Resolved = evalResult.FailToPassRate() == 100.0 && evalResult.PassToPassRate() == 100.0
 
 	finish()
 
 	logging.Tactile("Evaluation complete: %s", evalResult.Summary())
 	return evalResult, nil
+}
+
+// recordEvaluationTests retains partial evidence and separates infrastructure
+// interruptions from test verdicts.
+func recordEvaluationTests(eval *EvaluationResult, dst map[string]TestResult, src map[string]*python.TestResult) {
+	for name, result := range src {
+		if result == nil {
+			dst[name] = TestResult{TestName: name, ExitCode: -1, ErrorMessage: "nil test result"}
+			eval.ErroredTests++
+			continue
+		}
+		dst[name] = TestResult{
+			TestName:     result.TestName,
+			Passed:       result.Passed,
+			Duration:     result.Duration,
+			Output:       result.Output,
+			ErrorMessage: result.ErrorMessage,
+			ExitCode:     result.ExitCode,
+		}
+		switch {
+		case result.ExitCode < 0:
+			eval.ErroredTests++
+		case result.Passed:
+			eval.PassedTests++
+		default:
+			eval.FailedTests++
+		}
+	}
 }
 
 // EvaluateWithReset evaluates and then resets the environment for next attempt.

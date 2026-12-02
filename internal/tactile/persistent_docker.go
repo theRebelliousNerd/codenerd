@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/processutil"
 )
 
 // Mirrors Docker's own naming rule: must start alphanumeric, then any of
@@ -140,9 +141,9 @@ type PersistentDockerExecutor struct {
 	containers    map[string]*PersistentContainer
 	snapshots     map[string]*ContainerSnapshot
 	auditCallback func(AuditEvent)
-	healthTicker  *time.Ticker
-	stopChan      chan struct{}
-	started       bool
+	lifecycleMu   sync.Mutex
+	healthCancel  context.CancelFunc
+	healthDone    chan struct{}
 }
 
 // NewPersistentDockerExecutor creates a new persistent Docker executor.
@@ -152,7 +153,6 @@ func NewPersistentDockerExecutor(config ContainerPoolConfig) *PersistentDockerEx
 		config:     config,
 		containers: make(map[string]*PersistentContainer),
 		snapshots:  make(map[string]*ContainerSnapshot),
-		stopChan:   make(chan struct{}),
 	}
 	e.detectDocker()
 	return e
@@ -174,7 +174,7 @@ func (e *PersistentDockerExecutor) detectDocker() {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, dockerPath, "version", "--format", "{{.Server.Version}}")
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		logging.TactileWarn("Docker found but not responsive: %v", err)
 		e.available = false
 		return
@@ -209,59 +209,58 @@ func (e *PersistentDockerExecutor) emitAudit(event AuditEvent) {
 
 // Start begins background health checking and cleanup.
 func (e *PersistentDockerExecutor) Start() error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
 
-	if e.started {
+	if e.healthDone != nil {
 		return nil
 	}
-
 	if !e.available {
 		return fmt.Errorf("Docker is not available")
 	}
+	if e.config.HealthCheckInterval <= 0 {
+		return fmt.Errorf("Docker health check interval must be positive")
+	}
 
-	e.healthTicker = time.NewTicker(e.config.HealthCheckInterval)
-	e.started = true
-
-	go e.healthCheckLoop()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	e.healthCancel, e.healthDone = cancel, done
+	go e.healthCheckLoop(ctx, done)
 
 	logging.Tactile("PersistentDockerExecutor started with health checks every %s", e.config.HealthCheckInterval)
 	return nil
 }
 
-// Stop halts background operations and optionally cleans up containers.
+// Stop cancels the current health loop and waits for its work to finish.
 func (e *PersistentDockerExecutor) Stop() error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
 
-	if !e.started {
-		return nil
+	if e.healthDone != nil {
+		e.healthCancel()
+		<-e.healthDone
+		e.healthCancel, e.healthDone = nil, nil
+		logging.Tactile("PersistentDockerExecutor stopped")
 	}
-
-	close(e.stopChan)
-	if e.healthTicker != nil {
-		e.healthTicker.Stop()
-	}
-	e.started = false
-
-	logging.Tactile("PersistentDockerExecutor stopped")
 	return nil
 }
 
-// healthCheckLoop runs periodic health checks on all containers.
-func (e *PersistentDockerExecutor) healthCheckLoop() {
+func (e *PersistentDockerExecutor) healthCheckLoop(ctx context.Context, done chan struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(e.config.HealthCheckInterval)
+	defer ticker.Stop()
 	for {
 		select {
-		case <-e.stopChan:
+		case <-ctx.Done():
 			return
-		case <-e.healthTicker.C:
-			e.performHealthChecks()
+		case <-ticker.C:
+			e.performHealthChecks(ctx)
 		}
 	}
 }
 
 // performHealthChecks checks health of all managed containers.
-func (e *PersistentDockerExecutor) performHealthChecks() {
+func (e *PersistentDockerExecutor) performHealthChecks(ctx context.Context) {
 	e.mu.RLock()
 	containerIDs := make([]string, 0, len(e.containers))
 	for id := range e.containers {
@@ -270,14 +269,17 @@ func (e *PersistentDockerExecutor) performHealthChecks() {
 	e.mu.RUnlock()
 
 	for _, id := range containerIDs {
-		if e.reapIfIdle(id, time.Now()) {
+		if ctx.Err() != nil {
+			return
+		}
+		if e.reapIfIdle(ctx, id, time.Now()) {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		healthy, _ := e.HealthCheck(ctx, id)
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		healthy, _ := e.HealthCheck(probeCtx, id)
 		cancel()
 
-		if !healthy {
+		if !healthy && ctx.Err() == nil {
 			logging.TactileWarn("Container %s failed health check", getLogID(id))
 		}
 	}
@@ -287,7 +289,7 @@ func (e *PersistentDockerExecutor) performHealthChecks() {
 // never ran one) is older than the configured IdleTimeout, so an abandoned
 // environment does not hold a container forever. It reports whether it
 // removed the container. A zero IdleTimeout disables reaping.
-func (e *PersistentDockerExecutor) reapIfIdle(id string, now time.Time) bool {
+func (e *PersistentDockerExecutor) reapIfIdle(ctx context.Context, id string, now time.Time) bool {
 	e.mu.RLock()
 	container, ok := e.containers[id]
 	idleTimeout := e.config.IdleTimeout
@@ -302,7 +304,7 @@ func (e *PersistentDockerExecutor) reapIfIdle(id string, now time.Time) bool {
 	if !ok || idleTimeout <= 0 || last.IsZero() || now.Sub(last) < idleTimeout {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := e.RemoveContainer(ctx, id, true); err != nil {
 		logging.TactileWarn("Idle container %s (idle %s) could not be reaped: %v", getLogID(id), now.Sub(last).Round(time.Second), err)
@@ -407,7 +409,7 @@ func (e *PersistentDockerExecutor) CreateContainer(ctx context.Context, opts Con
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		logging.TactileError("Failed to create container: %v, stderr: %s", err, stderr.String())
 		return nil, fmt.Errorf("failed to create container: %w: %s", err, stderr.String())
 	}
@@ -453,7 +455,7 @@ func (e *PersistentDockerExecutor) StartContainer(ctx context.Context, container
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		logging.TactileError("Failed to start container: %v, stderr: %s", err, stderr.String())
 		return fmt.Errorf("failed to start container: %w: %s", err, stderr.String())
 	}
@@ -491,7 +493,7 @@ func (e *PersistentDockerExecutor) StopContainer(ctx context.Context, containerI
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		logging.TactileError("Failed to stop container: %v, stderr: %s", err, stderr.String())
 		return fmt.Errorf("failed to stop container: %w: %s", err, stderr.String())
 	}
@@ -529,7 +531,7 @@ func (e *PersistentDockerExecutor) RemoveContainer(ctx context.Context, containe
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		logging.TactileError("Failed to remove container: %v, stderr: %s", err, stderr.String())
 		return fmt.Errorf("failed to remove container: %w: %s", err, stderr.String())
 	}
@@ -624,7 +626,7 @@ func (e *PersistentDockerExecutor) ExecInContainer(ctx context.Context, opts Con
 	}()
 
 	// Run the command
-	err := execCmd.Run()
+	err := processutil.Run(execCmd)
 
 	// Record completion
 	result.FinishedAt = time.Now()
@@ -719,7 +721,7 @@ func (e *PersistentDockerExecutor) HealthCheck(ctx context.Context, containerID 
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		return false, err
 	}
 
@@ -769,7 +771,7 @@ func (e *PersistentDockerExecutor) CreateSnapshot(ctx context.Context, container
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		logging.TactileError("Failed to create snapshot: %v, stderr: %s", err, stderr.String())
 		return nil, fmt.Errorf("failed to create snapshot: %w: %s", err, stderr.String())
 	}
@@ -865,7 +867,7 @@ func (e *PersistentDockerExecutor) DeleteSnapshot(ctx context.Context, snapshotI
 	logging.Tactile("Deleting snapshot: %s", snapshot.ImageTag)
 
 	cmd := exec.CommandContext(ctx, e.dockerPath, "rmi", "--", snapshot.ImageTag)
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		return fmt.Errorf("failed to delete snapshot: %w", err)
 	}
 
@@ -979,7 +981,7 @@ func (e *PersistentDockerExecutor) CopyToContainer(ctx context.Context, containe
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		return fmt.Errorf("failed to copy to container: %w: %s", err, stderr.String())
 	}
 
@@ -1020,7 +1022,7 @@ func (e *PersistentDockerExecutor) CopyFromContainer(ctx context.Context, contai
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := processutil.Run(cmd); err != nil {
 		return fmt.Errorf("failed to copy from container: %w: %s", err, stderr.String())
 	}
 

@@ -671,15 +671,37 @@ func (e *Environment) RunPytest(ctx context.Context, args ...string) (*TestResul
 		Duration: duration,
 	}
 
-	if err != nil {
-		testResult.Passed = false
+	testResult.ExitCode = -1
+	if result != nil {
+		testResult.Output = result.Combined
+	}
+	switch {
+	case err != nil:
 		testResult.ErrorMessage = err.Error()
-		testResult.ExitCode = -1
+	case ctx.Err() != nil:
+		testResult.ErrorMessage = ctx.Err().Error()
+	case result == nil:
+		testResult.ErrorMessage = "pytest runtime returned no result"
+	case result.Killed:
+		testResult.ErrorMessage = result.KillReason
+		if testResult.ErrorMessage == "" {
+			testResult.ErrorMessage = "pytest execution was killed"
+		}
+	case !result.Success:
+		testResult.ErrorMessage = result.Error
+		if testResult.ErrorMessage == "" {
+			testResult.ErrorMessage = "pytest could not execute"
+		}
+	default:
+		testResult.ExitCode = result.ExitCode
+	}
+	if testResult.ExitCode < 0 && testResult.ErrorMessage == "" {
+		testResult.ErrorMessage = "pytest returned no exit verdict"
+	}
+	if testResult.ErrorMessage != "" {
 		return testResult, nil
 	}
 
-	testResult.Output = result.Combined
-	testResult.ExitCode = result.ExitCode
 	testResult.Passed = result.ExitCode == 0
 
 	if !testResult.Passed {
@@ -695,16 +717,26 @@ func (e *Environment) RunTest(ctx context.Context, testName string) (*TestResult
 	return e.RunPytest(ctx, testName)
 }
 
-// RunTests runs multiple tests and returns all results.
+// RunTests runs tests in order. A runtime interruption returns the results
+// collected so far, including the test that produced no exit verdict.
 func (e *Environment) RunTests(ctx context.Context, testNames []string) (map[string]*TestResult, error) {
 	results := make(map[string]*TestResult)
 
 	for _, testName := range testNames {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
 		result, err := e.RunTest(ctx, testName)
 		if err != nil {
 			return results, err
 		}
 		results[testName] = result
+		if result.ExitCode < 0 {
+			if err := ctx.Err(); err != nil {
+				return results, err
+			}
+			return results, fmt.Errorf("pytest %q produced no exit verdict: %s", testName, result.ErrorMessage)
+		}
 	}
 
 	return results, nil

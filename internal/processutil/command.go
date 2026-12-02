@@ -46,6 +46,11 @@ func Run(cmd *exec.Cmd) error {
 func Start(cmd *exec.Cmd) (release func(), err error) {
 	NonInteractive(cmd)
 	cmd.WaitDelay = PipeWaitDelay
+	// os/exec only permits a cancellation hook on a context command. Keep
+	// the same noninteractive and pipe bounds for ordinary exec.Command.
+	if cmd.Cancel == nil {
+		return func() {}, cmd.Start()
+	}
 	return startKillScope(cmd)
 }
 

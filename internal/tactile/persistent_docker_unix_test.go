@@ -76,7 +76,7 @@ func TestPersistentDockerReapsIdleContainers(t *testing.T) {
 		snapshots: map[string]*ContainerSnapshot{},
 	}
 
-	e.performHealthChecks()
+	e.performHealthChecks(t.Context())
 
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -88,5 +88,49 @@ func TestPersistentDockerReapsIdleContainers(t *testing.T) {
 	}
 	if _, ok := e.containers["busycontainer01"]; !ok {
 		t.Error("container used a minute ago was reaped")
+	}
+}
+
+func TestPersistentDockerStopJoinsProbeAndRestarts(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(root, "probe")
+	t.Setenv("NERD_TEST_DOCKER_PROBE", marker)
+	fakeDocker := filepath.Join(root, "docker")
+	script := "#!/bin/sh\nprintf '%s' ready > \"$NERD_TEST_DOCKER_PROBE\"\nsleep 4\n"
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultContainerPoolConfig()
+	cfg.HealthCheckInterval = 5 * time.Millisecond
+	cfg.IdleTimeout = 0
+	e := &PersistentDockerExecutor{
+		dockerPath: fakeDocker, available: true, config: cfg,
+		containers: map[string]*PersistentContainer{"test-container": {ID: "test-container"}},
+	}
+	t.Cleanup(func() { _ = e.Stop() })
+	for range 2 {
+		if err := e.Start(); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			}
+			if time.Since(started) > time.Second {
+				t.Fatal("health generation did not start its probe")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		started = time.Now()
+		if err := e.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(started) > time.Second {
+			t.Fatal("Stop waited for the fake Docker probe instead of canceling it")
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

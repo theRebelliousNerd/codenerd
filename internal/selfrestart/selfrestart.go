@@ -197,7 +197,11 @@ func ReadState(path string) (State, error) {
 	if err != nil {
 		return State{}, fmt.Errorf("read restore file: %w", err)
 	}
-	_ = os.Remove(path)
+	// Removal claims this handover. Concurrent readers may have read the
+	// same bytes, but only the one that retires the file can resume its work.
+	if err := os.Remove(path); err != nil {
+		return State{}, fmt.Errorf("consume restore file: %w", err)
+	}
 	var st State
 	if err := json.Unmarshal(data, &st); err != nil {
 		return State{}, fmt.Errorf("parse restore file: %w", err)

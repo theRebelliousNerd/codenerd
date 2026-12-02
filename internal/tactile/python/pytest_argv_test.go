@@ -459,3 +459,28 @@ func TestPytestInheritedPathHelperProcess(test *testing.T) {
 	fmt.Print("inherited-helper-ok")
 	os.Exit(0)
 }
+
+func TestRunPytest_IncompleteRuntimeResultCannotPass(t *testing.T) {
+	tests := []struct {
+		name   string
+		result *tactile.ExecutionResult
+		reason string
+	}{
+		{"killed", &tactile.ExecutionResult{Success: true, Killed: true, KillReason: "timeout", Combined: "partial output"}, "timeout"},
+		{"infrastructure error", &tactile.ExecutionResult{Error: "Docker connection lost", Combined: "partial output"}, "Docker connection lost"},
+		{"no exit", &tactile.ExecutionResult{Success: true, ExitCode: -1, Combined: "partial output"}, "pytest returned no exit verdict"},
+		{"no result", nil, "pytest runtime returned no result"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runtime := &pytestRecordingRuntime{result: tt.result}
+			result, err := newPytestArgvEnvironment(runtime).RunPytest(t.Context(), "tests/test_math.py::test_add")
+			if err != nil || result == nil || result.Passed || result.ExitCode != -1 || result.ErrorMessage != tt.reason {
+				t.Fatalf("result=%+v err=%v, want no verdict (%s)", result, err, tt.reason)
+			}
+			if tt.result != nil && result.Output != tt.result.Combined {
+				t.Fatalf("lost output: %q", result.Output)
+			}
+		})
+	}
+}
