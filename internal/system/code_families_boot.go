@@ -8,6 +8,7 @@ import (
 
 	"codenerd/internal/codefamily"
 	"codenerd/internal/core"
+	"codenerd/internal/types"
 	"codenerd/internal/world"
 )
 
@@ -37,18 +38,32 @@ func loadCodeFamilies(ctx context.Context, workspace string, kernel core.Kernel)
 // declared fn: member that names no function, or several, in the workspace. A
 // failed check asserts nothing and says so: it must not look like a clean one.
 func checkCodeFamilyMembers(ctx context.Context, workspace string, kernel core.Kernel, families []codefamily.Family) {
-	refs, _, err := world.SharedStructureIndex(workspace).ElementRefs(ctx)
+	refs, stats, err := world.SharedStructureIndex(workspace).ElementRefs(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "Warning: code family members not checked: %v\n", err)
 		}
 		return
 	}
-	unresolved := codefamily.Resolve(families, refs)
-	if len(unresolved) == 0 {
+	if len(stats.Deficits) > 0 {
+		fmt.Fprintf(os.Stderr, "Warning: code family members not checked: incomplete source observation (%d deficits)\n", len(stats.Deficits))
 		return
 	}
-	if err := kernel.LoadFacts(codefamily.UnresolvedFacts(unresolved)); err != nil {
+	if ctx.Err() != nil {
+		return
+	}
+	transactor, ok := types.TransactorOf(kernel)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "Warning: code family members not recorded: kernel does not support transactions")
+		return
+	}
+	unresolved := codefamily.Resolve(families, refs)
+	tx := transactor.Transaction()
+	tx.Retract("code_family_member_unresolved")
+	for _, fact := range codefamily.UnresolvedFacts(unresolved) {
+		tx.Assert(fact)
+	}
+	if err := tx.Commit(); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: code family members not recorded: %v\n", err)
 		return
 	}

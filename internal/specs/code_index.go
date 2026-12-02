@@ -114,7 +114,7 @@ func (ix *CodeIndex) inFile(path, sym string) []Element {
 			continue
 		}
 		switch {
-		case e.Key == sym || (predArity.MatchString(sym) && e.Key == "decl:"+sym):
+		case e.Key == sym || e.ID == sym || e.Ref == sym || (predArity.MatchString(sym) && e.Key == "decl:"+sym):
 			exact = append(exact, e)
 		case e.Receiver == "" && e.Name == sym:
 			named = append(named, e)

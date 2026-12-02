@@ -8,6 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"codenerd/internal/atomicfile"
+	"codenerd/internal/filelock"
 )
 
 // StorePath is where a workspace keeps its link confirmations, relative to the
@@ -34,6 +37,9 @@ var (
 // OpenStore returns the process's store for the confirmations file under root.
 func OpenStore(root string) *Store {
 	path := filepath.Join(root, filepath.FromSlash(StorePath))
+	if absolute, err := filepath.Abs(path); err == nil {
+		path = absolute
+	}
 	storesMu.Lock()
 	defer storesMu.Unlock()
 	s, ok := stores[path]
@@ -102,11 +108,19 @@ func (s *Store) loadLocked() (Confirmations, error) {
 func (s *Store) Update(change func(Confirmations) (Confirmations, error)) (Confirmations, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return nil, fmt.Errorf("spec link confirmations: %w", err)
+	}
+	lock, err := filelock.Acquire(s.path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("lock spec link confirmations: %w", err)
+	}
+	defer lock.Release()
 	prev, err := s.loadLocked()
 	if err != nil {
 		return nil, err
 	}
-	next, err := change(prev)
+	next, err := change(prev.Clone())
 	if err != nil {
 		return nil, err
 	}
@@ -129,21 +143,7 @@ func (s *Store) saveLocked(c Confirmations) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return fmt.Errorf("spec link confirmations: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".links-*.tmp")
-	if err != nil {
-		return fmt.Errorf("spec link confirmations: %w", err)
-	}
-	_, werr := tmp.Write(append(data, '\n'))
-	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		os.Remove(tmp.Name())
-		return fmt.Errorf("spec link confirmations: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), s.path); err != nil {
-		os.Remove(tmp.Name())
+	if err := atomicfile.WriteFile(s.path, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("spec link confirmations: %w", err)
 	}
 	return nil

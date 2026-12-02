@@ -3,6 +3,8 @@ package docdecl
 import (
 	"math"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -60,6 +62,8 @@ func NewLexer(roots, exts []string) *Lexer {
 		}
 		return strings.Join(out, "|")
 	}
+	exts = slices.Clone(exts)
+	sort.SliceStable(exts, func(i, j int) bool { return len(exts[i]) > len(exts[j]) })
 	return &Lexer{pathRE: regexp.MustCompile(`(?:` + quote(roots) + `)/[A-Za-z0-9_./-]+\.(?:` + quote(exts) + `)`)}
 }
 
@@ -90,7 +94,7 @@ func newConnectorWords() map[string]bool {
 func (l *Lexer) Paths(line string) []PathHit {
 	var out []PathHit
 	for _, ix := range l.pathRE.FindAllStringIndex(line, -1) {
-		if !AcceptsPath(line, ix[0]) || !validRel(line[ix[0]:ix[1]]) {
+		if !AcceptsPath(line, ix[0]) || continuesPath(line[ix[1]:]) || !validRel(line[ix[0]:ix[1]]) {
 			continue
 		}
 		rel := line[ix[0]:ix[1]]
@@ -102,6 +106,16 @@ func (l *Lexer) Paths(line string) []PathHit {
 		})
 	}
 	return out
+}
+
+func continuesPath(rest string) bool {
+	if rest == "" {
+		return false
+	}
+	if rest[0] == '.' {
+		return len(rest) > 1 && isIdentCont(rest[1])
+	}
+	return isIdentCont(rest[0]) || strings.ContainsRune("/\\+-", rune(rest[0]))
 }
 
 // validRel rejects `..` and empty segments. Joining `internal/../../outside.go`

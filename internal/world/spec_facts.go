@@ -36,10 +36,10 @@ import (
 // names one element, or none, depends on every other file's declarations.
 //
 // What makes it incremental is the cache. Each document and each code file is
-// read once per content fingerprint (size and modification time), so a scan
+// read once per content digest, with a generation-aware pre-check, so a scan
 // after an edit rereads only the files that moved; resolving the cached scans
-// against the structure index is in memory. When no file's fingerprint moved,
-// the scan measures nothing and the kernel's rows stay as they are.
+// against the structure index is in memory. The scanner skips repeated material
+// only while source digests and the confirmation generation both match.
 //
 // Drift is a judgment about content (internal/specs/confirm.go): the scan
 // attaches each side's fingerprint and the link's confirmation, which it reads
@@ -56,10 +56,12 @@ type specMeasurer struct {
 	roots string
 	// now is the scan clock in unix seconds; nil is the wall clock. Confirmations
 	// are stamped with it, so a test that needs a pinned time sets it.
-	now   func() int64
-	docs  map[string]specDocEntry
-	codes map[string]specCodeEntry
-	files map[string]specFileEntry
+	now       func() int64
+	docs      map[string]specDocEntry
+	codes     map[string]specCodeEntry
+	files     map[string]specFileEntry
+	stamps    map[string]contentStamp
+	confirmed specs.Confirmations
 }
 
 type specDocEntry struct {
@@ -80,15 +82,13 @@ type specFileEntry struct {
 
 // specCensus is what one walk of the workspace found.
 type specCensus struct {
-	docs  map[string]string // canonical path -> fingerprint
-	codes map[string]string
-	roots []string // top-level directories
+	root   string
+	stamps map[string]contentStamp
+	docs   map[string]string // canonical path -> fingerprint
+	codes  map[string]string
+	roots  []string // top-level directories
 	// abs maps a canonical path to its filesystem path.
 	abs map[string]string
-}
-
-func fingerprintOf(info fs.FileInfo) string {
-	return fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
 }
 
 // attachSpecFacts measures the spec pairing and attaches its facts to a scan
@@ -116,10 +116,25 @@ func (s *Scanner) attachSpecFacts(ctx context.Context, root string, res *Increme
 		logging.WorldWarn("spec pairing not measured: %v", err)
 		return nil
 	}
-	specFiles, warnings := m.readSpecFiles(canonicalRoot)
-	key := m.censusKey(census, specFiles)
-	if key == m.memo {
+	m.stamps = census.stamps
+	specFiles, warnings, err := m.readSpecFiles(canonicalRoot)
+	if err != nil {
+		logging.WorldWarn("spec pairing not measured: %v", err)
+		res.SpecWarnings = []string{err.Error()}
 		return nil
+	}
+	key := m.censusKey(census, specFiles)
+	store := specs.OpenStore(canonicalRoot)
+	if key == m.memo {
+		latest, err := store.Load()
+		if err != nil {
+			logging.WorldWarn("spec pairing not measured: %v", err)
+			res.SpecWarnings = []string{err.Error()}
+			return nil
+		}
+		if latest.Equal(m.confirmed) {
+			return nil
+		}
 	}
 
 	input, err := m.input(ctx, root, census, specFiles)
@@ -128,12 +143,13 @@ func (s *Scanner) attachSpecFacts(ctx context.Context, root string, res *Increme
 			return ctx.Err()
 		}
 		logging.WorldWarn("spec pairing not measured: %v", err)
+		res.SpecWarnings = append(warnings, err.Error())
 		return nil
 	}
 	// The confirmations are read, the measurement judged against them, and the
 	// advanced set written back as one step: the review tool shares the store.
 	var result specs.Result
-	_, err = specs.OpenStore(canonicalRoot).Update(func(prev specs.Confirmations) (specs.Confirmations, error) {
+	confirmed, err := store.Update(func(prev specs.Confirmations) (specs.Confirmations, error) {
 		input.Confirmed, input.Now = prev, m.clock()
 		result = specs.Resolve(input)
 		return result.Confirmed, nil
@@ -150,6 +166,7 @@ func (s *Scanner) attachSpecFacts(ctx context.Context, root string, res *Increme
 	res.SpecWarnings = warnings
 	res.SpecProblems = result.Problems
 	m.memo = key
+	m.confirmed = confirmed
 	logging.World("spec pairing measured: %d sections, %d elements, %d links, %d refused citations, %d requirements",
 		len(result.Sections), len(result.Elements), len(result.Links), len(result.Problems), len(result.Requirements))
 	for _, w := range warnings {
@@ -180,7 +197,9 @@ func (s *Scanner) specCensus(ctx context.Context, root string) (*specCensus, err
 	if err != nil {
 		return nil, err
 	}
-	c := &specCensus{docs: map[string]string{}, codes: map[string]string{}, abs: map[string]string{}}
+	c := &specCensus{root: root, stamps: map[string]contentStamp{}, docs: map[string]string{}, codes: map[string]string{}, abs: map[string]string{}}
+	gens := &dirGenSnapshot{}
+	now := time.Now().UnixNano()
 	topLevel := map[string]bool{}
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -203,19 +222,57 @@ func (s *Scanner) specCensus(ctx context.Context, root string) (*specCensus, err
 			}
 			return nil
 		}
+		if tools.IsSecretPath(canonical) {
+			return nil
+		}
 		isDoc := codemodel.IsMarkdownPath(path)
 		if !isDoc && codemodel.LanguageOf(path) == "" {
 			return nil
 		}
+		source := path
 		info, infoErr := entry.Info()
 		if infoErr != nil {
 			return infoErr
 		}
-		c.abs[canonical] = path
+		if info.Mode()&fs.ModeSymlink != 0 {
+			resolved, resolveErr := tools.ResolveWorkspacePath(ctx, root, path)
+			if resolveErr != nil {
+				return nil // the declaration index excludes out-of-workspace targets
+			}
+			if tools.IsSecretPath(types.CanonicalPath(root, resolved)) {
+				return nil
+			}
+			targetMember, admitErr := mem.Admit(resolved, false)
+			if admitErr != nil {
+				return admitErr
+			}
+			if !targetMember {
+				return nil
+			}
+			targetInfo, statErr := os.Stat(resolved)
+			if statErr != nil {
+				return statErr
+			}
+			if targetInfo.IsDir() {
+				return nil
+			}
+			source, info = resolved, targetInfo
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("cannot observe spec source %s: not a regular file", canonical)
+		}
+		cur := stampFromInfo(source, info, gens.of(filepath.Dir(source)))
+		hash, _, resolveErr := resolveContent(source, cur, s.specMeasure.stamps[source], now)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		cur.hash = hash
+		c.stamps[source] = cur
+		c.abs[canonical] = source
 		if isDoc {
-			c.docs[canonical] = fingerprintOf(info)
+			c.docs[canonical] = hash
 		} else {
-			c.codes[canonical] = fingerprintOf(info)
+			c.codes[canonical] = hash
 		}
 		return nil
 	})
@@ -246,7 +303,7 @@ func (s *Scanner) specCensus(ctx context.Context, root string) (*specCensus, err
 // readSpecFiles parses the spec files under specs.SpecDirs. A file is parsed
 // again only when its fingerprint moved. A refused file contributes nothing and
 // is named in the warnings.
-func (m *specMeasurer) readSpecFiles(root string) ([]*specs.SpecFile, []string) {
+func (m *specMeasurer) readSpecFiles(root string) ([]*specs.SpecFile, []string, error) {
 	if m.files == nil {
 		m.files = map[string]specFileEntry{}
 	}
@@ -254,9 +311,20 @@ func (m *specMeasurer) readSpecFiles(root string) ([]*specs.SpecFile, []string) 
 	var warnings []string
 	seen := map[string]bool{}
 	for _, dir := range specs.SpecDirs {
-		entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(dir)))
-		if err != nil {
+		base := filepath.Join(root, filepath.FromSlash(dir))
+		info, err := os.Lstat(base)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("read spec directory %s: %w", dir, err)
+		}
+		if !info.IsDir() {
+			return nil, nil, fmt.Errorf("read spec directory %s: not a directory", dir)
+		}
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read spec directory %s: %w", dir, err)
 		}
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".mg") {
@@ -264,21 +332,18 @@ func (m *specMeasurer) readSpecFiles(root string) ([]*specs.SpecFile, []string) 
 			}
 			rel := dir + "/" + e.Name()
 			seen[rel] = true
-			info, err := e.Info()
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("%s: %v", rel, err))
-				continue
+			if !e.Type().IsRegular() {
+				return nil, nil, fmt.Errorf("read spec file %s: not a regular file", rel)
 			}
-			fp := fingerprintOf(info)
+			data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+			if err != nil {
+				return nil, nil, fmt.Errorf("read spec file %s: %w", rel, err)
+			}
+			fp := hashObservedBytes(data)
 			ent, ok := m.files[rel]
 			if !ok || ent.fp != fp {
 				ent = specFileEntry{fp: fp}
-				data, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-				if readErr != nil {
-					ent.err = readErr
-				} else {
-					ent.file, ent.err = specs.ParseSpecFile(rel, string(data))
-				}
+				ent.file, ent.err = specs.ParseSpecFile(rel, string(data))
 				m.files[rel] = ent
 			}
 			if ent.err != nil {
@@ -294,13 +359,14 @@ func (m *specMeasurer) readSpecFiles(root string) ([]*specs.SpecFile, []string) 
 		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return files, warnings
+	return files, warnings, nil
 }
 
 // censusKey identifies the state a measurement describes: every file the
 // pairing reads, by fingerprint, and the roots paths may start at.
 func (m *specMeasurer) censusKey(c *specCensus, files []*specs.SpecFile) string {
 	h := sha256.New()
+	fmt.Fprintf(h, "root\x00%s\n", c.root)
 	write := func(kind string, set map[string]string) {
 		paths := make([]string, 0, len(set))
 		for p := range set {
@@ -355,7 +421,7 @@ func (m *specMeasurer) input(ctx context.Context, root string, c *specCensus, sp
 	errs := make([]error, len(staleDocs)+len(staleCodes))
 	var wg sync.WaitGroup
 	gate := make(chan struct{}, max(runtime.NumCPU(), 2))
-	run := func(slot int, path string, scan func(src string)) {
+	run := func(slot int, path, digest string, scan func(src string)) {
 		gate <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-gate }()
@@ -364,16 +430,20 @@ func (m *specMeasurer) input(ctx context.Context, root string, c *specCensus, sp
 				errs[slot] = fmt.Errorf("read %s: %w", path, err)
 				return
 			}
+			if hashObservedBytes(data) != digest {
+				errs[slot] = fmt.Errorf("%s changed during spec measurement", path)
+				return
+			}
 			scan(string(data))
 		})
 	}
 	for i, path := range staleDocs {
-		run(i, path, func(src string) {
+		run(i, path, c.docs[path], func(src string) {
 			docScans[i] = specDocEntry{fp: c.docs[path], scan: specs.ScanDoc(path, src, lex)}
 		})
 	}
 	for i, path := range staleCodes {
-		run(len(staleDocs)+i, path, func(src string) {
+		run(len(staleDocs)+i, path, c.codes[path], func(src string) {
 			codeScans[i] = specCodeEntry{fp: c.codes[path], scan: specs.ScanCode(path, src)}
 		})
 	}
@@ -422,7 +492,7 @@ func (m *specMeasurer) input(ctx context.Context, root string, c *specCensus, sp
 			targets = append(targets, q.CodeRef)
 		}
 	}
-	elems, files, measured, _, err := SharedStructureIndex(root).SpecSnapshot(ctx, targets)
+	elems, files, measured, _, err := SharedStructureIndex(root).specSnapshot(ctx, targets, c.codes)
 	if err != nil {
 		return in, err
 	}

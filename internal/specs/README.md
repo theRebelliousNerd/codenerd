@@ -20,3 +20,28 @@ Judgment lives in `internal/core/defaults/policy/spec_pairing.mg`. `spec_drift` 
 
 ## Confirming a link
 Read both sides first. If neither needs an edit (each moved after the other, or the change is intended), run `confirm_spec_link` (`tools/codedom/spec_links.go`, `ConfirmSpecLinkTool`). `world.SpecLinkConfirmer.ConfirmSpecLink` (`world/spec_confirm.go`, wired by `system/spec_confirmer.go`) checks `spec_link`, reads current prints from `spec_section`/`spec_element`, calls `Confirm`, and rewrites the store plus the link's `spec_confirmed` row. Editing code after section (or section after code) re-confirms on the next scan without the tool.
+
+## Cross-file identity and confirmation publication
+
+**GAP-SPECS-DECLARATION-IDENTITY:** A file-qualified citation may name an
+element by its exact qualified ID, key, or ref. A same-spelling declaration
+in a sibling file must never satisfy that citation.
+
+**GAP-SPECS-CONFIRMATION-DURABILITY:** Cooperative scanners and review tools
+serialize confirmation read-modify-write across processes and replace the
+confirmation file durably. A function that updates the supplied mapping in
+place still publishes its changes.
+
+**GAP-SPECS-SOURCE-GENERATION:** Pairing must detect same-length source edits
+even if modification times are restored. Parsing and memo identity derive
+from the same bytes. A spec directory that failed to read cannot qualify an
+empty replacement generation. A separate process's confirmation is observed
+on the next scan even when source bytes have stayed the same.
+
+The confirmation-store subprocess witness is
+`store_process_test.go:13`. The world scanner exercises restored mtimes,
+confirmation-only updates and unreadable spec directories in
+`internal/world/spec_facts_test.go:393` and `:439`.
+
+Spec path citations accept the same native extension families as CodeDOM,
+including explicit file-qualified declaration keys.

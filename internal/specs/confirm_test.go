@@ -186,3 +186,18 @@ func TestResolveReconcilesAgainstTheFingerprintsItWasGiven(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreDurablyPublishesInPlaceUpdate(t *testing.T) {
+	s := OpenStore(t.TempDir())
+	wanted := LinkKey{Spec: "spec", Code: "code"}
+	if _, err := s.Update(func(old Confirmations) (Confirmations, error) {
+		old[wanted] = Confirmation{SpecFingerprint: "a", CodeFingerprint: "b", ConfirmedAt: 1}
+		return old, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := s.Load()
+	if err != nil || reopened[wanted].ConfirmedAt != 1 {
+		t.Fatalf("in-place update reopening returned %+v, %v", reopened, err)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"strings"
 )
 
@@ -61,6 +62,7 @@ type Package struct {
 	// recovered.
 	ParseErr map[string]string
 	sites    map[string][]Decl
+	files    map[string]string
 }
 
 // NewPackage returns an empty package for the slash-relative directory dir.
@@ -76,6 +78,7 @@ func NewPackage(dir string) *Package {
 		PkgNames: map[string]bool{},
 		ParseErr: map[string]string{},
 		sites:    map[string][]Decl{},
+		files:    map[string]string{},
 	}
 }
 
@@ -101,20 +104,31 @@ func (p *Package) AddFile(fset *token.FileSet, filename, rel string, src []byte)
 	if p.sites == nil {
 		p.sites = map[string][]Decl{}
 	}
-	var source any
-	if src != nil {
-		source = src
+	if p.files == nil {
+		p.files = map[string]string{}
 	}
-	f, perr := parser.ParseFile(fset, filename, source, parser.SkipObjectResolution)
+	p.retireFile(rel)
+	if src == nil {
+		var err error
+		src, err = os.ReadFile(filename)
+		if err != nil {
+			p.ParseErr[rel] = err.Error()
+			return
+		}
+	}
+	f, perr := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
 	if perr != nil {
 		p.ParseErr[rel] = perr.Error()
 	}
 	if f == nil {
 		return
 	}
-	if f.Name != nil {
-		p.PkgNames[f.Name.Name] = true
+	pkg := ""
+	if f.Name != nil && f.Name.Name != "" {
+		pkg = f.Name.Name
+		p.PkgNames[pkg] = true
 	}
+	p.files[rel] = pkg
 	w := fileWriter{p: p, fset: fset, rel: rel, test: strings.HasSuffix(rel, "_test.go"), constrained: hasBuildConstraint(src)}
 	for _, d := range f.Decls {
 		switch d := d.(type) {
@@ -140,6 +154,36 @@ func (p *Package) AddFile(fset *token.FileSet, filename, rel string, src []byte)
 	}
 }
 
+func (p *Package) retireFile(rel string) {
+	delete(p.ParseErr, rel)
+	pkg, exists := p.files[rel]
+	if !exists {
+		return
+	}
+	delete(p.files, rel)
+	for name, sites := range p.sites {
+		for i := 0; i < len(sites); {
+			if sites[i].File != rel {
+				i++
+				continue
+			}
+			sites = append(sites[:i], sites[i+1:]...)
+		}
+		if len(sites) == 0 {
+			delete(p.sites, name)
+			delete(p.Names, name)
+		} else {
+			p.sites[name] = sites
+		}
+	}
+	for _, remaining := range p.files {
+		if remaining == pkg {
+			return
+		}
+	}
+	delete(p.PkgNames, pkg)
+}
+
 // Has reports whether cited is declared in this package.
 //
 // `(*Other).Clear` does not match a Clear method on Engine. The receiver is
@@ -147,7 +191,7 @@ func (p *Package) AddFile(fset *token.FileSet, filename, rel string, src []byte)
 // or the directory name. `Engine.Cache` matches the field key stored with
 // the type.
 func (p *Package) Has(cited string) bool {
-	_, ok := p.key(cited)
+	_, _, ok := p.key(cited)
 	return ok
 }
 
@@ -155,45 +199,51 @@ func (p *Package) Has(cited string) bool {
 // in parse order. A citation that only matches an embedded field name or a
 // spelling with no recorded site returns nil even though Has is true.
 func (p *Package) Lookup(cited string) []Decl {
-	k, ok := p.key(cited)
+	k, pkg, ok := p.key(cited)
 	if !ok {
 		return nil
 	}
-	sites := p.sites[k]
-	if len(sites) == 0 {
-		return nil
+	var out []Decl
+	for _, site := range p.sites[k] {
+		if pkg == "" || p.files[site.File] == pkg {
+			out = append(out, site)
+		}
 	}
-	out := make([]Decl, len(sites))
-	copy(out, sites)
 	return out
 }
 
-// key maps a citation spelling to the Names key it matched.
-func (p *Package) key(cited string) (string, bool) {
+// key maps a citation to its Names key and optional package restriction.
+func (p *Package) key(cited string) (key, pkg string, ok bool) {
 	if cited == "" || p == nil {
-		return "", false
+		return "", "", false
 	}
 	if p.Names[cited] {
-		return cited, true
+		return cited, "", true
 	}
 	if strings.HasPrefix(cited, "(") {
-		return "", false
+		return "", "", false
 	}
-	parts := strings.Split(cited, ".")
-	if len(parts) < 2 {
-		return "", false
+	q, sel, qualified := strings.Cut(cited, ".")
+	if !qualified {
+		return "", "", false
 	}
-	q := parts[0]
-	sel := strings.Join(parts[1:], ".")
-	for _, k := range []string{q + "." + sel, "(*" + q + ")." + sel, "(" + q + ")." + sel} {
+	for _, k := range []string{"(*" + q + ")." + sel, "(" + q + ")." + sel} {
 		if p.Names[k] {
-			return k, true
+			return k, "", true
 		}
 	}
-	if (p.PkgNames[q] || q == p.DirBase) && p.Names[sel] {
-		return sel, true
+	if p.PkgNames[q] {
+		for _, site := range p.sites[sel] {
+			if p.files[site.File] == q {
+				return sel, q, true
+			}
+		}
+		return "", "", false
 	}
-	return "", false
+	if q == p.DirBase && len(p.PkgNames) == 1 && p.Names[sel] {
+		return sel, "", true
+	}
+	return "", "", false
 }
 
 type fileWriter struct {
@@ -208,7 +258,7 @@ func (w fileWriter) add(name string, kind Kind, pos token.Pos) {
 	w.p.Names[name] = true
 	w.p.sites[name] = append(w.p.sites[name], Decl{
 		Name: name, Kind: kind, File: w.rel,
-		Line: w.fset.Position(pos).Line, Constrained: w.constrained,
+		Line: w.fset.PositionFor(pos, false).Line, Constrained: w.constrained,
 	})
 }
 

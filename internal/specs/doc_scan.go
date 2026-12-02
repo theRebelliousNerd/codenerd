@@ -222,20 +222,19 @@ func splitTarget(target string) (path, sym string) {
 // splitCodePath splits "path/to/file.ext:Key", where the path ends in a code
 // extension. The earliest extension wins: a Mangle key may itself read "a:b".
 func splitCodePath(s string) (path, key string, ok bool) {
-	best := -1
-	for _, ext := range codeExts {
-		if i := strings.Index(s, "."+ext+":"); i > 0 && (best < 0 || i < best) {
-			best = i + len(ext) + 1
+	for i := range s {
+		if i > 0 && s[i] == ':' && codemodel.LanguageOf(s[:i]) != "" {
+			return s[:i], s[i+1:], true
 		}
 	}
-	if best < 0 {
-		return "", "", false
-	}
-	return s[:best], s[best+1:], true
+	return "", "", false
 }
 
 // codeExts are the extensions of files whose elements a section may cite.
-var codeExts = []string{"go", "mg", "py", "ts", "tsx", "js", "jsx"}
+var codeExts = []string{
+	"go", "mg", "dl", "mangle", "py", "pyi", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
+	"c", "C", "h", "H", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "cs", "java", "rs",
+}
 
 // CodeLexer is the path lexer for citing code: paths that start at one of the
 // workspace's top-level directories and end in a code file.

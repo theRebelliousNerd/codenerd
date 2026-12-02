@@ -109,3 +109,11 @@ func TestNormalizeSymbol(t *testing.T) {
 		}
 	}
 }
+
+func TestPathLexerUsesTheFullRecognizedExtension(t *testing.T) {
+	lexer := NewLexer([]string{"internal"}, []string{"c", "cpp", "ts", "tsx", "go"})
+	got := lexer.Paths("See internal/ui/View.tsx, internal/native/load.cpp, and internal/core/file.go.bak.")
+	if len(got) != 2 || got[0].Rel != "internal/ui/View.tsx" || got[1].Rel != "internal/native/load.cpp" {
+		t.Fatalf("partial filenames became citations: %+v", got)
+	}
+}

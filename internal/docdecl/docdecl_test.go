@@ -332,3 +332,27 @@ func TestAddFilePreservesExistingState(t *testing.T) {
 		t.Fatalf("provided FileSet was not used for parse of b.go")
 	}
 }
+
+func TestPackageQualifiedLookupUsesPackageClauseAndCurrentFile(t *testing.T) {
+	p := NewPackage("internal/alpha")
+	p.AddFile(nil, "alpha.go", "alpha.go", []byte("package alpha\nfunc Shared() {}\n"))
+	p.AddFile(nil, "beta.go", "beta.go", []byte("package beta\nfunc Shared() {}\nfunc Other() {}\n"))
+	if p.Has("alpha.Other") {
+		t.Fatal("qualified citation resolved against the wrong package clause")
+	}
+	if got := p.Lookup("alpha.Shared"); len(got) != 1 || got[0].File != "alpha.go" {
+		t.Fatalf("qualified lookup = %v, want alpha.go only", got)
+	}
+	p.AddFile(nil, "alpha.go", "alpha.go", []byte("package gamma\nfunc Replacement() {}\n"))
+	if p.Has("alpha.Shared") || p.PkgNames["alpha"] || !p.Has("gamma.Replacement") {
+		t.Fatalf("replacement retained obsolete package evidence: %v", p.PkgNames)
+	}
+	p.AddFile(nil, "beta.go", "beta.go", []byte("package beta\nfunc Broken(\n"))
+	if p.ParseErr["beta.go"] == "" || p.Has("beta.Other") {
+		t.Fatalf("new broken generation incorrectly retained old symbols")
+	}
+	p.AddFile(nil, "beta.go", "beta.go", []byte("package beta\nfunc Fresh() {}\n"))
+	if p.ParseErr["beta.go"] != "" || !p.Has("beta.Fresh") {
+		t.Fatalf("fixed generation did not clear its parse error")
+	}
+}

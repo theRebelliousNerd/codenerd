@@ -391,3 +391,27 @@ func TestStoreUpdateRoundTripAndNoopArePinned(t *testing.T) {
 		t.Fatalf("no-op Update leaves the set alone: %v %v", same, err)
 	}
 }
+
+func TestResolveFileQualifiedDeclarationIDDoesNotSelectSibling(t *testing.T) {
+	doc := ScanDoc("Docs/use.md", "## Example\n\n<!-- implements: internal/pkg/a.go#pkg.Render -->\n", CodeLexer([]string{"internal"}))
+	code := NewCodeIndex([]Element{
+		{Ref: "internal/pkg:a.go:Render", File: "internal/pkg/a.go", ID: "pkg.Render", Key: "Render", Name: "Render", Kind: "function"},
+		{Ref: "internal/pkg:b.go:Render", File: "internal/pkg/b.go", ID: "pkg.Render", Key: "Render", Name: "Render", Kind: "function"},
+	}, nil)
+	res := Resolve(Input{Docs: []*DocScan{doc}, Code: code})
+	if len(res.Links) != 1 || res.Links[0].CodeRef != "internal/pkg:a.go:Render" {
+		t.Fatalf("explicit file-qualified ID had links %+v, problems %+v", res.Links, res.Problems)
+	}
+}
+
+func TestResolveCompiledSourceCitationUsesFileScopedKey(t *testing.T) {
+	path := "internal/native/driver.c++"
+	doc := ScanDoc("Docs/native.md", "## Driver\n\n<!-- implements: "+path+":driver.Read -->\n", CodeLexer([]string{"internal"}))
+	ref := path + ":driver.Read"
+	res := Resolve(Input{Docs: []*DocScan{doc}, Code: NewCodeIndex([]Element{{
+		Ref: ref, File: path, Key: "driver.Read", Name: "Read", Kind: "function",
+	}}, nil)})
+	if len(res.Links) != 1 || res.Links[0].CodeRef != ref || res.Links[0].Relation != RelImplements {
+		t.Fatalf("native declaration did not resolve: %+v", res)
+	}
+}

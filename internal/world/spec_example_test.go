@@ -20,7 +20,10 @@ func TestRepositorySpecsAreGreen(t *testing.T) {
 		t.Fatal(err)
 	}
 	var m specMeasurer
-	files, warnings := m.readSpecFiles(root)
+	files, warnings, err := m.readSpecFiles(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(warnings) != 0 {
 		t.Fatalf("a spec file in the repository is refused: %v", warnings)
 	}

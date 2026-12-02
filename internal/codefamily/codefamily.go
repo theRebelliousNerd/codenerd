@@ -200,8 +200,8 @@ type Unresolved struct {
 }
 
 // Resolve checks every fn: member against refs, the workspace's Go function
-// refs and the files declaring each (world.StructureIndex.ElementRefs). A
-// member that names nothing, or names functions in several files, is
+// refs and the sites declaring each (world.StructureIndex.ElementRefs). A
+// member that names nothing, or has several declaration sites, is
 // returned rather than left to derive no obligation: a peer that cannot be
 // found is a broken contract, not a peer that needs no review. Members of
 // other kinds are not Go functions and are not checked here.
@@ -213,11 +213,19 @@ func Resolve(families []Family, refs map[string][]string) []Unresolved {
 			if !strings.HasPrefix(m, "fn:") {
 				continue
 			}
-			switch files := refs[m]; {
-			case len(files) == 0:
+			switch sites := refs[m]; {
+			case len(sites) == 0:
 				out = append(out, Unresolved{Family: strings.TrimSpace(f.ID), Ref: m, Why: "names no Go function or method in the workspace"})
-			case len(files) > 1:
-				out = append(out, Unresolved{Family: strings.TrimSpace(f.ID), Ref: m, Why: fmt.Sprintf("is ambiguous: %d files declare it", len(files))})
+			case len(sites) > 1:
+				files := make(map[string]struct{}, len(sites))
+				for _, site := range sites {
+					files[site] = struct{}{}
+				}
+				why := fmt.Sprintf("is ambiguous: %d files declare it", len(files))
+				if len(sites) != len(files) {
+					why = fmt.Sprintf("is ambiguous: %d declaration sites in %d file(s)", len(sites), len(files))
+				}
+				out = append(out, Unresolved{Family: strings.TrimSpace(f.ID), Ref: m, Why: why})
 			}
 		}
 	}

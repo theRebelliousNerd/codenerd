@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"codenerd/internal/specs"
@@ -30,15 +31,29 @@ import (
 //     index cannot tie to exactly one element is not evidence that Other is
 //     called, so it is left out.
 func (s *StructureIndex) SpecSnapshot(ctx context.Context, measure []string) ([]specs.Element, []string, map[string]specs.Measurement, StructureStats, error) {
+	return s.specSnapshot(ctx, measure, nil)
+}
+
+// specSnapshot requires a production pairing to describe one source generation.
+func (s *StructureIndex) specSnapshot(ctx context.Context, measure []string, expected map[string]string) ([]specs.Element, []string, map[string]specs.Measurement, StructureStats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stats, err := s.refreshLocked(ctx)
 	if err != nil {
 		return nil, nil, nil, stats, err
 	}
+	if expected != nil && len(stats.Deficits) > 0 {
+		return nil, nil, nil, stats, fmt.Errorf("structure observation incomplete: %s: %s", stats.Deficits[0].Path, stats.Deficits[0].Reason)
+	}
+	if expected != nil && len(expected) != len(s.files) {
+		return nil, nil, nil, stats, fmt.Errorf("source file set changed during spec pairing")
+	}
 	var elems []specs.Element
 	files := make([]string, 0, len(s.files))
 	for canonical, f := range s.files {
+		if expected != nil && (expected[canonical] == "" || expected[canonical] != fingerprintDigest(f.fingerprint)) {
+			return nil, nil, nil, stats, fmt.Errorf("%s changed during spec pairing", canonical)
+		}
 		files = append(files, canonical)
 		headered := false
 		for i := range f.symbols {

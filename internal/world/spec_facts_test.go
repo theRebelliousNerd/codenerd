@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"codenerd/internal/core"
+	"codenerd/internal/specs"
 )
 
 // specWorkspace writes files (path -> body) under a temp root, giving each a
@@ -386,5 +387,144 @@ func TestSpecPairingRefusesAnUnreadableConfirmationFile(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(root, ".nerd", "specs", "links.json")); string(data) != "{broken" {
 		t.Fatalf("the unreadable file was overwritten: %q", data)
+	}
+}
+
+func TestSpecPairingReobservesSameSizeSourceWithRestoredMtime(t *testing.T) {
+	old := time.Now().Add(-time.Hour)
+	pathKey := "Docs/guide.md"
+	first := "# Guide\n\n\x60Render\x60 is quick.\n"
+	root := specWorkspace(t, map[string]string{
+		"render.go": "package app\nfunc Render() {}\n",
+		pathKey:     first,
+	}, old, old)
+	k, err := core.NewRealKernelWithWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewScanner()
+	opts := IncrementalOptions{SkipWhenUnchanged: true}
+	scan := func() {
+		t.Helper()
+		res, err := s.Refresh(t.Context(), root, nil, k, opts)
+		if err != nil || res == nil || !res.SpecMeasured {
+			t.Fatalf("scan did not measure spec generation: %+v (%v)", res, err)
+		}
+	}
+	scan()
+	changed := strings.Replace(first, "quick", "quiet", 1)
+	path := filepath.Join(root, pathKey)
+	if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	if stale := factRows(t, k, "spec_stale_code"); len(stale) != 1 {
+		t.Fatalf("same-size doc edit did not stale its linked code: %v", stale)
+	}
+	if _, err := specs.OpenStore(root).Update(func(current specs.Confirmations) (specs.Confirmations, error) {
+		for key, confirmation := range current {
+			confirmation.ConfirmedAt = 1
+			current[key] = confirmation
+		}
+		return current, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scan() // a new confirmation has to be observed even with unchanged source
+}
+
+func TestSpecPairingKeepsCommittedRequirementsWhenDirectoryUnreadable(t *testing.T) {
+	old := time.Now().Add(-time.Hour)
+	root := specWorkspace(t, map[string]string{
+		"a.go":                 "package app\nfunc Render() {}\n",
+		"Docs/specs/native.mg": "spec_requirement(/render, \"render publishes\").\nrequires(/render, \"./Render\", /exists).\n",
+	}, old, old)
+	k, err := core.NewRealKernelWithWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewScanner()
+	opts := IncrementalOptions{SkipWhenUnchanged: true}
+	res, err := s.Refresh(t.Context(), root, nil, k, opts)
+	if err != nil || res == nil || !res.SpecMeasured || len(factRows(t, k, "spec_requirement")) != 1 {
+		t.Fatalf("did not load initial requirement: %v, %v", res, err)
+	}
+	dir := filepath.Join(root, "Docs", "specs")
+	if err := os.Rename(dir, dir+"-saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = s.Refresh(t.Context(), root, nil, k, opts)
+	if err != nil || res == nil || res.SpecMeasured || len(res.SpecWarnings) == 0 {
+		t.Fatalf("unreadable directory became a measured generation: %+v, %v", res, err)
+	}
+	if reqs := factRows(t, k, "spec_requirement"); len(reqs) != 1 {
+		t.Fatalf("failed directory read withdrew prior committed evidence: %v", reqs)
+	}
+}
+
+func TestSpecSnapshotRefusesFilesAddedOrRemovedAfterCensus(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "source.go")
+	write := func() {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("package sample\nfunc Sample() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	s := NewScanner()
+	index := NewStructureIndex(root)
+	write()
+	before, err := s.specCensus(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := index.specSnapshot(ctx, nil, before.codes); err == nil {
+		t.Fatal("accepted a snapshot missing a source present in the census")
+	}
+	after, err := s.specCensus(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write()
+	if _, _, _, _, err := index.specSnapshot(ctx, nil, after.codes); err == nil {
+		t.Fatal("accepted an indexed source added after the census")
+	}
+}
+
+func TestSpecCensusSharesStructureExclusionsForSymlinkTargets(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, path), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".nerdignore", "ignored.txt\n")
+	write("visible.txt", "package sample\nfunc Visible() {}\n")
+	write("ignored.txt", "package sample\nfunc Ignored() {}\n")
+	write(".env", "package sample\nfunc Secret() {}\n")
+	for alias, target := range map[string]string{"visible.go": "visible.txt", "ignored.go": "ignored.txt", "secret.go": ".env"} {
+		if err := os.Symlink(filepath.Join(root, target), filepath.Join(root, alias)); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+	}
+	ctx := t.Context()
+	census, err := NewScanner().specCensus(ctx, root)
+	if err != nil || len(census.codes) != 1 || census.codes["visible.go"] == "" {
+		t.Fatalf("spec census did not share safe target exclusions: %v (%v)", census, err)
+	}
+	_, files, _, _, err := NewStructureIndex(root).specSnapshot(ctx, nil, census.codes)
+	if err != nil || len(files) != 1 || files[0] != "visible.go" {
+		t.Fatalf("production structure projection diverged from census: %v (%v)", files, err)
 	}
 }

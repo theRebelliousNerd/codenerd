@@ -24,3 +24,17 @@ case-folded and JSON-escaped repetitions
 This package's workspace identity check consumes the Go function and method
 index (`internal/codefamily/codefamily.go:208`;
 `internal/world/structure_elements.go:15`).
+
+## GAP-CODEFAMILY-MEMBER-OBSERVATION
+
+Member validation uses the runtime CodeDOM function identity, including
+declarations in sibling files and repeated declarations that share a
+runtime ref. A structural display suffix does not turn a colliding runtime
+identity into an exact member. An incomplete Go census cannot establish
+unresolved members. A completed recheck replaces the previous diagnostics
+as one kernel transaction.
+
+The boot validator uses `internal/world/structure_elements.go` for exact
+runtime refs and replaces diagnostics at
+`internal/system/code_families_boot.go:40`. The real-kernel witness is
+`internal/system/code_families_boot_test.go:50`.
