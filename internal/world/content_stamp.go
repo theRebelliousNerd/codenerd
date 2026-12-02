@@ -77,7 +77,7 @@ func (s *dirGenSnapshot) of(dir string) map[string]fileGen {
 }
 
 func contentGeneration(path string, info os.FileInfo, bulk map[string]fileGen) (int64, bool, bool) {
-	if g, ok := bulk[info.Name()]; ok {
+	if g, ok := bulk[info.Name()]; ok && g.genOK && g.size == info.Size() && g.mtime == info.ModTime().UnixNano() {
 		return g.gen, g.genOK, g.genIsClock
 	}
 	return fileContentGen(path, info)

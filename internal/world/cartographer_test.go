@@ -627,13 +627,6 @@ func Caller() {
 // Chtimes: both writes land inside one filesystem timestamp tick, the stamp
 // stays put, and the cartographer spells fn: rows from the old symbol set.
 func TestCartographer_SameSizeSiblingRewriteRestoredMtime(t *testing.T) {
-	// Negative quantum marks every timestamp already outside the tick, so a
-	// cache hit is allowed. The second map then has to notice the sibling
-	// by its content generation; size and mtime are put back on purpose.
-	prevQuantum := symbolStampQuantum
-	symbolStampQuantum = -time.Hour
-	t.Cleanup(func() { symbolStampQuantum = prevQuantum })
-
 	dir := t.TempDir()
 	caller := filepath.Join(dir, "call.go")
 	if err := os.WriteFile(caller, []byte(`package p
@@ -694,11 +687,36 @@ func Caller() {
 		return out
 	}
 
+	// Let the original observations mature under the production rule. The
+	// rewrite then happens in a later tick, even on a coarse Windows clock.
+	// Forcing a negative quantum made a same-tick observation look trusted.
+	revs, err := goFileRevs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stableAt int64
+	canTrust := len(revs) != 0
+	for _, rev := range revs {
+		canTrust = canTrust && rev.genOK
+		stableAt = max(stableAt, rev.mtime)
+		if rev.genIsClock {
+			stableAt = max(stableAt, rev.gen)
+		}
+	}
+	if canTrust {
+		tick := time.Unix(0, stableAt).Add(symbolStampQuantum + time.Millisecond)
+		if delay := time.Until(tick); delay > 0 {
+			if delay > symbolStampQuantum+time.Second {
+				t.Fatalf("observed a cache clock in the future: %s", tick)
+			}
+			time.Sleep(delay)
+		}
+	}
 	first := callsOf()
 	requireCall(t, first, "fn:p.Caller", "fn:p.Target")
 	forbidCall(t, first, "fn:p.Caller", "fn:p.Other")
-	if _, genOK, _ := fileContentGen(sib, before); genOK && !symbolCacheTrusted(dir, "p", false) {
-		t.Fatal("symbol cache was not trusted after the first map; restored mtime would not exercise the pre-check")
+	if got := symbolCacheTrusted(dir, "p", false); got != canTrust {
+		t.Fatalf("first map trusted metadata = %v, observable clocks = %v", got, canTrust)
 	}
 
 	if err := os.WriteFile(sib, []byte(otherSrc), 0o644); err != nil {

@@ -124,11 +124,14 @@ func windowsDirEntries(dir string) (map[string]fileGen, error) {
 			}
 			name := string(utf16.Decode(unsafe.Slice((*uint16)(unsafe.Pointer(&buf[nameAt])), nameLen/2)))
 			if name != "." && name != ".." && info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+				// An omitted ChangeTime is not a clock. Reparse-point metadata
+				// describes the directory entry, not the bytes a read may follow.
+				gen, genOK := windowsChangeGeneration(info.ChangeTime)
 				out[name] = fileGen{
 					size:       info.EndOfFile,
 					mtime:      info.LastWriteTime.Nanoseconds(),
-					gen:        info.ChangeTime.Nanoseconds(),
-					genOK:      true,
+					gen:        gen,
+					genOK:      genOK && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0,
 					genIsClock: true,
 				}
 			}
@@ -185,5 +188,16 @@ func fileContentGen(path string, _ os.FileInfo) (int64, bool, bool) {
 	if err != nil {
 		return 0, false, true
 	}
-	return basic.ChangeTime.Nanoseconds(), true, true
+	gen, ok := windowsChangeGeneration(basic.ChangeTime)
+	return gen, ok, true
+}
+
+// Windows filesystems can leave an unsupported timestamp at zero rather than
+// rejecting the information request. A zero FILETIME converts to an ancient
+// Unix timestamp and would otherwise be mistaken for a stable clock.
+func windowsChangeGeneration(change windows.Filetime) (int64, bool) {
+	if change == (windows.Filetime{}) {
+		return 0, false
+	}
+	return change.Nanoseconds(), true
 }

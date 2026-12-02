@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // TestWindowsDirRevsAgreeWithStat locks the FileIdExtdDirectoryInfo layout.
@@ -51,6 +54,16 @@ func TestWindowsDirRevsAgreeWithStat(t *testing.T) {
 	// is the package under test.
 	checkDirRevs(t, ".")
 	checkDirRevs(t, filepath.Join("..", "core"))
+}
+
+func TestWindowsChangeGenerationRejectsMissingTimestamp(t *testing.T) {
+	if gen, ok := windowsChangeGeneration(windows.Filetime{}); ok || gen != 0 {
+		t.Fatalf("missing ChangeTime produced generation %d, valid=%v", gen, ok)
+	}
+	stamp := time.Unix(1_700_000_000, 0).UnixNano()
+	if gen, ok := windowsChangeGeneration(windows.NsecToFiletime(stamp)); !ok || gen != stamp {
+		t.Fatalf("valid ChangeTime produced generation %d, valid=%v", gen, ok)
+	}
 }
 
 func checkDirRevs(t *testing.T, dir string) {

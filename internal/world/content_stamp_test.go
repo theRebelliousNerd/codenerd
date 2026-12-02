@@ -58,6 +58,33 @@ func TestContentStamp_AgeAndGeneration(t *testing.T) {
 	}
 }
 
+func TestContentGenerationDoesNotMixDirectoryAndFileObservations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "source.go")
+	info := writeAt(t, path, []byte("package p\n"), time.Unix(1_700_000_000, 0))
+	want, wantOK, wantClock := fileContentGen(path, info)
+	directory := fileGen{
+		size: info.Size(), mtime: info.ModTime().UnixNano(), gen: want + 1,
+		genOK: true, genIsClock: true,
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*fileGen)
+	}{
+		{"changed size", func(g *fileGen) { g.size++ }},
+		{"changed modification time", func(g *fileGen) { g.mtime++ }},
+		{"unavailable generation", func(g *fileGen) { g.genOK = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := directory
+			tc.edit(&entry)
+			gen, ok, clock := contentGeneration(path, info, map[string]fileGen{info.Name(): entry})
+			if gen != want || ok != wantOK || clock != wantClock {
+				t.Fatalf("got (%d, %v, %v), want fallback (%d, %v, %v)", gen, ok, clock, want, wantOK, wantClock)
+			}
+		})
+	}
+}
+
 func TestFileCache_Get_SameSizeRestoredMtime(t *testing.T) {
 	useStableContentStamp(t)
 	root := t.TempDir()

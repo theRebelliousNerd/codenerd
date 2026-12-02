@@ -46,7 +46,7 @@ func TestKotlinWorldScanRetiresStaleSourceRanges(t *testing.T) {
 
 	// A pre-Kotlin manifest has the observed file hash but no compiled
 	// declaration stamp. Equal source alone cannot establish coverage.
-	abs := filepath.Join(root, filepath.FromSlash(path))
+	abs := physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(path)))
 	cache := NewFileCache(root)
 	cache.markCompiledSymbols(abs, 0)
 	require.NoError(t, cache.Save())
