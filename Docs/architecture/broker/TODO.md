@@ -227,7 +227,9 @@ it matters more than the byte count, the boundary it had to hold.
   retaining bytes under a content-addressed id, with TTL / byte / entry
   ceilings and an eviction hook, is not MCP-specific, while shaping a JSON
   payload through a pointer and a view is. Each codec below brings its own
-  projection and reuses the retention.
+  projection and reuses the retention. The capacity policy orders touches
+  even when the wall clock ties, so a successful mint remains redeemable
+  until a later operation displaces it.
 - **Hydration must read the retained artifact, never re-run the tool.** Re-running
   gives a different answer from the one the reasoning was built on.
 

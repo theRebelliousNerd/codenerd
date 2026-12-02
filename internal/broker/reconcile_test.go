@@ -17,9 +17,8 @@ func TestReconcilerReportsNothingBelowTheSampleFloor(t *testing.T) {
 	if len(drift) != 1 {
 		t.Fatalf("expected one model, got %d", len(drift))
 	}
-	if !drift[0].Trustworthy {
-		t.Error("a model below the sample floor must not be reported as untrustworthy: " +
-			"it has not failed, it has not been tested")
+	if drift[0].Trustworthy != nil {
+		t.Error("below the sample floor, trust is unknown")
 	}
 	if drift[0].Samples != reconcileMinSamples-1 {
 		t.Errorf("samples = %d", drift[0].Samples)
@@ -33,7 +32,7 @@ func TestReconcilerFlagsPersistentDrift(t *testing.T) {
 	}
 
 	drift := r.Drift()
-	if drift[0].Trustworthy {
+	if drift[0].Trustworthy == nil || *drift[0].Trustworthy {
 		t.Error("a model 50% off across 40 calls was reported as trustworthy")
 	}
 	if drift[0].MeanAbsErrorPct < 49 || drift[0].MeanAbsErrorPct > 51 {
@@ -62,7 +61,7 @@ func TestReconcilerDoesNotLetOvershootAndUndershootCancel(t *testing.T) {
 		t.Errorf("MeanAbsErrorPct = %.1f, want ~30: per-call error must not cancel",
 			drift[0].MeanAbsErrorPct)
 	}
-	if drift[0].Trustworthy {
+	if drift[0].Trustworthy == nil || *drift[0].Trustworthy {
 		t.Error("an estimator wrong by 30% on every single call was reported as trustworthy " +
 			"because its errors happened to balance")
 	}
@@ -73,7 +72,7 @@ func TestReconcilerAcceptsAnAccurateEstimator(t *testing.T) {
 	for i := 0; i < reconcileMinSamples*2; i++ {
 		r.Observe("good", 1020, 1000) // +2%
 	}
-	if !r.Drift()[0].Trustworthy {
+	if trust := r.Drift()[0].Trustworthy; trust == nil || !*trust {
 		t.Error("a model within 2% was flagged")
 	}
 }
@@ -156,7 +155,7 @@ func TestBrokerFeedsTheReconcilerFromRealCalls(t *testing.T) {
 	if len(drift) == 0 {
 		t.Fatal("the reconciler saw no calls; the settle path is not feeding it")
 	}
-	if drift[0].Trustworthy {
+	if drift[0].Trustworthy == nil || *drift[0].Trustworthy {
 		t.Error("a counter overshooting by 50% on every call was not flagged")
 	}
 	if drift[0].ActualTotal != int64(1000*reconcileMinSamples) {

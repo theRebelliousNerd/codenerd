@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -326,13 +327,14 @@ func epochsOfLengths(provider string, lengths ...int) []Epoch {
 	out := make([]Epoch, 0, len(lengths))
 	for i, n := range lengths {
 		out = append(out, Epoch{
-			Scope:    string(rune('a' + i)),
-			Provider: provider,
-			Model:    "m",
-			Prefix:   "p",
-			Calls:    n,
-			Started:  t0,
-			Ended:    t0.Add(time.Second),
+			Scope:      string(rune('a' + i)),
+			Provider:   provider,
+			Model:      "m",
+			Prefix:     "p",
+			Calls:      n,
+			ColdStarts: 1,
+			Started:    t0,
+			Ended:      t0.Add(time.Second),
 		})
 	}
 	return out
@@ -404,7 +406,7 @@ func TestHistogramCountsNoPrefixCallsSeparately(t *testing.T) {
 	t0 := time.Unix(1700000000, 0)
 	epochs := []Epoch{
 		{Provider: "anthropic", Prefix: "", Calls: 4, Started: t0, Ended: t0.Add(time.Second)},
-		{Provider: "anthropic", Prefix: "p", Calls: 6, Started: t0, Ended: t0.Add(time.Second)},
+		{Provider: "anthropic", Prefix: "p", Calls: 6, ColdStarts: 1, Started: t0, Ended: t0.Add(time.Second)},
 	}
 	h := Histogram(epochs)
 
@@ -449,19 +451,18 @@ func TestHistogramPerProviderBreakEven(t *testing.T) {
 	}
 }
 
-func TestHistogramTreatsTTLExpiryAsNotPaying(t *testing.T) {
+func TestHistogramRequiresRequestTiming(t *testing.T) {
 	t0 := time.Unix(1700000000, 0)
 	epochs := []Epoch{
-		// Long enough to clear break-even, but spread over an hour: on a
-		// five-minute cache every call after the first is a miss.
+		// A legacy epoch contains the total duration but no request gaps.
 		{Provider: "anthropic", Prefix: "p", Calls: 20, Started: t0, Ended: t0.Add(time.Hour)},
-		{Provider: "anthropic", Prefix: "p", Calls: 20, Started: t0, Ended: t0.Add(time.Minute)},
+		{Provider: "anthropic", Prefix: "p", Calls: 20, ColdStarts: 1, Started: t0, Ended: t0.Add(time.Minute)},
 	}
 	h := Histogram(epochs)
 
 	pv := h.ByProvider[0]
-	if pv.ExpiredEpochs != 1 {
-		t.Fatalf("expired = %d, want 1", pv.ExpiredEpochs)
+	if pv.ExpiredEpochs != 0 || pv.UnscoredEpochs != 1 {
+		t.Fatalf("unknown timing must remain unscored: %+v", pv)
 	}
 	if pv.PayingEpochs != 1 {
 		t.Fatalf("paying = %d, want 1 (the expired epoch must not count)", pv.PayingEpochs)
@@ -600,5 +601,67 @@ func TestPrefixIsBlankWhenThereIsNothingToCache(t *testing.T) {
 	}
 	if r.Prefix != "" {
 		t.Fatalf("prefix = %q, want empty for a call with no system prompt and no tools", r.Prefix)
+	}
+}
+
+func TestCacheRenewalUsesRequestGaps(t *testing.T) {
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name          string
+		minutes       []int
+		pays, expires int
+	}{
+		{"renewed", []int{0, 4, 8}, 1, 0},
+		{"savings across expiration", []int{0, 4, 10}, 1, 1},
+		{"all cold", []int{0, 5, 10}, 0, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var receipts []Receipt
+			for _, minute := range tc.minutes {
+				r := receiptAt("s", "anthropic", "m", "A", base.Add(time.Duration(minute)*time.Minute))
+				receipts = append(receipts, r)
+			}
+			receipts[len(receipts)-1].Duration = time.Hour
+			pv := Histogram(Segment(receipts)).ByProvider[0]
+			if pv.PayingEpochs != tc.pays || pv.ExpiredEpochs != tc.expires {
+				t.Errorf("histogram verdict %+v, want paying=%d expired=%d", pv, tc.pays, tc.expires)
+			}
+		})
+	}
+}
+
+func TestCacheEpochsSeparateCredentialsAndKeepOverlappingEnd(t *testing.T) {
+	base := time.Unix(1700000000, 0)
+	a := receiptAt("s", "anthropic", "m", "A", base)
+	a.CredentialAlias, a.Duration = "first", 10*time.Minute
+	b := a
+	b.CredentialAlias, b.Duration = "second", time.Second
+	c := a
+	c.Started, c.Duration = base.Add(time.Minute), time.Second
+	epochs := Segment([]Receipt{a, b, c})
+	if len(epochs) != 2 || epochs[0].Calls != 2 || epochs[1].Calls != 1 || epochs[0].Span() != 10*time.Minute {
+		t.Fatalf("unexpected epochs %+v", epochs)
+	}
+}
+
+func TestUnknownProviderVerdictEncodesAsJSON(t *testing.T) {
+	h := Histogram(epochsOfLengths("unknown", 3))
+	raw, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Providers []map[string]any `json:"by_provider"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Providers) != 1 {
+		t.Fatalf("providers %s", raw)
+	}
+	provider := decoded.Providers[0]
+	if v, found := provider["break_even_calls"]; !found || v != nil || h.ByProvider[0].UnscoredEpochs != 1 {
+		t.Fatalf("unknown break-even evidence %s", raw)
 	}
 }

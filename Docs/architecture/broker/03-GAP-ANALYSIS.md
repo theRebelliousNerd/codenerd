@@ -154,3 +154,15 @@ a turn from visible text is not equivalent to replaying it.
 **Disposition.** Prerequisite for Goal B7 and B8. Explicitly *not* attempted here:
 it is a provider-adapter change across seven clients and would have made this
 change set unreviewable. Phase 3 in the roadmap.
+
+**GAP-BROKER-CACHE-RENEWAL.** A long response or a long series of short request
+gaps previously looked like eviction. Model expiry at consecutive request
+starts and price each modeled write and read in the prefix sequence. Expose
+missing economic or timing data and keep the result separate from actual bills.
+
+Implemented in `internal/broker/epoch.go:208` (Segment) and `Histogram`. `TestCacheRenewalUsesRequestGaps` exercises both renewal and a second cold write through receipt segmentation.
+
+**Calibration evidence.** Below the reconciler's sample floor, the trust judgment
+is unknown. Only complete bills comparable to the counted single request enter
+accuracy statistics. Report the number of comparisons and use a null metric
+when no comparison was possible. A measured zero remains numeric.

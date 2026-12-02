@@ -93,9 +93,7 @@ type CacheEconomics struct {
 	// ReadMultiplier is the cost of reading a cached token, as a multiple of
 	// the uncached input rate. At or above 1.0 means caching cannot pay.
 	ReadMultiplier float64
-	// TTL is how long an unread entry survives. An epoch spanning longer than
-	// this gets no reuse however many calls it contains, because the entry is
-	// gone before the second call arrives.
+	// TTL is the modeled lifetime measured from the previous request start.
 	TTL time.Duration
 }
 
@@ -152,13 +150,16 @@ func (e CacheEconomics) BreakEvenCalls() float64 {
 
 // Epoch is one run of calls that shared a cacheable prefix.
 type Epoch struct {
-	Scope    string    `json:"scope"`
-	Provider string    `json:"provider"`
-	Model    string    `json:"model"`
-	Prefix   string    `json:"prefix"`
-	Calls    int       `json:"calls"`
-	Started  time.Time `json:"started"`
-	Ended    time.Time `json:"ended"`
+	Scope    string `json:"scope"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Prefix   string `json:"prefix"`
+	Calls    int    `json:"calls"`
+	// ColdStarts counts modeled writes assuming full-prefix renewal at each call.
+	// Zero means request timing or attempt identity was insufficient to model.
+	ColdStarts int       `json:"modeled_cold_starts,omitempty"`
+	Started    time.Time `json:"started"`
+	Ended      time.Time `json:"ended"`
 
 	// InputTokens and CachedTokens are billed totals across the epoch, summed
 	// from provider usage reports.
@@ -197,7 +198,7 @@ func (e Epoch) Span() time.Duration { return e.Ended.Sub(e.Started) }
 
 // Segment groups receipts into epochs.
 //
-// Receipts are grouped by (scope, provider, model) and ordered by start time
+// Receipts are grouped by scope, provider, model and credential alias, then ordered by start time
 // within each group, then cut wherever the prefix changes. Grouping first is
 // what keeps two concurrent sessions from being spliced into one bogus epoch
 // that alternates prefixes and therefore reports every call as a singleton.
@@ -206,28 +207,36 @@ func (e Epoch) Span() time.Duration { return e.Ended.Sub(e.Started) }
 // neither warmed a cache nor read one; counting it would inflate epoch lengths
 // with calls that could not have benefited.
 func Segment(receipts []Receipt) []Epoch {
-	type key struct{ scope, provider, model string }
+	type key struct{ scope, provider, model, credential string }
 
 	groups := make(map[key][]Receipt)
+	var order []key
 	for _, r := range receipts {
 		if !r.Decision.Allowed {
 			continue
 		}
-		k := key{r.Scope, r.Provider, r.Model}
+		k := key{r.Scope, r.Provider, r.Model, r.CredentialAlias}
+		if _, exists := groups[k]; !exists {
+			order = append(order, k)
+		}
 		groups[k] = append(groups[k], r)
 	}
 
 	var epochs []Epoch
-	for k, rs := range groups {
+	for _, k := range order {
+		rs := groups[k]
 		sort.SliceStable(rs, func(i, j int) bool { return rs[i].Started.Before(rs[j].Started) })
 
 		var cur *Epoch
+		var lastStart time.Time
+		ttl := EconomicsFor(k.provider).TTL
 		for _, r := range rs {
 			if cur == nil || cur.Prefix != r.Prefix {
 				if cur != nil {
 					epochs = append(epochs, *cur)
 				}
 				cur = &Epoch{
+					ColdStarts:   1,
 					Scope:        k.scope,
 					Provider:     k.provider,
 					Model:        k.model,
@@ -236,9 +245,17 @@ func Segment(receipts []Receipt) []Epoch {
 					PrefixTokens: r.Estimated.Segments.System + r.Estimated.Segments.Tools,
 					Method:       r.Method,
 				}
+			} else if cur.ColdStarts > 0 && ttl > 0 && r.Started.Sub(lastStart) >= ttl {
+				cur.ColdStarts++
 			}
+			if r.Started.IsZero() || r.Err != "" || r.Attempts > 1 {
+				cur.ColdStarts = 0
+			}
+			lastStart = r.Started
 			cur.Calls++
-			cur.Ended = r.Started.Add(r.Duration)
+			if end := r.Started.Add(r.Duration); end.After(cur.Ended) {
+				cur.Ended = end
+			}
 			cur.InputTokens += r.Actual.InputTokens
 			cur.CachedTokens += r.Actual.CachedTokens
 		}
@@ -321,17 +338,15 @@ type EpochHistogram struct {
 
 // ProviderVerdict is the amortization verdict for one provider.
 type ProviderVerdict struct {
-	Provider     string  `json:"provider"`
-	Epochs       int     `json:"epochs"`
-	Calls        int     `json:"calls"`
-	BreakEven    float64 `json:"break_even_calls"`
-	PayingEpochs int     `json:"paying_epochs"`
-	PayingPct    float64 `json:"paying_pct"`
-	// ExpiredEpochs counts epochs whose span exceeded the provider's cache TTL.
-	// Those epochs look long enough to pay but cannot, because the entry was
-	// evicted between calls — a trap that only shows up when you measure time
-	// as well as count.
-	ExpiredEpochs int `json:"expired_epochs"`
+	Provider     string   `json:"provider"`
+	Epochs       int      `json:"epochs"`
+	Calls        int      `json:"calls"`
+	BreakEven    *float64 `json:"break_even_calls"`
+	PayingEpochs int      `json:"paying_epochs"`
+	PayingPct    float64  `json:"paying_pct"`
+	// ExpiredEpochs counts modeled gaps of at least one TTL (once per epoch).
+	ExpiredEpochs  int `json:"expired_epochs"`
+	UnscoredEpochs int `json:"unscored_epochs"`
 }
 
 // MethodVerdict is the epoch distribution for one call shape.
@@ -407,7 +422,10 @@ func Histogram(epochs []Epoch) EpochHistogram {
 		pv, ok := perProvider[e.Provider]
 		if !ok {
 			econ := EconomicsFor(e.Provider)
-			pv = &ProviderVerdict{Provider: e.Provider, BreakEven: econ.BreakEvenCalls()}
+			pv = &ProviderVerdict{Provider: e.Provider}
+			if threshold := econ.BreakEvenCalls(); !math.IsInf(threshold, 1) {
+				pv.BreakEven = &threshold
+			}
 			perProvider[e.Provider] = pv
 			order = append(order, e.Provider)
 		}
@@ -415,14 +433,18 @@ func Histogram(epochs []Epoch) EpochHistogram {
 		pv.Calls += e.Calls
 
 		econ := EconomicsFor(e.Provider)
-		expired := econ.TTL > 0 && e.Span() > econ.TTL
-		if expired {
+		if e.Prefix == "" {
+			continue
+		}
+		if pv.BreakEven == nil || e.ColdStarts <= 0 || e.ColdStarts > e.Calls {
+			pv.UnscoredEpochs++
+			continue
+		}
+		if e.ColdStarts > 1 {
 			pv.ExpiredEpochs++
 		}
-		// An epoch only pays if it clears the break-even *and* fits inside the
-		// TTL. Counting an expired epoch as paying is how a cache strategy gets
-		// approved on paper and loses money in production.
-		if !expired && e.Prefix != "" && float64(e.Calls) >= pv.BreakEven {
+		cost := float64(e.ColdStarts)*econ.WriteMultiplier + float64(e.Calls-e.ColdStarts)*econ.ReadMultiplier
+		if cost < float64(e.Calls) {
 			pv.PayingEpochs++
 		}
 	}
@@ -444,7 +466,7 @@ func Histogram(epochs []Epoch) EpochHistogram {
 	sort.Strings(order)
 	for _, p := range order {
 		pv := perProvider[p]
-		pv.PayingPct = pct(pv.PayingEpochs, pv.Epochs)
+		pv.PayingPct = pct(pv.PayingEpochs, pv.Epochs-pv.UnscoredEpochs)
 		h.ByProvider = append(h.ByProvider, *pv)
 	}
 

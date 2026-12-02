@@ -117,15 +117,13 @@ type ModelDrift struct {
 	// alongside a small mean absolute error means the estimator is
 	// consistently off in one direction, which is the correctable kind.
 	NetBiasPct float64 `json:"net_bias_pct"`
-	// Trustworthy is false once a model has enough samples and still drifts.
-	Trustworthy bool `json:"trustworthy"`
+	// Trustworthy is nil until the sample floor permits a judgment.
+	Trustworthy *bool `json:"trustworthy"`
 }
 
 // Drift returns per-model reconciliation, worst first.
 func (r *Reconciler) Drift() []ModelDrift {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	out := make([]ModelDrift, 0, len(r.models))
 	for model, st := range r.models {
 		meanAbs := 0.0
@@ -136,19 +134,27 @@ func (r *Reconciler) Drift() []ModelDrift {
 		if st.actualTotal > 0 {
 			net = float64(st.estimatedTotal-st.actualTotal) / float64(st.actualTotal)
 		}
+		var trustworthy *bool
+		if st.samples >= reconcileMinSamples {
+			withinTolerance := meanAbs <= reconcileDriftThreshold
+			trustworthy = &withinTolerance
+		}
 		out = append(out, ModelDrift{
+			Trustworthy:     trustworthy,
 			Model:           model,
 			Samples:         st.samples,
 			EstimatedTotal:  st.estimatedTotal,
 			ActualTotal:     st.actualTotal,
 			MeanAbsErrorPct: meanAbs * 100,
 			NetBiasPct:      net * 100,
-			// A model below the sample floor is reported as trustworthy: it has
-			// not failed, it has not been tested. The Samples field is what
-			// distinguishes the two.
-			Trustworthy: st.samples < reconcileMinSamples || meanAbs <= reconcileDriftThreshold,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].MeanAbsErrorPct > out[j].MeanAbsErrorPct })
+	r.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].MeanAbsErrorPct == out[j].MeanAbsErrorPct {
+			return out[i].Model < out[j].Model
+		}
+		return out[i].MeanAbsErrorPct > out[j].MeanAbsErrorPct
+	})
 	return out
 }

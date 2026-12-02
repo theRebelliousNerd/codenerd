@@ -103,6 +103,11 @@ func (LogSink) Record(r Receipt) {
 		return
 	}
 
+	if _, comparable := r.InputEstimateError(); !comparable {
+		log.Debug("broker %s/%s %s in %dms | est=%d(%s) actual in=%d out=%d estimate error unavailable",
+			r.Purpose, r.Provider, r.Method, r.Duration.Milliseconds(), r.Estimated.Tokens, r.Estimated.Confidence, r.Actual.InputTokens, r.Actual.OutputTokens)
+		return
+	}
 	log.Debug("broker %s/%s %s in %dms | est=%d(%s) actual in=%d out=%d err=%.1f%%",
 		r.Purpose, r.Provider, r.Method, r.Duration.Milliseconds(),
 		r.Estimated.Tokens, r.Estimated.Confidence,

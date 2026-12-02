@@ -249,10 +249,10 @@ func TestMeterAccuracyUsesMeanAbsoluteError(t *testing.T) {
 	m := s.ByModel[0]
 	// The fixture's errors are deliberately mixed-sign, so a report headlining
 	// net bias would score a visibly imprecise estimator as near perfect.
-	if m.MeanAbsErrorPct <= 0 {
+	if m.Comparisons != 8 || m.MeanAbsErrorPct == nil || m.MeanBiasPct == nil || *m.MeanAbsErrorPct <= 0 {
 		t.Fatalf("mean absolute error = %v, want a positive value", m.MeanAbsErrorPct)
 	}
-	if m.MeanAbsErrorPct < absFloat(m.MeanBiasPct) {
+	if *m.MeanAbsErrorPct < absFloat(*m.MeanBiasPct) {
 		t.Fatalf("mean abs error %v is below |mean bias| %v, which is arithmetically impossible",
 			m.MeanAbsErrorPct, m.MeanBiasPct)
 	}
@@ -299,7 +299,7 @@ func TestMeterEpochsSegmentsBySession(t *testing.T) {
 	pv := h.ByProvider[0]
 	// Anthropic's break-even is (1.25-0.10)/(1-0.10) = 1.278, so only the
 	// four-call epoch clears it; the four singletons cannot.
-	if pv.BreakEven < 1.27 || pv.BreakEven > 1.29 {
+	if pv.BreakEven == nil || *pv.BreakEven < 1.27 || *pv.BreakEven > 1.29 {
 		t.Fatalf("break-even = %v, want ~1.278", pv.BreakEven)
 	}
 	if pv.PayingEpochs != 1 {
@@ -540,5 +540,29 @@ func TestMeterSummary_WhenReceiptsCarryCompositions_ShouldSumThemPerPhase(t *tes
 	printMeterSummary(&out, s)
 	if !strings.Contains(out.String(), "REPAIR PAYLOAD") || !strings.Contains(out.String(), "30000") {
 		t.Errorf("the readout does not show the composition:\n%s", out.String())
+	}
+}
+
+func TestMeterExcludesIncomparableBillsFromAccuracy(t *testing.T) {
+	r := broker.Receipt{Model: "m", Decision: broker.Decision{Allowed: true}, Actual: broker.Spend{InputTokens: 100}, Estimated: broker.Count{Tokens: 100}}
+	retry, partial, search, conflict := r, r, r, r
+	retry.Attempts = 2
+	partial.UsageStatus = broker.UsagePartial
+	search.Method = "GroundedWebSearch"
+	conflict.UsageConflict = "conflicting totals"
+	receipts := []broker.Receipt{retry, partial, search, conflict}
+	summary := summarizeReceipts(receipts)
+	m := summary.ByModel[0]
+	if summary.InputTokens != 400 || m.Comparisons != 0 || m.MeanAbsErrorPct != nil || m.MeanBiasPct != nil || m.WorstErrorPct != nil {
+		t.Fatalf("uncomparable bills: %+v", m)
+	}
+	var out bytes.Buffer
+	printMeterSummary(&out, summary)
+	if !strings.Contains(out.String(), "n/a") {
+		t.Fatal(out.String())
+	}
+	m = summarizeReceipts(append(receipts, r)).ByModel[0]
+	if m.Comparisons != 1 || m.MeanAbsErrorPct == nil || *m.MeanAbsErrorPct != 0 {
+		t.Fatalf("exact agreement: %+v", m)
 	}
 }

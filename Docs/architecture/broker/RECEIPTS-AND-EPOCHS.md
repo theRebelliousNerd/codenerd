@@ -45,8 +45,8 @@ totals catches the shared bias calibration absorbs
 
 It reports only: 20-sample floor, 10% mean-absolute-error
 threshold, one warn per model ever (reconcile.go:11-28, 91-105).
-`ModelDrift.Trustworthy` is true below the sample floor — untested,
-not passing — and `Samples` is what distinguishes the two
+`ModelDrift.Trustworthy` is null until the sample floor, then reflects
+whether the measured error is within tolerance
 (reconcile.go:146-149). Nothing feeds back into admission; a
 drifting model keeps spending while the log complains.
 
@@ -60,13 +60,13 @@ loop reuses one system string across rounds (epoch.go:28-42).
 `PrefixTokens` is therefore an order of magnitude, not a count
 (epoch.go:168-172).
 
-`Segment` (epoch.go:208) groups by scope/provider/model, orders by
+`Segment` (epoch.go:208) groups by scope, provider, model and credential alias, orders by
 start time, cuts on prefix change, and drops refusals (a refused
 call never warmed or read any cache, epoch.go:205-207).
 `Histogram` (epoch.go:358) reports the calls-per-epoch distribution
 with geometric buckets, singleton and no-prefix rates, per-provider
-break-even verdicts that also expire epochs past the provider TTL
-(epoch.go:417-427), and a per-method split — because p50 = 1 means
+break-even estimates from inter-request gaps and modeled read/write costs
+(`epoch.go#Histogram`), and a per-method split — because p50 = 1 means
 opposite things for plain completions (nothing to loop over) versus
 tool loops (the caching problem), and the aggregate hides which
 (epoch.go:337-355). Percentiles use nearest-rank so results are
@@ -84,3 +84,10 @@ call can never repay a cache write", epoch.go:295-297). That rebuild
 controller does not exist in this package: a grep over
 `internal/broker` for rebuild/controller returns comments and test
 comments only, no implementation.
+
+For the timing estimate, assume each eligible request uses the entire same
+prefix and renews its lifetime at request start. The first request and each
+gap at or above TTL require a modeled write. A repeated cold write can coexist
+with savings earlier in an epoch. Final response latency cannot change the
+earlier requests' cache opportunities. An unknown provider has no break-even
+estimate. Real cache hits and amounts charged require provider evidence.

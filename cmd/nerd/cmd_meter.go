@@ -170,9 +170,10 @@ type ModelAccuracy struct {
 	// MeanAbsErrorPct is the headline rather than net bias. An estimator wrong
 	// by 30% on every call, half over and half under, has a net bias near zero
 	// and is not remotely trustworthy.
-	MeanAbsErrorPct float64 `json:"mean_abs_error_pct"`
-	MeanBiasPct     float64 `json:"mean_bias_pct"`
-	WorstErrorPct   float64 `json:"worst_error_pct"`
+	Comparisons     int      `json:"comparisons"`
+	MeanAbsErrorPct *float64 `json:"mean_abs_error_pct"`
+	MeanBiasPct     *float64 `json:"mean_bias_pct"`
+	WorstErrorPct   *float64 `json:"worst_error_pct"`
 	// ExactCounts is how many receipts were admitted on a provider-exact count
 	// rather than an estimate.
 	ExactCounts int `json:"exact_counts"`
@@ -295,8 +296,7 @@ func summarizeReceipts(receipts []broker.Receipt) MeterSummary {
 		if r.Estimated.Confidence == broker.ConfidenceExact {
 			ma.exact++
 		}
-		if r.Actual.InputTokens > 0 && r.Estimated.Tokens > 0 {
-			e := r.EstimateErrorPct
+		if e, comparable := r.InputEstimateError(); comparable {
 			ma.errSamples++
 			ma.sumBias += e
 			if e < 0 {
@@ -344,10 +344,11 @@ func summarizeReceipts(receipts []broker.Receipt) MeterSummary {
 	sort.Slice(s.ByComposition, func(i, j int) bool { return s.ByComposition[i].Phase < s.ByComposition[j].Phase })
 
 	for model, ma := range models {
-		acc := ModelAccuracy{Model: model, Calls: ma.calls, ExactCounts: ma.exact, WorstErrorPct: ma.worst}
+		acc := ModelAccuracy{Model: model, Calls: ma.calls, ExactCounts: ma.exact, Comparisons: ma.errSamples}
 		if ma.errSamples > 0 {
-			acc.MeanAbsErrorPct = ma.sumAbs / float64(ma.errSamples)
-			acc.MeanBiasPct = ma.sumBias / float64(ma.errSamples)
+			meanAbs := ma.sumAbs / float64(ma.errSamples)
+			meanBias := ma.sumBias / float64(ma.errSamples)
+			acc.MeanAbsErrorPct, acc.MeanBiasPct, acc.WorstErrorPct = &meanAbs, &meanBias, &ma.worst
 		}
 		s.ByModel = append(s.ByModel, acc)
 	}
@@ -404,10 +405,14 @@ func printMeterSummary(w io.Writer, s MeterSummary) {
 
 	fmt.Fprintln(w, "\nEstimate accuracy — mean absolute error, not net bias:")
 	tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "MODEL\tCALLS\tEXACT\tMEAN ABS ERR\tMEAN BIAS\tWORST")
+	fmt.Fprintln(tw, "MODEL\tCALLS\tEXACT\tCOMPARED\tMEAN ABS ERR\tMEAN BIAS\tWORST")
 	for _, m := range s.ByModel {
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%.1f%%\t%+.1f%%\t%.1f%%\n",
-			m.Model, m.Calls, m.ExactCounts, m.MeanAbsErrorPct, m.MeanBiasPct, m.WorstErrorPct)
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d", m.Model, m.Calls, m.ExactCounts, m.Comparisons)
+		if m.Comparisons == 0 {
+			fmt.Fprintln(tw, "\tn/a\tn/a\tn/a")
+			continue
+		}
+		fmt.Fprintf(tw, "\t%.1f%%\t%+.1f%%\t%.1f%%\n", *m.MeanAbsErrorPct, *m.MeanBiasPct, *m.WorstErrorPct)
 	}
 	_ = tw.Flush()
 
@@ -494,20 +499,19 @@ func printEpochHistogram(w io.Writer, h broker.EpochHistogram) {
 			h.NoPrefixCalls, h.NoPrefixPct)
 	}
 
-	fmt.Fprintln(w, "\nAmortization, per provider:")
+	fmt.Fprintln(w, "\nAmortization model by provider (full-prefix renewal at request start):")
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "PROVIDER\tEPOCHS\tCALLS\tBREAK-EVEN\tPAYING\tEXPIRED")
+	fmt.Fprintln(tw, "PROVIDER\tEPOCHS\tCALLS\tBREAK-EVEN\tMODELED SAVINGS\tTTL GAPS\tUNSCORED")
 	for _, pv := range h.ByProvider {
-		be := fmt.Sprintf("%.2f calls", pv.BreakEven)
-		if pv.BreakEven > 1e9 {
-			be = "never (no discount)"
+		be := "unavailable"
+		if pv.BreakEven != nil {
+			be = fmt.Sprintf("%.2f calls", *pv.BreakEven)
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\t%d (%.1f%%)\t%d\n",
-			pv.Provider, pv.Epochs, pv.Calls, be, pv.PayingEpochs, pv.PayingPct, pv.ExpiredEpochs)
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\t%d (%.1f%%)\t%d\t%d\n",
+			pv.Provider, pv.Epochs, pv.Calls, be, pv.PayingEpochs, pv.PayingPct, pv.ExpiredEpochs, pv.UnscoredEpochs)
 	}
 	_ = tw.Flush()
-	fmt.Fprintln(w, "\nEXPIRED counts epochs whose span outran the provider's cache TTL: long enough\n"+
-		"to look profitable, evicted between calls, so they were not.")
+	fmt.Fprintln(w, "\nTTL GAPS counts epochs with a modeled cold write after the first call. Actual billing depends on provider cache use.")
 
 	if len(h.ByMethod) > 0 {
 		fmt.Fprintln(w, "\nBy call shape — this is what disambiguates the median:")

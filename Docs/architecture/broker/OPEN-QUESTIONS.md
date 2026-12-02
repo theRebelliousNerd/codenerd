@@ -17,9 +17,9 @@ break-even derived from published cache economics — `(write-read)/(1-read)`, a
 call count independent of prefix size, and `+Inf` where reads are not
 discounted, so an unknown provider gets no credit for a cache it may not have.
 
-Two ways an epoch can look profitable and not be are scored separately: one
-whose span outran the cache TTL was evicted between calls, and one with no
-cacheable head was never a candidate.
+A gap between requests that reaches the modeled TTL incurs another write.
+Calls without a cacheable head have no opportunity to save on that prefix.
+Provider-reported usage supplies separate evidence of actual cache hits.
 
 What remains is running real sessions and reading the number.
 

@@ -275,10 +275,9 @@ func (c *core) settle(receipt Receipt, req *Request, obs *callObserver, reported
 	receipt.UsageStatus = usageStatus(report)
 
 	receipt.Actual = actual
-	if actual.InputTokens > 0 {
-		receipt.EstimateErrorPct = float64(receipt.Estimated.Tokens-int(actual.InputTokens)) /
-			float64(actual.InputTokens) * 100
-	}
+	receipt.ServerLoop = req != nil && req.ServerLoop
+	estimateError, comparable := receipt.InputEstimateError()
+	receipt.EstimateErrorPct = estimateError
 
 	c.cfg.Ledger.Record(receipt.Purpose, actual)
 
@@ -286,12 +285,12 @@ func (c *core) settle(receipt Receipt, req *Request, obs *callObserver, reported
 	// count from a stream cut before its usage block, is not the bill of the
 	// request that was counted, and training on it would teach the ratio a
 	// prompt size that was never sent. Spend still counts every attempt above.
-	if receipt.Attempts <= 1 && !report.Partial && (req == nil || !req.ServerLoop) {
+	if comparable {
 		c.calibrate(req, actual)
 		// Reconciliation compares the prediction against the bill. Calibration
 		// alone cannot detect a bias shared by both sides -- it would quietly
 		// absorb it into the ratio -- so the comparison is kept separately.
-		if c.cfg.Reconciler != nil && receipt.Estimated.Tokens > 0 && actual.InputTokens > 0 {
+		if c.cfg.Reconciler != nil && req != nil {
 			c.cfg.Reconciler.Observe(req.Model, receipt.Estimated.Tokens, actual.InputTokens)
 		}
 	}

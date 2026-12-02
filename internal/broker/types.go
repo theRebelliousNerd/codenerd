@@ -225,9 +225,10 @@ type Receipt struct {
 	// Actual is what the provider reported. Zero when the provider reported
 	// nothing (some CLI-backed engines do not).
 	Actual Spend `json:"actual"`
-	// EstimateErrorPct is (estimated-actual)/actual as a percentage of the
-	// actual input tokens, or 0 when no actual was reported. This is the number
-	// that tells you whether the meter can be trusted.
+	// ServerLoop means the provider can bill multiple internal requests.
+	ServerLoop bool `json:"server_loop,omitempty"`
+	// EstimateErrorPct records the estimate error when a comparable bill is
+	// available. Use InputEstimateError to evaluate persisted receipts.
 	EstimateErrorPct float64 `json:"estimate_error_pct,omitempty"`
 
 	// UsageStatus says what Actual means: a provider report, lower bounds
@@ -248,6 +249,17 @@ type Receipt struct {
 
 	Decision Decision `json:"decision"`
 	Err      string   `json:"error,omitempty"`
+}
+
+// InputEstimateError compares a single request's estimate with its input bill.
+func (r *Receipt) InputEstimateError() (float64, bool) {
+	// Historical grounded-search receipts recorded the method before ServerLoop existed.
+	if r.ServerLoop || r.Method == "GroundedWebSearch" || r.Attempts > 1 || r.UsageConflict != "" ||
+		r.UsageStatus == UsagePartial || r.UsageStatus == UsageUnreported || r.Actual.InputTokens <= 0 || r.Estimated.Tokens <= 0 {
+		return 0, false
+	}
+	actual := float64(r.Actual.InputTokens)
+	return (float64(r.Estimated.Tokens) - actual) / actual * 100, true
 }
 
 // UsageStatus classifies a receipt's Actual.
