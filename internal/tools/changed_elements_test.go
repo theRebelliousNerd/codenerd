@@ -166,7 +166,7 @@ func TestChangedElements_MangleRuleBody(t *testing.T) {
 	}
 }
 
-func TestChangedElements_SupportedScriptLanguagesTrackFunctionChanges(t *testing.T) {
+func TestChangedElements_ParsedLanguagesTrackFunctionChanges(t *testing.T) {
 	tests := []struct {
 		name, path, language, function, before, after string
 	}{
@@ -195,6 +195,11 @@ func TestChangedElements_SupportedScriptLanguagesTrackFunctionChanges(t *testing
 			after:    "export function Counter() { return <span>1</span>; }\n",
 		},
 		{
+			name: "rust", path: "calc.rs", language: "rust", function: "add",
+			before: "fn add(a: i32, b: i32) -> i32 { a + b }\n",
+			after:  "fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n",
+		},
+		{
 			name:     "javascript",
 			path:     "calc.js",
 			language: "javascript",
@@ -221,7 +226,7 @@ func TestChangedElements_SupportedScriptLanguagesTrackFunctionChanges(t *testing
 func TestChangedElements_LanguagesWithoutParserReturnNil(t *testing.T) {
 	before := "fn add(a: i32, b: i32) -> i32 { a + b }\n"
 	after := "fn add(a: i32, b: i32) -> i32 { a + b + 1 }\n"
-	for _, rel := range []string{"calc.rs", "calc.unknown"} {
+	for _, rel := range []string{"calc.rb", "calc.unknown"} {
 		if eds := ChangedElements(rel, before, after); eds != nil {
 			t.Fatalf("%s has no codemodel parser: %+v", rel, eds)
 		}
