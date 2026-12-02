@@ -262,3 +262,8 @@ Ordering is load-bearing: `isToolAllowed` → `checkSafety` → `projectForbidsW
 * Path matching is substring on slash-normalized, lowercased paths both in Go (`ForbidsPath` at `internal/projectdoc/nerdmd.go:285-288`) and in the kernel gate (`projectForbidsWrite` at `internal/session/executor_tools.go:510-519`); the parallel ensures Go and Mangle agree and prevents case/ separator bypasses.
 * Body is never asserted as a fact per `internal/projectdoc/facts.go:42-47` — policy must not pattern-match free text.
 * `Facts()` nil-safety at `internal/projectdoc/facts.go:52-54` and `PromptSection()` nil-safety at `internal/projectdoc/facts.go:157-159` allow `Load`'s `(nil, nil)` absence signal to flow without extra checks.
+
+Nested project and agent document discovery uses the canonical membership
+walk, including when the workspace is opened through a filesystem alias.
+Discovery keeps the root document's explicit precedence and module path
+ordering. A traversal failure returns an error rather than a partial list.

@@ -40,17 +40,18 @@ type Membership struct {
 	refreshMu sync.Mutex
 	mu        sync.Mutex
 
-	git        bool
-	files      map[string]struct{}
-	boundaries map[string]struct{}
-	dirs       map[string]struct{}
-	decided    map[string]bool
-	fileList   []string
-	stamps     snapStamps
-	gitPaths   gitPaths
-	gitPathsOK bool
-	refName    string
-	refPath    string
+	git                bool
+	files              map[string]struct{}
+	boundaries         map[string]struct{}
+	dirs               map[string]struct{}
+	decided            map[string]bool
+	fileList           []string
+	fileListGeneration uint64
+	stamps             snapStamps
+	gitPaths           gitPaths
+	gitPathsOK         bool
+	refName            string
+	refPath            string
 
 	// readDir is os.ReadDir except in tests, which count the directories a
 	// walk actually opens. An ignored directory is never passed to it.
@@ -234,6 +235,7 @@ func (m *Membership) Refresh() error {
 		m.mu.Lock()
 		m.nerdignore = nerdignore
 		m.fileList = nil
+		m.fileListGeneration++
 		m.decided = map[string]bool{}
 		m.mu.Unlock()
 		return nil
@@ -301,6 +303,10 @@ func (m *Membership) Includes(rel string) bool {
 		return false
 	}
 	m.ensureFresh()
+	return m.includes(rel)
+}
+
+func (m *Membership) includes(rel string) bool {
 	rel, ok := cleanRel(rel)
 	if !ok || rel == "" || alwaysExcluded(rel) {
 		return false
@@ -339,6 +345,10 @@ func (m *Membership) IncludesDir(rel string) bool {
 		return false
 	}
 	m.ensureFresh()
+	return m.includesDir(rel)
+}
+
+func (m *Membership) includesDir(rel string) bool {
 	rel, ok := cleanRel(rel)
 	if !ok {
 		return false
@@ -385,28 +395,35 @@ func (m *Membership) Files() []string {
 	if m.git {
 		return m.snapshotFiles()
 	}
-	m.mu.Lock()
-	if m.fileList != nil {
-		out := append([]string(nil), m.fileList...)
-		m.mu.Unlock()
-		return out
-	}
-	m.mu.Unlock()
-	var list []string
-	err := m.Walk(context.Background(), func(rel string, d os.DirEntry) error {
-		if rel != "" && !d.IsDir() {
-			list = append(list, rel)
+	for {
+		m.mu.Lock()
+		if m.fileList != nil {
+			out := append([]string(nil), m.fileList...)
+			m.mu.Unlock()
+			return out
 		}
-		return nil
-	})
-	if err != nil {
-		return nil
+		generation := m.fileListGeneration
+		m.mu.Unlock()
+		list := []string{}
+		err := m.Walk(context.Background(), func(rel string, d os.DirEntry) error {
+			if rel != "" && !d.IsDir() {
+				list = append(list, rel)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil
+		}
+		sort.Strings(list)
+		m.mu.Lock()
+		if generation != m.fileListGeneration {
+			m.mu.Unlock()
+			continue
+		}
+		m.fileList = list
+		m.mu.Unlock()
+		return append([]string(nil), list...)
 	}
-	sort.Strings(list)
-	m.mu.Lock()
-	m.fileList = list
-	m.mu.Unlock()
-	return append([]string(nil), list...)
 }
 
 // patternsExclude applies explicit exclusions even to tracked files. Only
@@ -538,13 +555,8 @@ func (m *Membership) relOf(abs string) (string, bool) {
 func (m *Membership) boundaryOf(rel string) (self, under bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for g := range m.boundaries {
-		if rel == g {
-			self = true
-		} else if strings.HasPrefix(rel, g+"/") {
-			under = true
-		}
-	}
+	_, self = m.boundaries[rel]
+	under = underBoundary(parentRel(rel), m.boundaries)
 	return self, under
 }
 

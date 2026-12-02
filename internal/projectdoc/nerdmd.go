@@ -24,6 +24,7 @@ package projectdoc
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -314,8 +315,6 @@ func LoadAll(workspace string) ([]*Document, error) {
 	}
 
 	var modules []*Document
-	var walkErr error
-
 	mem, err := wscope.For(walkRoot)
 	if err != nil {
 		return nil, err
@@ -324,61 +323,24 @@ func LoadAll(workspace string) ([]*Document, error) {
 		return nil, err
 	}
 
-	err = filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
+	err = mem.Walk(context.Background(), func(rel string, d fs.DirEntry) error {
+		if d.IsDir() || d.Name() != FileName || rel == rootRel || rel == FileName {
 			return nil
 		}
-		member, admErr := mem.Admit(p, d.IsDir())
-		if admErr != nil {
-			return admErr
+		data, err := os.ReadFile(filepath.Join(mem.Root(), filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("read %s: %w", rel, err)
 		}
-		if !member || d.IsDir() {
-			return nil
+		doc, err := Parse(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", rel, err)
 		}
-		if d.Name() != FileName {
-			return nil
-		}
-		rel, relErr := filepath.Rel(walkRoot, p)
-		if relErr != nil {
-			rel = p
-		}
-		relPOSIX := filepath.ToSlash(rel)
-		if relPOSIX == rootRel {
-			return nil
-		}
-		if filepath.ToSlash(filepath.Dir(relPOSIX)) == "." {
-			return nil
-		}
-		data, readErr := os.ReadFile(p)
-		if readErr != nil {
-			walkErr = fmt.Errorf("read %s: %w", relPOSIX, readErr)
-			return walkErr
-		}
-		doc, parseErr := Parse(data)
-		if parseErr != nil {
-			walkErr = fmt.Errorf("%s: %w", relPOSIX, parseErr)
-			return walkErr
-		}
-		// Set workspace-relative POSIX path for module key derivation.
-		wsForRel := workspace
-		if wsForRel == "" {
-			wsForRel = "."
-		}
-		if rp, rpErr := filepath.Rel(wsForRel, p); rpErr == nil {
-			doc.Path = filepath.ToSlash(rp)
-		} else {
-			doc.Path = relPOSIX
-		}
+		doc.Path = rel
 		modules = append(modules, doc)
 		return nil
 	})
-	if walkErr != nil {
-		return nil, walkErr
-	}
 	if err != nil {
-		// WalkDir failure unrelated to an invalid nerd.md (e.g., missing walkRoot)
-		// must not surface as an error, matching Load's "absent is not an error".
-		_ = err
+		return nil, err
 	}
 
 	sort.Slice(modules, func(i, j int) bool {

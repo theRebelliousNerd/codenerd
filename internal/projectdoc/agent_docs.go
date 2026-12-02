@@ -2,6 +2,7 @@ package projectdoc
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -137,33 +138,19 @@ func agentDocSources(workspace string) ([]string, error) {
 		return nil, err
 	}
 	var out []string
-	err = filepath.WalkDir(workspace, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return werr
-		}
-		rel, relErr := filepath.Rel(workspace, p)
-		if relErr != nil {
-			return relErr
-		}
-		rel = filepath.ToSlash(rel)
-		if d.IsDir() && rel != "." && harnessMirrors[strings.SplitN(rel, "/", 2)[0]] {
-			return filepath.SkipDir
-		}
-		member, admErr := mem.Admit(p, d.IsDir())
-		if admErr != nil {
-			return admErr
-		}
-		if !member {
-			if d.IsDir() && rel != "." {
-				return filepath.SkipDir
+	err = mem.Walk(context.Background(), func(rel string, d fs.DirEntry) error {
+		if d.IsDir() && rel != "" {
+			top, _, _ := strings.Cut(rel, "/")
+			if harnessMirrors[top] {
+				return fs.SkipDir
 			}
-			return nil
 		}
 		if !d.IsDir() && strings.EqualFold(d.Name(), "agents.md") {
 			out = append(out, rel)
 		}
 		return nil
 	})
+
 	if err != nil {
 		return nil, err
 	}

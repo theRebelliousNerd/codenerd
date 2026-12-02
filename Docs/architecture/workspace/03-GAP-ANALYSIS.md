@@ -23,3 +23,10 @@ Closed rows identify the uncommitted working tree, not a release commit. Integra
 ## Test environment
 
 GOTMPDIR/GOCACHE and TEMP/TMP stay inside the repository; CGO_CFLAGS points at its SQLite headers. GIT_CEILING_DIRECTORIES=GOTMPDIR prevents fallback fixtures from discovering codeNERD's enclosing repository. Passing leaf evidence used CGO_ENABLED=0; it does not qualify sqlite-vec or CGO-dependent callers.
+
+| Gap | Former behavior | Required exit | State |
+|---|---|---|---|
+| GAP-WORKSPACE-WALK-MEMBERSHIP-GENERATION | Walk checked Git stamps per entry and fallback Files could publish a census superseded by Refresh. Boundary lookup scanned unrelated entries. | Directory walk reuses its entry freshness observation. A paused census after an ignore edit cannot establish the new file list. Boundary lookup scales with path components. | Closed in working tree |
+
+The tagged package and targeted race tests passed. `TestFallbackFilesCannotCacheSupersededCensus`
+reproduced the former behavior when run against an overlay of the prior implementation.

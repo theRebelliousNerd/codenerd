@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"codenerd/internal/config"
@@ -1010,5 +1011,44 @@ func TestNerdIgnoreExcludesTrackedFilesWhileImplicitDefaultsYield(t *testing.T) 
 	}
 	if m.IncludesDir(".agents") || m.IncludesDir(".claude") {
 		t.Error(".nerdignore did not block excluded directories")
+	}
+}
+
+func TestFallbackFilesCannotCacheSupersededCensus(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+	writeFile(t, filepath.Join(root, "a", "old.txt"), "old")
+	writeFile(t, filepath.Join(root, "z", "current.txt"), "current")
+	m, err := Open(root, []string{})
+	if err != nil || m.git {
+		t.Fatalf("fallback membership: %v, %v", m, err)
+	}
+	atLastDir, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	m.readDir = func(path string) ([]os.DirEntry, error) {
+		if path == filepath.Join(m.root, "z") {
+			once.Do(func() {
+				close(atLastDir)
+				<-resume
+			})
+		}
+		return os.ReadDir(path)
+	}
+	done := make(chan []string, 1)
+	go func() { done <- m.Files() }()
+	<-atLastDir
+	writeFile(t, filepath.Join(root, ".nerdignore"), "a/\n")
+	err = m.Refresh()
+	close(resume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, files := range [][]string{<-done, m.Files()} {
+		if slices.Contains(files, "a/old.txt") || !slices.Contains(files, "z/current.txt") {
+			t.Fatalf("superseded census returned %v", files)
+		}
+	}
+	if m.Includes("a/old.txt") {
+		t.Fatal("direct lookup disagrees with the refreshed file list")
 	}
 }

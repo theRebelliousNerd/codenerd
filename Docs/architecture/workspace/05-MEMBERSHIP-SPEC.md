@@ -149,3 +149,9 @@ Directory write-set briefings, transaction snapshots, and rollback cleanup must 
 2. `TestMembership_DynamicCheckIgnore`: Creates a file during the test that is ignored by `.gitignore` but not yet committed; verifies that `Includes` returns `false` via the batched `check-ignore` path.
 3. `TestMembership_PruningPreventsDescent`: Constructs a deep directory tree inside an ignored directory (`ignored/deep/nested/file.txt`); wraps `filepath.Walk` with a directory read counter and asserts that `ReadDir` is never called on the ignored directory.
 4. `TestMembership_UserExtraExcludes`: Asserts that a git-tracked file is successfully excluded when added to `world.ignore_patterns`.
+
+A filesystem walk checks Git freshness at entry and uses read-side membership
+lookups for its children. Direct Includes and IncludesDir calls still check
+freshness. Boundary checks probe the path and its ancestor components.
+A non-Git Files census may publish its list only if refresh did not replace
+its membership generation during enumeration.

@@ -103,3 +103,10 @@ grep -n "has_project_doc\|project_write_protected\|project_has_command" internal
 
 ---
 *Every `file:line` above is the real `read_file` line number (prefix before the tab) from this turn. Prior synthesis line estimates were not re-used.*
+
+| Gap | Former behavior | Required exit | State |
+|---|---|---|---|
+| GAP-PROJECTDOC-CANONICAL-DISCOVERY | Direct root reads followed aliases while independent directory walks skipped aliased root contents. Module discovery also swallowed traversal failures. | Real and aliased roots produce the same admitted paths, exclusions and priorities. An unreadable member directory reports incomplete discovery. | Closed in working tree |
+
+The tagged package and targeted race tests passed. `TestNestedDiscoveryAgreesThroughWorkspaceAlias` and `TestLoadAllReportsUnreadableMemberDirectory`
+reproduced the former behavior when run against an overlay of the prior implementation.

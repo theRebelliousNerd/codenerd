@@ -90,7 +90,7 @@ func (m *Membership) walk(ctx context.Context, abs, rel string, fn func(string, 
 			return err
 		}
 		if k.d.IsDir() {
-			if !m.IncludesDir(k.rel) {
+			if !m.includesDir(k.rel) {
 				continue
 			}
 			if err := fn(k.rel, k.d); err != nil {
@@ -104,7 +104,7 @@ func (m *Membership) walk(ctx context.Context, abs, rel string, fn func(string, 
 			}
 			continue
 		}
-		if !m.Includes(k.rel) {
+		if !m.includes(k.rel) {
 			continue
 		}
 		if err := fn(k.rel, k.d); err != nil {

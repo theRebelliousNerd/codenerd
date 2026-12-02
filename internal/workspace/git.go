@@ -177,8 +177,11 @@ func parseStageRecord(raw string) (mode, rel string, ok bool) {
 }
 
 func underBoundary(rel string, bounds map[string]struct{}) bool {
-	for g := range bounds {
-		if rel == g || strings.HasPrefix(rel, g+"/") {
+	if len(bounds) == 0 {
+		return false
+	}
+	for ; rel != ""; rel = parentRel(rel) {
+		if _, ok := bounds[rel]; ok {
 			return true
 		}
 	}
