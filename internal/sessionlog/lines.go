@@ -173,6 +173,9 @@ func splitWalk(v any, path string, paths *[]string) any {
 func RestoreTree(v any, paths []string) (any, error) {
 	want := make(map[string]bool, len(paths))
 	for _, p := range paths {
+		if want[p] {
+			return nil, fmt.Errorf("duplicate lines path %q", p)
+		}
 		want[p] = true
 	}
 	var err error
@@ -180,11 +183,17 @@ func RestoreTree(v any, paths []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, p := range paths {
+		if want[p] {
+			return nil, fmt.Errorf("lines path %q does not identify a value", p)
+		}
+	}
 	return out, nil
 }
 
 func restoreWalk(v any, path string, want map[string]bool, errOut *error) any {
 	if want[path] {
+		delete(want, path)
 		arr, ok := v.([]any)
 		if !ok {
 			if *errOut == nil {

@@ -3,6 +3,10 @@ package sessionlog
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -102,32 +106,81 @@ func (t *wireTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	started := time.Now()
 	wire := Wire{Transport: "http", Started: started}
 	wire.Request = describeRequest(req)
+	var requestBody *teeBody
+	var requestMu sync.Mutex
+	requestType := req.Header.Get("Content-Type")
+	requestSize := req.ContentLength
+	if req.Body != nil && req.Body != http.NoBody {
+		requestBody = &teeBody{src: req.Body, size: requestSize}
+		transportReq := new(http.Request)
+		*transportReq = *req
+		transportReq.Body = requestBody
+		if getBody := req.GetBody; getBody != nil {
+			transportReq.GetBody = func() (io.ReadCloser, error) {
+				body, err := getBody()
+				if err != nil {
+					return body, err
+				}
+				requestMu.Lock()
+				defer requestMu.Unlock()
+				if body == nil || body == http.NoBody {
+					requestBody = nil
+					return body, nil
+				}
+				requestBody = &teeBody{src: body, size: requestSize}
+				return requestBody, nil
+			}
+		}
+		req = transportReq
+	}
+	record := func() {
+		requestMu.Lock()
+		body := requestBody
+		requestMu.Unlock()
+		if body != nil {
+			body.observe(func(data []byte, incomplete string) {
+				captured := describeBody(requestType, data, incomplete)
+				wire.Request.Body, wire.Request.LinesPaths = captured.value, captured.paths
+				wire.Request.BodyNote, wire.Request.BodyBytes = captured.note, captured.size
+				wire.Request.BodyIncomplete, wire.Request.BodySHA256 = captured.incomplete, captured.digest
+			})
+		}
+		wire.DurationMS = time.Since(started).Milliseconds()
+		capture.add(wire)
+	}
 
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
-		wire.DurationMS = time.Since(started).Milliseconds()
 		wire.Error = err.Error()
-		capture.add(wire)
+		record()
 		return resp, err
 	}
 	wr := &WireResponse{Status: resp.StatusCode, Headers: RedactHeaders(resp.Header)}
 	wire.Response = wr
-	if isEventStream(resp.Header.Get("Content-Type")) {
+	responseType := resp.Header.Get("Content-Type")
+	switch {
+	case isEventStream(responseType):
 		wr.BodyNote = "event stream: the stream is not kept as events; the assembled result is the exchange's response"
-		wire.DurationMS = time.Since(started).Milliseconds()
-		capture.add(wire)
-		return resp, nil
-	}
-	resp.Body = &teeBody{
-		src: resp.Body,
-		done: func(body []byte, readErr error) {
-			wire.DurationMS = time.Since(started).Milliseconds()
-			fillResponseBody(wr, resp.Header.Get("Content-Type"), body)
-			if readErr != nil && readErr != io.EOF {
-				wire.Error = "reading response body: " + readErr.Error()
-			}
-			capture.add(wire)
-		},
+		record()
+	case resp.StatusCode == http.StatusSwitchingProtocols:
+		wr.BodyNote = "upgraded connection: the duplex stream is not recorded"
+		record()
+	case resp.Body == nil || resp.Body == http.NoBody:
+		record()
+	default:
+		resp.Body = &teeBody{
+			src: resp.Body, size: resp.ContentLength,
+			done: func(body []byte, incomplete string) {
+				captured := describeBody(responseType, body, incomplete)
+				wr.Body, wr.LinesPaths = captured.value, captured.paths
+				wr.BodyNote, wr.BodyBytes = captured.note, captured.size
+				wr.BodyIncomplete, wr.BodySHA256 = captured.incomplete, captured.digest
+				if problem, ok := strings.CutPrefix(incomplete, "reading body: "); ok {
+					wire.Error = "reading response body: " + problem
+				}
+				record()
+			},
+		}
 	}
 	return resp, nil
 }
@@ -138,49 +191,69 @@ func describeRequest(req *http.Request) WireRequest {
 		URL:     RedactURL(req.URL.String()),
 		Headers: RedactHeaders(req.Header),
 	}
-	if req.Host != "" && wr.Headers != nil {
+	if req.Host != "" {
+		if wr.Headers == nil {
+			wr.Headers = make(map[string][]string)
+		}
 		wr.Headers["Host"] = []string{req.Host}
 	}
-	var body []byte
-	switch {
-	case req.GetBody != nil:
-		if rc, err := req.GetBody(); err == nil {
-			body, _ = io.ReadAll(rc)
-			rc.Close()
-		}
-	case req.Body != nil && req.Body != http.NoBody:
-		body, _ = io.ReadAll(req.Body)
-		req.Body.Close()
-		req.Body = io.NopCloser(bytes.NewReader(body))
-	}
-	fillRequestBody(&wr, req.Header.Get("Content-Type"), body)
 	return wr
 }
 
-func fillRequestBody(wr *WireRequest, contentType string, body []byte) {
-	wr.BodyBytes = len(body)
-	wr.Body, wr.LinesPaths, wr.BodyNote = encodeBody(contentType, body)
+type capturedBody struct {
+	value      any
+	paths      []string
+	note       string
+	size       int
+	incomplete bool
+	digest     string
 }
 
-func fillResponseBody(wr *WireResponse, contentType string, body []byte) {
-	wr.BodyBytes = len(body)
-	wr.Body, wr.LinesPaths, wr.BodyNote = encodeBody(contentType, body)
+func describeBody(contentType string, body []byte, incomplete string) capturedBody {
+	value, paths, note := encodeBody(contentType, body)
+	out := capturedBody{value: value, paths: paths, note: note, size: len(body)}
+	if incomplete != "" {
+		out.incomplete = true
+		if note != "" {
+			incomplete += " (" + note + ")"
+		}
+		out.note = incomplete
+	} else if value != nil {
+		out.digest = bodyDigest(body)
+	}
+	return out
 }
 
-// encodeBody turns a body into its file form. JSON keeps its key order;
-// other text becomes lines; binary is named, never silently dropped.
+const (
+	wireTextNote     = "text body (not JSON); stored as lines"
+	wireJSONTextNote = "JSON body with original formatting; stored as lines"
+)
+
+func bodyDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// encodeBody uses the ordered tree when its JSON representation keeps the
+// exact bytes. Text lines preserve bodies that use other spacing or escapes.
 func encodeBody(contentType string, body []byte) (any, []string, string) {
 	if len(body) == 0 {
 		return nil, nil, ""
 	}
+	if !utf8.Valid(body) {
+		return nil, nil, "binary body of " + contentType + " not recorded"
+	}
 	if tree, err := DecodeOrdered(body); err == nil {
-		split, paths := SplitLines(tree)
-		return split, paths, ""
+		if rendered, err := marshalPlain(tree); err == nil && bytes.Equal(rendered, body) {
+			if tree == nil {
+				return json.RawMessage("null"), nil, ""
+			}
+			split, paths := SplitLines(tree)
+			return split, paths, ""
+		}
+		return Lines(string(body)), nil, wireJSONTextNote
 	}
-	if utf8.Valid(body) {
-		return Lines(string(body)), nil, "text body (not JSON); stored as lines"
-	}
-	return nil, nil, "binary body of " + contentType + " not recorded"
+	return Lines(string(body)), nil, wireTextNote
 }
 
 func isEventStream(contentType string) bool {
@@ -191,21 +264,30 @@ func isEventStream(contentType string) bool {
 	return mt == "text/event-stream"
 }
 
-// teeBody copies what the caller reads into a buffer and reports it once the
-// body ends or is closed.
+// teeBody copies the reads visible at the transport boundary. Close may run
+// concurrently with Read. A snapshot before EOF or the declared length
+// records only the bytes observed up to that point.
 type teeBody struct {
 	src  io.ReadCloser
-	buf  bytes.Buffer
-	once sync.Once
-	err  error
-	done func([]byte, error)
+	size int64
+	done func([]byte, string)
+
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	err    error
+	closed bool
+	once   sync.Once
 }
 
 func (b *teeBody) Read(p []byte) (int, error) {
 	n, err := b.src.Read(p)
+	b.mu.Lock()
 	b.buf.Write(p[:n])
-	if err != nil {
+	if err != nil && b.err == nil {
 		b.err = err
+	}
+	b.mu.Unlock()
+	if err != nil {
 		b.finish()
 	}
 	return n, err
@@ -213,12 +295,35 @@ func (b *teeBody) Read(p []byte) (int, error) {
 
 func (b *teeBody) Close() error {
 	err := b.src.Close()
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
 	b.finish()
 	return err
 }
 
 func (b *teeBody) finish() {
-	b.once.Do(func() { b.done(b.buf.Bytes(), b.err) })
+	if b.done != nil {
+		b.once.Do(func() { b.observe(b.done) })
+	}
+}
+
+func (b *teeBody) observe(record func([]byte, string)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var incomplete string
+	switch {
+	case b.err != nil && b.err != io.EOF:
+		incomplete = "reading body: " + b.err.Error()
+	case b.size > 0 && int64(b.buf.Len()) != b.size:
+		incomplete = fmt.Sprintf("incomplete body: read %d of %d bytes", b.buf.Len(), b.size)
+	case b.err == io.EOF || b.size > 0:
+	case b.closed:
+		incomplete = "incomplete body: closed before EOF"
+	default:
+		incomplete = "incomplete body: transport returned before EOF"
+	}
+	record(b.buf.Bytes(), incomplete)
 }
 
 // ExecRun is one subprocess model call: the command line, what was piped in,

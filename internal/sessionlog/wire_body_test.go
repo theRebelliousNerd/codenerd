@@ -45,3 +45,59 @@ func TestWireBody_RestoresTheCapturedBody(t *testing.T) {
 		t.Fatal("a round trip with no response recorded was not an error")
 	}
 }
+
+func TestWireBodyDistinguishesNullAndChecksLineMetadata(t *testing.T) {
+	for _, tc := range []struct{ name, fields, want, problem string }{
+		{"null", `"body":null`, "null", ""},
+		{"absent", `"body_bytes":4`, "", "had no body"},
+		{"original array", `"body":{"value":["one","two"]}`, `{"value":["one","two"]}`, ""},
+		{"valid pointer", `"body":{"value":["one","two"]},"lines_paths":["/value"]`, `{"value":"one\ntwo"}`, ""},
+		{"absent pointer target", `"body":{"value":["one","two"]},"lines_paths":["/missing"]`, "", "does not identify"},
+		{"invalid escape", `"body":{"x~2":["one","two"]},"lines_paths":["/x~2"]`, "", "does not identify"},
+		{"invalid pointer type", `"body":{"value":["one","two"]},"lines_paths":["/value",4]`, "", "is not a string"},
+		{"invalid path list", `"body":{"value":["one","two"]},"lines_paths":"/value"`, "", "must be an array"},
+		{"duplicate pointer", `"body":{"value":["one","two"]},"lines_paths":["/value","/value"]`, "", "duplicate lines path"},
+		{"root pointer", `"body":["one","two"],"lines_paths":[""]`, `"one\ntwo"`, ""},
+		{"missing digest-protected paths", `"body":{"value":["one","two"]},"body_sha256":"` + bodyDigest([]byte(`{"value":"one\ntwo"}`)) + `"`, "", "recorded digest"},
+		{"legacy exec", `"body":{"stdin":["one","two"]},"lines_paths":["/stdin"],"body_note":"argument vector and stdin; environment not recorded"`, `{"stdin":"one\ntwo"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(`{"wire":[{"request":{` + tc.fields + `}}]}`)
+			got, err := WireBody(data, 0, false)
+			if tc.problem != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.problem) {
+					t.Fatalf("replay returned %q, err %v, want %q", got, err, tc.problem)
+				}
+				return
+			}
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("replay returned %q, err %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWireBodyRoundTripsOriginalJSONBytes(t *testing.T) {
+	for _, original := range []string{
+		"null",
+		`{"value":"one\ntwo","name":"x<y"}`,
+		" {\n \"value\": \"first\", \"value\": \"\\u003c\"\n }\n",
+	} {
+		t.Run(original, func(t *testing.T) {
+			captured := describeBody("application/json", []byte(original), "")
+			wire := WireResponse{Body: captured.value, LinesPaths: captured.paths, BodyNote: captured.note,
+				BodyBytes: captured.size, BodySHA256: captured.digest}
+			if wire.BodySHA256 == "" {
+				t.Fatal("replayable body has no integrity digest")
+			}
+			data, err := MarshalFile(Exchange{Wire: []Wire{{Response: &wire}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := WireBody(data, 0, true)
+			if err != nil || string(got) != original {
+				t.Fatalf("replay returned %q, err %v, want %q", got, err, original)
+			}
+		})
+	}
+}

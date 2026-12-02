@@ -73,13 +73,15 @@ type Wire struct {
 // WireRequest is the request as sent. For an exec transport Method is "exec",
 // URL is the command, and Body is {"args": [...], "stdin": ...}.
 type WireRequest struct {
-	Method     string              `json:"method"`
-	URL        string              `json:"url"`
-	Headers    map[string][]string `json:"headers,omitempty"`
-	Body       any                 `json:"body,omitempty"`
-	LinesPaths []string            `json:"lines_paths,omitempty"`
-	BodyNote   string              `json:"body_note,omitempty"`
-	BodyBytes  int                 `json:"body_bytes,omitempty"`
+	Method         string              `json:"method"`
+	URL            string              `json:"url"`
+	Headers        map[string][]string `json:"headers,omitempty"`
+	Body           any                 `json:"body,omitempty"`
+	LinesPaths     []string            `json:"lines_paths,omitempty"`
+	BodyNote       string              `json:"body_note,omitempty"`
+	BodyBytes      int                 `json:"body_bytes,omitempty"`
+	BodyIncomplete bool                `json:"body_incomplete,omitempty"`
+	BodySHA256     string              `json:"body_sha256,omitempty"`
 }
 
 // WireResponse is the response as received.
@@ -90,8 +92,10 @@ type WireResponse struct {
 	LinesPaths []string            `json:"lines_paths,omitempty"`
 	// BodyNote says why Body is empty when it is: a streamed body is not kept
 	// as events; the assembled result is Exchange.Response.
-	BodyNote  string `json:"body_note,omitempty"`
-	BodyBytes int    `json:"body_bytes,omitempty"`
+	BodyNote       string `json:"body_note,omitempty"`
+	BodyBytes      int    `json:"body_bytes,omitempty"`
+	BodyIncomplete bool   `json:"body_incomplete,omitempty"`
+	BodySHA256     string `json:"body_sha256,omitempty"`
 }
 
 // LogicalRequest is the request in the broker's own terms, recorded only when

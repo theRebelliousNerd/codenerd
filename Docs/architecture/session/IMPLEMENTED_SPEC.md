@@ -1039,3 +1039,20 @@ change is dropped from what the gate asks for and named in `PinNotPinnable`.
 Not built: one build serving many mutants (measured 7.6 s a mutant against
 2.0 s cached for `internal/session`). A race-only branch is read by Jev as
 observable (82-85%) and stays owed, bounded by the attempt and share limits.
+
+### Captured provider bodies and replay
+
+HTTP capture observes reads from the body passed to the underlying transport
+and from the response body returned to the caller. It preserves streaming,
+body read errors, close behavior, and the client's request replay callback.
+A body with a read error, a short close, or an unfinished read is labeled
+incomplete. The exchange retains the observed byte count and any readable
+prefix for inspection. Replay requires a complete body.
+
+New replayable HTTP bodies carry a digest of the observed bytes. Ordered JSON
+uses split lines only when re-encoding preserves the exact bytes. Bodies with
+different whitespace or escape spelling use text lines to preserve that
+spelling. JSON null is recorded as an explicit body value. Replay validates
+all supplied line paths and rejects bytes that disagree with the recorded
+digest. Older ordered JSON bodies, text line bodies, and structured exec
+captures remain readable when their metadata is valid.

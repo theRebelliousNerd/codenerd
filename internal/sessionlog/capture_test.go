@@ -272,3 +272,159 @@ func TestExitCodeOfACommandThatNeverRan(t *testing.T) {
 		t.Fatal("a command that never ran has exit code -1")
 	}
 }
+
+type captureTransportFunc func(*http.Request) (*http.Response, error)
+
+func (f captureTransportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type failingCaptureBody struct {
+	err    error
+	reads  int
+	closes int
+}
+
+func (b *failingCaptureBody) Read(p []byte) (int, error) {
+	b.reads++
+	return copy(p, "{}"), b.err
+}
+
+func (b *failingCaptureBody) Close() error {
+	b.closes++
+	return nil
+}
+
+func TestWireCaptureLeavesStreamingRequestReadFailureWithTransport(t *testing.T) {
+	capture := &Capture{}
+	broken := errors.New("request source failed")
+	body := &failingCaptureBody{err: broken}
+	req, err := http.NewRequestWithContext(WithCapture(context.Background(), capture), http.MethodPost, "https://example.test/", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := WireTransport(captureTransportFunc(func(r *http.Request) (*http.Response, error) {
+		if body.reads != 0 || body.closes != 0 || r.GetBody != nil {
+			t.Fatalf("capture touched request before transport: %+v", body)
+		}
+		prefix, err := io.ReadAll(r.Body)
+		if !errors.Is(err, broken) || string(prefix) != "{}" {
+			t.Fatalf("transport read %q, err %v", prefix, err)
+		}
+		return nil, errors.Join(err, r.Body.Close())
+	}))
+	if _, err := rt.RoundTrip(req); !errors.Is(err, broken) {
+		t.Fatalf("RoundTrip err %v, want source failure", err)
+	}
+	if req.Body != body || body.closes != 1 {
+		t.Fatalf("caller request changed or close count incorrect: body %T, closes %d", req.Body, body.closes)
+	}
+	wires := capture.Wires()
+	if len(wires) != 1 || !wires[0].Request.BodyIncomplete || wires[0].Request.BodyBytes != 2 {
+		t.Fatalf("wire did not record incomplete request evidence: %+v", wires)
+	}
+	data, err := MarshalFile(Exchange{Wire: wires})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WireBody(data, 0, false); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("replay accepted an incomplete request: %v", err)
+	}
+}
+
+func TestWireCaptureRejectsValidLookingResponsePrefixes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		body  io.ReadCloser
+		want  error
+		close bool
+	}{
+		{"short close", io.NopCloser(strings.NewReader("{} trailing data")), nil, true},
+		{"read failure", &failingCaptureBody{err: io.ErrUnexpectedEOF}, io.ErrUnexpectedEOF, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &Capture{}
+			req, err := http.NewRequestWithContext(WithCapture(context.Background(), capture), http.MethodGet, "https://example.test/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt := WireTransport(captureTransportFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: tc.body, ContentLength: -1}, nil
+			}))
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			buf := make([]byte, 2)
+			n, err := resp.Body.Read(buf)
+			if !errors.Is(err, tc.want) || string(buf[:n]) != "{}" {
+				t.Fatalf("caller read %q, err %v", buf[:n], err)
+			}
+			if tc.close && len(capture.Wires()) != 0 {
+				t.Fatal("response recorded before close")
+			}
+			if err := resp.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+			wires := capture.Wires()
+			if len(wires) != 1 || !wires[0].Response.BodyIncomplete || wires[0].Response.BodyBytes != 2 {
+				t.Fatalf("wire did not record incomplete response evidence: %+v", wires)
+			}
+			data, err := MarshalFile(Exchange{Wire: wires})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := WireBody(data, 0, true); err == nil || !strings.Contains(err.Error(), "incomplete") {
+				t.Fatalf("replay accepted an incomplete response: %v", err)
+			}
+		})
+	}
+}
+
+func TestWireCaptureUsesTheBodyReadByTransportIncludingItsRetry(t *testing.T) {
+	for _, retried := range []bool{false, true} {
+		capture := &Capture{}
+		req, err := http.NewRequestWithContext(WithCapture(context.Background(), capture), http.MethodPost, "https://example.test/", strings.NewReader("1111"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		getCalls := 0
+		req.GetBody = func() (io.ReadCloser, error) {
+			getCalls++
+			return io.NopCloser(strings.NewReader("2222")), nil
+		}
+		rt := WireTransport(captureTransportFunc(func(r *http.Request) (*http.Response, error) {
+			if getCalls != 0 {
+				t.Fatal("capture called GetBody before the transport did")
+			}
+			body := r.Body
+			if retried {
+				if err := body.Close(); err != nil {
+					return nil, err
+				}
+				var err error
+				body, err = r.GetBody()
+				if err != nil {
+					return nil, err
+				}
+			}
+			if _, err := io.Copy(io.Discard, body); err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: 200, Body: http.NoBody}, body.Close()
+		}))
+		if _, err := rt.RoundTrip(req); err != nil {
+			t.Fatal(err)
+		}
+		data, err := MarshalFile(Exchange{Wire: capture.Wires()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "1111"
+		if retried {
+			want = "2222"
+		}
+		got, err := WireBody(data, 0, false)
+		if err != nil || string(got) != want {
+			t.Fatalf("retry=%v: replay returned %q, err %v, want %q", retried, got, err, want)
+		}
+	}
+}
