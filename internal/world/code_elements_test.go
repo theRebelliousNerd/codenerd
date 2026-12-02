@@ -20,10 +20,6 @@ func TestNewCodeElementParserWithRoot_Basic(t *testing.T) {
 	if parser.projectRoot != rootPath {
 		t.Errorf("Expected projectRoot to be %q, got %q", rootPath, parser.projectRoot)
 	}
-
-	if parser.fileCache == nil {
-		t.Error("Expected fileCache to be initialized")
-	}
 }
 
 // The function GetMethodsOfStruct is already tested in internal/world/code_elements_extra_test.go

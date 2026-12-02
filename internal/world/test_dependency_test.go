@@ -356,3 +356,51 @@ func TestTestDependencyBuilder_Concurrency(t *testing.T) {
 		<-done
 	}
 }
+
+func TestGoTestNameBoundaryAgreesWithParserEvidence(t *testing.T) {
+	root := t.TempDir()
+	path := "unicode_test.go"
+	writeWorkspaceFile(t, root, path, "package sample\nimport \"testing\"\nfunc Testä(t *testing.T) {}\nfunc TestÄ(t *testing.T) {}\n")
+	facts, err := NewCodeElementFacts(root).FileFacts(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := newMockKernel()
+	k.facts["file_topology"] = []codedom.FactData{{Args: []any{path}}}
+	var marked []string
+	for _, fact := range facts {
+		if fact.Predicate == "is_test_function" {
+			marked = append(marked, fact.Args[0].(string))
+		}
+		if fact.Predicate == "code_element" {
+			k.facts[fact.Predicate] = append(k.facts[fact.Predicate], codedom.FactData{Args: fact.Args})
+		}
+	}
+	if len(marked) != 1 || marked[0] != "fn:sample.TestÄ" {
+		t.Errorf("code element test entrypoints = %v", marked)
+	}
+	b := NewTestDependencyBuilder(k, root)
+	if err := b.Build(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.GetTestFunctions(); len(got) != 1 || got[0] != "fn:sample.TestÄ" {
+		t.Fatalf("test dependency functions = %v", got)
+	}
+}
+
+func TestDependencyBuilderPreservesCompiledWorldDeclarationID(t *testing.T) {
+	const path = "crate/tests/api.rs"
+	const ref = path + ":checks.test_api"
+	facts := compiledDeepFacts(path, []byte("mod checks { fn test_api() {} }"))
+	k := newMockKernel()
+	for _, fact := range facts {
+		k.facts[fact.Predicate] = append(k.facts[fact.Predicate], codedom.FactData{Args: fact.Args})
+	}
+	b := NewTestDependencyBuilder(k, t.TempDir())
+	if err := b.Build(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.GetTestFunctions(); len(got) != 1 || got[0] != ref {
+		t.Fatalf("test dependency functions = %v, want %s", got, ref)
+	}
+}

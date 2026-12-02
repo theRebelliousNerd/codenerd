@@ -34,7 +34,7 @@ func (b *TestDependencyBuilder) loadElements() error {
 		}
 		seen[key] = true
 		b.elements = append(b.elements, f)
-		if i := strings.IndexByte(ref, ':'); i >= 0 {
+		if i := strings.IndexByte(ref, ':'); i >= 0 && !strings.HasPrefix(ref, file+":") {
 			b.aliases[ref[i+1:]] = ref
 		}
 		if b.isTestFile(file) {
@@ -49,14 +49,19 @@ func (b *TestDependencyBuilder) loadElements() error {
 			continue
 		}
 		symbol, kind := fmt.Sprint(f.Args[1]), fmt.Sprint(f.Args[2])
-		prefix := strings.TrimPrefix(kind, "/")
-		if prefix == "function" {
-			prefix = "fn"
-			if strings.Count(symbol, ".") > 1 {
-				prefix = "method"
+		file := fmt.Sprint(f.Args[0])
+		ref := symbol
+		if !compiledWorldLanguage(file) || !strings.HasPrefix(symbol, file+":") {
+			prefix := strings.TrimPrefix(kind, "/")
+			if prefix == "function" {
+				prefix = "fn"
+				if strings.Count(symbol, ".") > 1 {
+					prefix = "method"
+				}
 			}
+			ref = prefix + ":" + symbol
 		}
-		add(codedom.FactData{Predicate: "code_element", Args: []any{prefix + ":" + symbol, kind, f.Args[0], f.Args[3], f.Args[4]}})
+		add(codedom.FactData{Predicate: "code_element", Args: []any{ref, kind, f.Args[0], f.Args[3], f.Args[4]}})
 	}
 	return nil
 }

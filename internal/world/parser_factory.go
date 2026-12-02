@@ -3,6 +3,7 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/world/codemodel"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,10 @@ func (f *ParserFactory) Register(parser CodeParser) {
 	defer f.mu.Unlock()
 
 	for _, ext := range parser.SupportedExtensions() {
-		ext = normalizeExtension(ext)
+		// The built-in C++ parser distinguishes case-sensitive .C and .H.
+		if _, compiled := parser.(*compiledScopeParser); !compiled || (ext != ".C" && ext != ".H") {
+			ext = normalizeExtension(ext)
+		}
 		logging.WorldDebug("ParserFactory: registering %s parser for extension %s",
 			parser.Language(), ext)
 		f.parsers[ext] = parser
@@ -53,8 +57,11 @@ func (f *ParserFactory) GetParser(path string) CodeParser {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	ext := normalizeExtension(filepath.Ext(path))
-	return f.parsers[ext]
+	ext := filepath.Ext(path)
+	if parser := f.parsers[ext]; parser != nil {
+		return parser
+	}
+	return f.parsers[normalizeExtension(ext)]
 }
 
 // HasParser returns true if a parser exists for the given file path.
@@ -90,8 +97,12 @@ func (f *ParserFactory) ParseWithFacts(path string, content []byte) (*ParseResul
 	// Generate language-specific facts
 	langFacts := parser.EmitLanguageFacts(elements)
 
-	// Detect code patterns
-	patterns := DetectCodePatterns(string(content), elements)
+	// Compiled scope parsing exposes declarations without applying the
+	// older, language-specific source pattern heuristics to them.
+	var patterns CodePatterns
+	if _, compiled := parser.(*compiledScopeParser); !compiled {
+		patterns = DetectCodePatterns(string(content), elements)
+	}
 
 	return &ParseResult{
 		Elements:      elements,
@@ -194,6 +205,15 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 
 	// Register Rust parser (Tree-sitter based)
 	factory.Register(NewRustCodeParser(projectRoot))
+
+	for _, parser := range []compiledScopeParser{
+		{root: projectRoot, language: codemodel.LangC, extensions: []string{".c", ".h"}},
+		{root: projectRoot, language: codemodel.LangCPP, extensions: []string{".C", ".H", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++"}},
+		{root: projectRoot, language: codemodel.LangCSharp, extensions: []string{".cs"}},
+		{root: projectRoot, language: codemodel.LangJava, extensions: []string{".java"}},
+	} {
+		factory.Register(&parser)
+	}
 
 	logging.WorldDebug("DefaultParserFactory: registered %d parsers for %v",
 		len(factory.parsers), factory.SupportedExtensions())

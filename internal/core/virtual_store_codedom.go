@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -184,6 +185,9 @@ func (v *VirtualStore) handleEditElement(ctx context.Context, req ActionRequest)
 			Error:   fmt.Sprintf("element not found: %s", ref),
 		}, nil
 	}
+	if len(elem.Actions) > 0 && !slices.Contains(elem.Actions, "replace") {
+		return ActionResult{Error: fmt.Sprintf("element does not support replacement: %s", ref)}, nil
+	}
 
 	// Verify file hasn't been modified externally before editing
 	unchanged, hashErr := scope.VerifyFileHash(elem.File)
@@ -221,6 +225,9 @@ func (v *VirtualStore) handleEditElement(ctx context.Context, req ActionRequest)
 					{Predicate: "element_stale", Args: []any{ref, "not_found_after_refresh"}},
 				},
 			}, nil
+		}
+		if len(elem.Actions) > 0 && !slices.Contains(elem.Actions, "replace") {
+			return ActionResult{Error: fmt.Sprintf("element does not support replacement: %s", ref)}, nil
 		}
 	}
 

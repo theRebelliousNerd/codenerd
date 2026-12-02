@@ -15,9 +15,6 @@ func (p *CodeElementParser) parseMangleFile(path string) ([]CodeElement, error) 
 		return nil, err
 	}
 
-	lines := strings.Split(string(content), "\n")
-	p.fileCache[path] = lines
-
 	statements := codemodel.SplitMangleStatements(string(content))
 	logging.WorldDebug("CodeElementParser: mangle statements in %s: %d", filepath.Base(path), len(statements))
 

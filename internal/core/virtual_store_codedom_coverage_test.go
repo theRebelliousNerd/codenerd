@@ -1273,3 +1273,23 @@ func TestTactileFileEditorAdapter_Detailed(t *testing.T) {
 		t.Error("expected nil adapter.Exec to fail")
 	}
 }
+
+func TestVirtualStoreCodeDOM_EditElementRefusesViewOnlyDeclaration(t *testing.T) {
+	const ref = "src/Entry.java:Entry.value"
+	scope := &mockCodeScope{
+		getCoreElementFunc: func(string) *CodeElement {
+			return &CodeElement{Ref: ref, File: "src/Entry.java", StartLine: 1, EndLine: 1, Actions: []string{"view"}}
+		},
+		verifyFileHashFunc: func(string) (bool, error) {
+			t.Error("view-only element should be refused before reading the file")
+			return true, nil
+		},
+	}
+	store := &VirtualStore{codeScope: scope, fileEditor: &mockFileEditor{}}
+	result, err := store.handleEditElement(t.Context(), ActionRequest{
+		Type: ActionEditElement, Target: ref, Payload: map[string]any{"content": "int changed"},
+	})
+	if err != nil || result.Success || result.Error != "element does not support replacement: "+ref {
+		t.Fatalf("replace view-only element returned %+v, %v", result, err)
+	}
+}

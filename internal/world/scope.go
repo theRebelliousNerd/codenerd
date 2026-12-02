@@ -6,6 +6,7 @@ import (
 	"codenerd/internal/logging"
 	"codenerd/internal/types"
 	"codenerd/internal/workspace"
+	"codenerd/internal/world/codemodel"
 	"crypto/sha256"
 	"fmt"
 	"go/parser"
@@ -140,25 +141,29 @@ func (s *FileScope) Open(path string) error {
 		s.InboundDeps = make(map[string][]string)
 		s.FileHashes = make(map[string]string)
 
-		// Include sibling files of the same language type (0-hop scope)
-		// Similar to how Go includes all files in the same package directory
-		seen := make(map[string]bool)
-		seen[absPath] = true
-		pkgDir := filepath.Dir(absPath)
-		if entries, err := os.ReadDir(pkgDir); err == nil {
-			supportedExts := s.getSupportedExtensionsForLang(lang)
-			for _, entry := range entries {
-				if entry.IsDir() {
-					continue
-				}
-				name := entry.Name()
-				fileExt := strings.ToLower(filepath.Ext(name))
-				// Check if this file has a supported extension for the same language
-				if slices.Contains(supportedExts, fileExt) {
-					siblingPath := filepath.Join(pkgDir, name)
-					if !seen[siblingPath] {
-						s.InScope = append(s.InScope, siblingPath)
-						seen[siblingPath] = true
+		// C, C++, C#, and Java have no source-backed inference about what
+		// adjacent files belong to the active file's compilation unit.
+		if !compiledWorldLanguage(absPath) || lang == codemodel.LangRust {
+			// Include sibling files of the same language type (0-hop scope)
+			// Similar to how Go includes all files in the same package directory
+			seen := make(map[string]bool)
+			seen[absPath] = true
+			pkgDir := filepath.Dir(absPath)
+			if entries, err := os.ReadDir(pkgDir); err == nil {
+				supportedExts := s.getSupportedExtensionsForLang(lang)
+				for _, entry := range entries {
+					if entry.IsDir() {
+						continue
+					}
+					name := entry.Name()
+					fileExt := strings.ToLower(filepath.Ext(name))
+					// Check if this file has a supported extension for the same language
+					if slices.Contains(supportedExts, fileExt) && (!compiledWorldLanguage(name) || lang == codemodel.LangRust) {
+						siblingPath := filepath.Join(pkgDir, name)
+						if !seen[siblingPath] {
+							s.InScope = append(s.InScope, siblingPath)
+							seen[siblingPath] = true
+						}
 					}
 				}
 			}

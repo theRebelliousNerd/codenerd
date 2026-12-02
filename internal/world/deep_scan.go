@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,7 +107,7 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			}
 
 			compiled := compiledWorldLanguage(canonical)
-			const compiledStamp = "codemodel1|"
+			compiledStamp := "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
 			stampText := cachedFp
 			if compiled && strings.HasPrefix(cachedFp, compiledStamp) {
 				stampText = strings.TrimPrefix(cachedFp, compiledStamp)

@@ -10,6 +10,8 @@ import (
 	"codenerd/internal/world/codemodel"
 )
 
+const compiledSymbolVersion = 2
+
 // compiledWorldLanguage is the fast and structure declaration projection.
 func compiledWorldLanguage(path string) bool {
 	return codemodel.IsCompiledLang(codemodel.LanguageOf(path))

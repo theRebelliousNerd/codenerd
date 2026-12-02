@@ -72,3 +72,7 @@ Tests currently enforce many **performance/correctness fixes** called out in com
 
 - `testdata/large_file.go` — size-gate / perf paths
 - Inline temp dirs in most unit tests
+
+Both the CodeElement fact emitter and the test dependency builder use Go's
+Unicode lowercase boundary for Test, Benchmark, Fuzz, and Example names.
+The naming check remains a convention for impact selection.

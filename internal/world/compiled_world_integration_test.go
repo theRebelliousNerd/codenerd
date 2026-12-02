@@ -3,6 +3,7 @@ package world
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,7 +85,7 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	// A legacy manifest may know all hashes yet have no declaration coverage.
 	cache := NewFileCache(root)
 	for _, fixture := range files {
-		cache.markCompiledSymbols(filepath.Join(root, filepath.FromSlash(fixture.path)), false)
+		cache.markCompiledSymbols(filepath.Join(root, filepath.FromSlash(fixture.path)), compiledSymbolVersion-1)
 	}
 	require.NoError(t, cache.Save())
 	migration, err := scanner.Refresh(ctx, root, db, kernel, opts)
@@ -111,6 +112,17 @@ func TestCompiledWorldDeclarationsRefreshAndPersist(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, reused.FilesParsed)
 	require.NoError(t, ApplyDeepResult(kernel, db, reused))
+
+	javaPath := files[3].path
+	oldFacts, fp, err := db.LoadWorldFactsForFile(javaPath, "deep")
+	require.NoError(t, err)
+	_, stamp, ok := strings.Cut(fp, "|")
+	require.True(t, ok, fp)
+	require.NoError(t, db.ReplaceWorldFactsForFile(javaPath, "deep", "codemodel1|"+stamp, oldFacts))
+	reindexed, err := EnsureDeepFactsInRoot(ctx, root, []string{javaPath}, db, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, reindexed.FilesParsed)
+	require.NoError(t, ApplyDeepResult(kernel, db, reindexed))
 
 	java := files[3]
 	edited := strings.Replace(java.source, java.identifier, "NewJava", 1)
@@ -158,4 +170,85 @@ func findCompiledDefinition(t *testing.T, kernel *core.RealKernel, path, id stri
 		}
 	}
 	require.Equal(t, count, n, "%s %s", path, id)
+}
+
+func TestCompiledWorldRecordComponentsAndBareNames(t *testing.T) {
+	root := t.TempDir()
+	const path = "java/Entry.java"
+	const source = "record Entry(int value, String... tags) {\n" +
+		"    Entry {}\n" +
+		"    int read() { return value; }\n" +
+		"    int read(int other) { return other; }\n" +
+		"}\n"
+	writeWorkspaceFile(t, root, path, source)
+	outline, _, err := NewStructureIndex(root).Outline(t.Context(), path)
+	require.NoError(t, err)
+	ids := make(map[string]string)
+	for _, symbol := range outline {
+		ids[symbol.Ref] = SymbolBareName(symbol.Ref)
+	}
+	for _, name := range []string{"value", "tags"} {
+		id := path + ":Entry." + name
+		require.Equal(t, name, ids[id])
+		for _, group := range [][]core.Fact{compiledFastFacts(path, []byte(source)), compiledDeepFacts(path, []byte(source))} {
+			require.True(t, slices.ContainsFunc(group, func(fact core.Fact) bool {
+				return fact.Args[0] == id || fact.Args[1] == id
+			}), id)
+		}
+	}
+	require.NotContains(t, ids, path+":Entry.other")
+	require.Equal(t, "read", ids[path+":Entry.read#1"])
+	require.Equal(t, "read", ids[path+":Entry.read#2"])
+}
+
+func TestCompiledCodeElementFactsShareWorldDeclarationIdentity(t *testing.T) {
+	root := t.TempDir()
+	scope := NewCodeElementFacts(root)
+	for _, tc := range []struct {
+		path, key, source string
+	}{
+		{"native/app.c", "work", "int work(void) { return 1; }\n"},
+		{"native/app_cpp.C", "app.Worker.run", "namespace app { struct Worker { int run() { return 1; } }; }\n"},
+		{"dotnet/App.cs", "App.Worker.Run", "namespace App { class Worker { int Run() => 1; } }\n"},
+		{"java/Entry.java", "Entry.value", "record Entry(int value) {}\n"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			writeWorkspaceFile(t, root, tc.path, tc.source)
+			ref := tc.path + ":" + tc.key
+			facts, err := scope.FileFacts(tc.path)
+			require.NoError(t, err)
+			require.True(t, slices.ContainsFunc(facts, func(f core.Fact) bool {
+				return f.Predicate == "code_element" && f.Args[0] == ref && f.Args[2] == tc.path
+			}), ref)
+			require.True(t, slices.ContainsFunc(compiledFastFacts(tc.path, []byte(tc.source)), func(f core.Fact) bool {
+				return f.Predicate == "symbol_graph" && f.Args[0] == ref
+			}), ref)
+			for _, f := range facts {
+				if f.Predicate == "code_interactable" {
+					require.Equal(t, "/view", f.Args[1])
+				}
+				require.NotEqual(t, "code_calls", f.Predicate)
+			}
+		})
+	}
+}
+
+func TestOpenCompiledFileScopeContainsOnlyObservedFile(t *testing.T) {
+	root := t.TempDir()
+	const path = "native/app.C"
+	writeWorkspaceFile(t, root, path, "namespace app { struct Worker {}; }")
+	writeWorkspaceFile(t, root, "native/unrelated.C", "int other() { return 1; }")
+	scope := NewFileScope(root)
+	require.NoError(t, scope.Open(filepath.Join(root, path)))
+	facts := scope.ScopeFacts()
+	require.True(t, slices.ContainsFunc(facts, func(f core.Fact) bool {
+		return f.Predicate == "code_element" && f.Args[0] == path+":app.Worker"
+	}))
+	for _, f := range facts {
+		if f.Predicate == "file_in_scope" {
+			require.Equal(t, path, f.Args[0])
+			require.Equal(t, "/cpp", f.Args[2])
+		}
+	}
 }

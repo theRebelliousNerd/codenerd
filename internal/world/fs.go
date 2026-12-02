@@ -535,8 +535,8 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			if isTest {
 				cache.markTestSymbols(path)
 			}
-			if compiledLanguage {
-				cache.markCompiledSymbols(path, compiled)
+			if compiled {
+				cache.markCompiledSymbols(path, compiledSymbolVersion)
 			}
 			shadow.record(decision, info.Size(), !cacheHit, bodyReads)
 			// OPTIMIZATION: Send to channel instead of locking mutex

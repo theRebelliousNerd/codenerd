@@ -9,6 +9,7 @@ import (
 	"iter"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -52,21 +53,6 @@ var (
 	tsTestPattern   = regexp.MustCompile(`\.(test|spec)\.(ts|tsx|js|jsx)$`)
 	rustTestPattern = regexp.MustCompile(`/tests/.*\.rs$`)
 
-	// goTestFuncPattern matches the bare symbol name, not the whole ref.
-	//
-	// It used to be `:Test[A-Z]`, matched against the raw ref. The Go parser
-	// builds refs as `fn:<pkg>.<Name>` (go_parser.go:174-178) — so a real test
-	// function is `fn:world.TestFoo`, the character after the colon is `w`, and
-	// the pattern matched nothing this parser has ever produced. The only refs
-	// it did match are the unqualified `fn:<name>` form from the tree-sitter
-	// path (ast_treesitter.go:487). Two producers, two ref shapes, one
-	// consumer that only handled the rarer one: testFuncs stayed empty, so
-	// buildDependencyEdges added no edges, so GetImpactedTests returned nothing
-	// for every input. Matching the symbol name handles both shapes.
-	//
-	// Benchmark/Fuzz/Example are included because `go test` builds and can run
-	// them: they live in the same file and are impacted by the same edit.
-	goTestFuncPattern = regexp.MustCompile(`^(Test|Benchmark|Fuzz|Example)([^a-z]|$)`)
 	pyTestFuncPattern = regexp.MustCompile(`^test(_|$)`)
 	rsTestFuncPattern = regexp.MustCompile(`^test(_|$)`)
 	tsTestFuncPattern = regexp.MustCompile(`^(test|it|describe|suite)([^a-z]|$)`)
@@ -87,7 +73,15 @@ var (
 // actually about.
 func SymbolBareName(ref string) string {
 	if i := strings.LastIndex(ref, ":"); i >= 0 {
+		compiled := compiledWorldLanguage(ref[:i])
 		ref = ref[i+1:]
+		// Compiled CodeDOM appends an ordinal to disambiguate declarations
+		// in one file. The ordinal belongs to the key only.
+		if j := strings.LastIndexByte(ref, '#'); compiled && j >= 0 {
+			if ordinal, err := strconv.Atoi(ref[j+1:]); err == nil && ordinal > 0 {
+				ref = ref[:j]
+			}
+		}
 	}
 	if i := strings.LastIndex(ref, "."); i >= 0 {
 		ref = ref[i+1:]
@@ -226,29 +220,9 @@ func (b *TestDependencyBuilder) identifyTestFunctions(ctx context.Context) error
 	return nil
 }
 
-// isTestFunction checks if a function ref matches test naming conventions.
-//
-// The conventions are about the symbol name, so the ref is reduced to its name
-// first. Matching the raw ref made every Go and Python check fail — see
-// goTestFuncPattern.
+// isTestFunction applies the same bare-name convention as CodeElement.
 func (b *TestDependencyBuilder) isTestFunction(ref, file string) bool {
-	name := SymbolBareName(ref)
-	if name == "" {
-		return false
-	}
-
-	switch filepath.Ext(file) {
-	case ".go":
-		return goTestFuncPattern.MatchString(name)
-	case ".py":
-		return pyTestFuncPattern.MatchString(name)
-	case ".ts", ".tsx", ".js", ".jsx":
-		return tsTestFuncPattern.MatchString(name)
-	case ".rs":
-		return rsTestFuncPattern.MatchString(name)
-	}
-
-	return false
+	return isTestFuncName(SymbolBareName(ref), filepath.Ext(file))
 }
 
 // buildDependencyEdges records what each test depends on.

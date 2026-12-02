@@ -3,6 +3,7 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/testfacts"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type Visibility string
 const (
 	VisibilityPublic  Visibility = "public"
 	VisibilityPrivate Visibility = "private"
+	VisibilityUnknown Visibility = "unknown"
 )
 
 // ActionType defines the interactive actions available on an element.
@@ -159,15 +161,19 @@ func (e *CodeElement) IsTestFunction() bool {
 
 // isTestFuncName matches a bare symbol name against the test-entrypoint
 // convention for the file's language. Callers pass CodeElement.Name, which the
-// parsers set to the unqualified symbol; matching the raw ref instead would
-// reintroduce the prefix bug documented on goTestFuncPattern.
+// parsers set to the unqualified symbol.
 func isTestFuncName(name, ext string) bool {
 	if name == "" {
 		return false
 	}
 	switch ext {
 	case ".go":
-		return goTestFuncPattern.MatchString(name)
+		for _, prefix := range [...]string{"Test", "Benchmark", "Fuzz", "Example"} {
+			if testfacts.GoTestNameHasPrefix(name, prefix) {
+				return true
+			}
+		}
+		return false
 	case ".py":
 		return pyTestFuncPattern.MatchString(name)
 	case ".ts", ".tsx", ".js", ".jsx":
@@ -181,9 +187,6 @@ func isTestFuncName(name, ext string) bool {
 // CodeElementParser extracts semantic code elements with precise line ranges.
 // It delegates to language-specific CodeParsers via ParserFactory.
 type CodeElementParser struct {
-	// Cache of file content for body extraction
-	fileCache map[string][]string
-
 	// factory delegates parsing to language-specific parsers
 	factory *ParserFactory
 
@@ -196,7 +199,6 @@ type CodeElementParser struct {
 func NewCodeElementParserWithFactory(factory *ParserFactory) *CodeElementParser {
 	logging.WorldDebug("Creating CodeElementParser with factory (polyglot mode)")
 	return &CodeElementParser{
-		fileCache:   make(map[string][]string),
 		factory:     factory,
 		projectRoot: factory.ProjectRoot(),
 	}
@@ -229,10 +231,6 @@ func (p *CodeElementParser) ParseFile(path string) ([]CodeElement, error) {
 		logging.Get(logging.CategoryWorld).Error("CodeElementParser: read failed: %s - %v", path, err)
 		return nil, err
 	}
-
-	// Cache for body extraction
-	lines := strings.Split(string(content), "\n")
-	p.fileCache[path] = lines
 
 	if p.factory.HasParser(path) {
 		elems, err := p.factory.Parse(path, content)
