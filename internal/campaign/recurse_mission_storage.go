@@ -120,7 +120,7 @@ func (m *RecurseMission) recordChecks(before, after map[string]gateRun, source s
 					invStatus = verdictPass
 				}
 				item := missionCheckInvocation{
-					Node: inv.Node, Status: invStatus, NoTests: inv.Gate.NoTests(inv.ExitCode),
+					Node: inv.Node, Status: invStatus, NoTests: inv.NoTests(),
 					Command: inv.Argv, OKExitCodes: inv.Gate.OKExitCodes, ExitCode: inv.ExitCode, Output: inv.Output,
 				}
 				if inv.Err != nil {

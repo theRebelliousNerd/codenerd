@@ -22,3 +22,11 @@ macros, or evaluate runtime conditions.
 
 Go-only test censuses and coverage analysis remain available without CGO.
 Encountering eligible non-Go source in that build makes the count unavailable.
+
+GAP-GATES-02 covers detected Go test execution. The detector requests Go's
+JSON event stream. A passing command alone, an empty package, skipped tests,
+and a truncated stream supply no execution witness. A positive test witness
+requires a named terminal event. A named failed test only resolves after the
+same test reports passing in its scope. Coverage uses package summaries
+only when the package completed passing tests. Declared commands keep their
+declared exit semantics.

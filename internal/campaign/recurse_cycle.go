@@ -352,30 +352,49 @@ func (g gateRun) hasFinding(id string) bool {
 	return hasFinding(g.findings, id)
 }
 
-func (g gateRun) noTests() bool {
-	if g.result.Gate.NoTests(g.result.ExitCode) {
-		return true
+func (g gateRun) testInvocations() []gates.Result {
+	if len(g.invocations) != 0 {
+		return g.invocations
 	}
-	for _, inv := range g.invocations {
-		if inv.Gate.NoTests(inv.ExitCode) {
+	return []gates.Result{g.result}
+}
+
+func (g gateRun) noTests() bool {
+	for _, inv := range g.testInvocations() {
+		if !inv.NoTests() {
+			return false
+		}
+	}
+	return true
+}
+
+func (g gateRun) hasTestEvidence() bool {
+	for _, inv := range g.testInvocations() {
+		if inv.HasTestEvidence("") {
 			return true
 		}
 	}
 	return false
 }
 
-func (g gateRun) noTestsForTarget(before gateRun, findingID string) bool {
-	if g.noTests() {
-		return true
-	}
-	if p, ok := before.findingPath[findingID]; ok && p != "" {
-		for _, inv := range g.invocations {
-			if inv.Node == p && inv.Gate.NoTests(inv.ExitCode) {
-				return true
-			}
+func (g gateRun) lacksTestEvidenceForTarget(before gateRun, findingID string) bool {
+	var testName string
+	for _, finding := range before.findings {
+		if finding.ID == findingID {
+			_, testName, _ = strings.Cut(finding.Target, "::")
+			break
 		}
 	}
-	return false
+	path, scoped := before.findingPath[findingID]
+	for _, inv := range g.testInvocations() {
+		if scoped && inv.Node != path {
+			continue
+		}
+		if inv.HasTestEvidence(testName) {
+			return false
+		}
+	}
+	return true
 }
 
 func (g gateRun) verdict() string {
@@ -1641,7 +1660,7 @@ func (r *recurseRun) run(ctx context.Context, v visitScope, spec attemptSpec) (r
 	targetUnverified := false
 	for _, k := range keys {
 		b, a := r.state[k], after[k]
-		if a.result.Gate.Kind == gates.Test && !a.result.Unverified() && !a.noTests() {
+		if a.result.Gate.Kind == gates.Test && !a.result.Unverified() && a.hasTestEvidence() {
 			in.Tested = true
 		}
 		bCount := b.totalFindings()
@@ -1655,9 +1674,9 @@ func (r *recurseRun) run(ctx context.Context, v visitScope, spec attemptSpec) (r
 		})
 		if spec.finding != nil && !witnessRan && k == spec.targetKey {
 			targetUnverified = a.result.Unverified()
-			targetNoTests := a.result.Gate.Kind == gates.Test && a.noTestsForTarget(b, findingID)
+			targetTestEvidenceMissing := a.result.Gate.Kind == gates.Test && a.lacksTestEvidenceForTarget(b, findingID)
 			targetTruncatedFail := !a.result.Passed && a.truncated
-			in.TargetOK = !targetUnverified && !targetNoTests && !targetTruncatedFail && !a.hasFinding(findingID)
+			in.TargetOK = !targetUnverified && !targetTestEvidenceMissing && !targetTruncatedFail && !a.hasFinding(findingID)
 		}
 	}
 	verdict, err := r.policy.ratchet(in)
@@ -1837,16 +1856,12 @@ func (run gateRun) coverage(g gates.Gate) (int, bool) {
 	if run.truncated || run.result.Truncated || !run.result.Passed || run.result.Unverified() {
 		return 0, false
 	}
-	invocations := run.invocations
-	if len(invocations) == 0 {
-		invocations = []gates.Result{run.result}
-	}
 	lowest := 10000
-	for _, res := range invocations {
-		if res.Truncated || !res.Passed || res.Unverified() || g.NoTests(res.ExitCode) || strings.Contains(res.Output, " bytes dropped] ...") {
+	for _, res := range run.testInvocations() {
+		if g.NoTests(res.ExitCode) {
 			return 0, false
 		}
-		cov, ok := gates.Coverage(res.Output)
+		cov, ok := res.TestCoverage()
 		if !ok {
 			return 0, false
 		}

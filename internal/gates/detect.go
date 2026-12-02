@@ -128,7 +128,7 @@ func detect(root string) []Gate {
 			Gate{ID: "go:vet", Kind: Lint, Argv: []string{"go", "vet", PkgToken}, Scope: ScopeNode, Language: "go", Source: "detected: go.mod"},
 			// -cover: the node's coverage is a metric recurse's harden angle
 			// moves and no improvement may lower.
-			Gate{ID: "go:test", Kind: Test, Argv: []string{"go", "test", "-count=1", "-cover", PkgToken}, Scope: ScopeNode, Language: "go", Source: "detected: go.mod"},
+			Gate{ID: "go:test", Kind: Test, Argv: []string{"go", "test", "-json", "-count=1", "-cover", PkgToken}, Scope: ScopeNode, Language: "go", Source: "detected: go.mod"},
 		)
 	}
 	if marker := pythonMarker(root); marker != "" {
