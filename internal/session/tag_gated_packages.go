@@ -274,6 +274,11 @@ func withWrittenTagGatedTests(ctx context.Context, workspace string, written []s
 		logging.Session("Test gate: %s is gated by build tag(s) %v; running its %d test(s) under them", rel, tags, len(names))
 		gated := verifyTests(ctx, workspace, pkgs,
 			"-count=1", "-tags", strings.Join(tags, ","), "-run", "^("+strings.Join(names, "|")+")$")
+		if gated.Verdict() == VerifyIndeterminate && gated.Ran {
+			gated.Reason = fmt.Sprintf("could not verify %s from %s under -tags %s (%s)",
+				strings.Join(names, ", "), rel, strings.Join(tags, ","), gated.Reason)
+			return gated
+		}
 		if gated.Verdict() != VerifyPassed && !(gated.Verdict() == VerifySkipped && gated.Ran) {
 			return gated
 		}

@@ -77,4 +77,13 @@ func TestGate_ATaggedRunThatRanNoTestIsNotAPass(t *testing.T) {
 	if !strings.Contains(got.Reason, "TestChoice") {
 		t.Fatalf("the verdict does not name the test that never ran: %q", got.Reason)
 	}
+
+	noTests = `{"Action":"pass","Package":"verifyprobe","Test":"TestChoice"}
+{"Action":"pass","Package":"verifyprobe"}
+{"Action":"fail","Package":`
+	got = withWrittenTagGatedTests(context.Background(), ws, []string{rel}, green)
+	if got.OK || got.Verdict() != VerifyIndeterminate ||
+		!strings.Contains(got.Reason, "TestChoice") || !strings.Contains(got.Reason, "without a complete passing test report") {
+		t.Fatalf("damaged report must preserve the named scope and the evidence failure: %+v", got)
+	}
 }
