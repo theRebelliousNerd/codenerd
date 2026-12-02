@@ -1,6 +1,8 @@
 package lsp
 
 import (
+	"context"
+	"errors"
 	"testing"
 )
 
@@ -101,3 +103,15 @@ func TestDiagnosticSeverityToAtom(t *testing.T) {
 // =============================================================================
 // QUERY API TESTS
 // =============================================================================
+
+func TestManagerDoesNotPublishAFailedWorkspaceIndex(t *testing.T) {
+	mgr := NewManager(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := mgr.Initialize(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Initialize returned %v, want context cancellation", err)
+	}
+	if mgr.mangleServer != nil || mgr.mangleEngine != nil || mgr.indexed {
+		t.Fatal("failed initialization published incomplete workspace state")
+	}
+}

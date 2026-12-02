@@ -48,17 +48,18 @@ func (m *Manager) Initialize(ctx context.Context) error {
 		logging.Get(logging.CategoryWorld).Error("Failed to create Mangle engine for LSP: %v", err)
 		return fmt.Errorf("failed to create Mangle engine: %w", err)
 	}
-	m.mangleEngine = engine
 
 	// Create Mangle LSP server
-	m.mangleServer = mangle.NewLSPServer(engine)
+	server := mangle.NewLSPServer(engine)
 
 	// Index workspace
-	if err := m.mangleServer.IndexWorkspace(ctx, m.workspaceRoot); err != nil {
+	if err := server.IndexWorkspace(ctx, m.workspaceRoot); err != nil {
 		logging.Get(logging.CategoryWorld).Error("Failed to index workspace for LSP: %v", err)
 		return fmt.Errorf("failed to index workspace: %w", err)
 	}
 
+	m.mangleEngine = engine
+	m.mangleServer = server
 	m.indexed = true
 	logging.World("LSP Manager initialized successfully")
 	return nil

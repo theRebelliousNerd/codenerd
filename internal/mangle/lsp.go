@@ -1,16 +1,13 @@
 package mangle
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,8 +161,6 @@ func (s *LSPServer) CloseDocument(uri string) {
 // indexDocumentLocked indexes a document's symbols (must hold lock).
 func (s *LSPServer) indexDocumentLocked(uri string, content string) {
 	filePath := uriToPath(uri)
-
-	// Clear existing entries for this file
 	s.clearFileEntriesLocked(filePath)
 
 	lines := strings.Split(content, "\n")
@@ -601,6 +596,9 @@ func (s *LSPServer) GetCompletions(uri string, line, col int) []CompletionItem {
 
 // IndexWorkspace indexes all .mg files in a directory.
 func (s *LSPServer) IndexWorkspace(ctx context.Context, rootPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	mem, err := workspace.For(rootPath)
 	if err != nil {
 		return err
@@ -608,41 +606,52 @@ func (s *LSPServer) IndexWorkspace(ctx context.Context, rootPath string) error {
 	if err := mem.Refresh(); err != nil {
 		return err
 	}
-	return filepath.WalkDir(rootPath, func(path string, d os.DirEntry, err error) error {
+	root := mem.Root()
+	info, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("LSP workspace %s is not a directory", root)
+	}
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 
-		member, admErr := mem.Admit(path, d.IsDir())
-		if admErr != nil {
-			return admErr
+		member, err := mem.Admit(path, d.IsDir())
+		if err != nil || !member || d.IsDir() {
+			return err
 		}
-		if !member || d.IsDir() {
+		if ext := filepath.Ext(path); ext != ".mg" && ext != ".mangle" {
 			return nil
 		}
-
-		if strings.HasSuffix(path, ".mg") || strings.HasSuffix(path, ".mangle") {
-			base := filepath.Base(path)
-			if base == "debug_program_ERROR.mg" || base == "debug_program.mg" {
-				return nil
-			}
-			content, err := os.ReadFile(path)
-			if err != nil {
-				return nil // Skip files we can't read
-			}
-
-			uri := pathToURI(path)
-			s.OpenDocument(uri, string(content), 1)
+		switch filepath.Base(path) {
+		case "debug_program_ERROR.mg", "debug_program.mg":
+			return nil
 		}
-
+		// Workspace indexing must never open a pipe or follow a symlink
+		// outside the classified member set.
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("index LSP document %s: expected a regular file", path)
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read LSP document %s: %w", path, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.OpenDocument(pathToURI(path), string(content), 1)
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // ============================================================================
@@ -665,80 +674,25 @@ type LSPResponse struct {
 	Error   *LSPError `json:"error,omitzero"`
 }
 
+// MarshalJSON includes an explicit null result on successful requests such
+// as shutdown or a definition lookup that found no match.
+func (r LSPResponse) MarshalJSON() ([]byte, error) {
+	var result *any
+	if r.Error == nil {
+		result = &r.Result
+	}
+	return json.Marshal(struct {
+		JSONRPC string    `json:"jsonrpc"`
+		ID      any       `json:"id"`
+		Result  *any      `json:"result,omitempty"`
+		Error   *LSPError `json:"error,omitempty"`
+	}{r.JSONRPC, r.ID, result, r.Error})
+}
+
 // LSPError represents an LSP error.
 type LSPError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
-}
-
-// ServeStdio starts the LSP server on stdin/stdout.
-func (s *LSPServer) ServeStdio(ctx context.Context) error {
-	reader := bufio.NewReader(os.Stdin)
-	writer := os.Stdout
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		if s.shutdownRequested.Load() {
-			return nil
-		}
-
-		// Read Content-Length header
-		header, err := reader.ReadString('\n')
-		if err != nil {
-			if err == io.EOF {
-				return nil
-			}
-			return err
-		}
-
-		var contentLength int
-		if after, ok := strings.CutPrefix(header, "Content-Length: "); ok {
-			lengthStr := after
-			lengthStr = strings.TrimSpace(lengthStr)
-			contentLength, err = strconv.Atoi(lengthStr)
-			if err != nil {
-				continue
-			}
-		} else {
-			continue
-		}
-
-		// Skip blank line
-		reader.ReadString('\n')
-
-		// Read content
-		content := make([]byte, contentLength)
-		_, err = io.ReadFull(reader, content)
-		if err != nil {
-			continue
-		}
-
-		// Parse request
-		var req LSPRequest
-		if err := json.Unmarshal(content, &req); err != nil {
-			continue
-		}
-
-		// Handle request
-		response := s.handleRequest(req)
-		if response != nil {
-			responseBytes, _ := json.Marshal(response)
-			fmt.Fprintf(writer, "Content-Length: %d\r\n\r\n%s", len(responseBytes), responseBytes)
-		}
-		for _, note := range s.notificationsFor(req) {
-			noteBytes, err := json.Marshal(note)
-			if err != nil {
-				// An empty frame is not a notification; skip it rather than
-				// send the editor a body it cannot parse.
-				continue
-			}
-			fmt.Fprintf(writer, "Content-Length: %d\r\n\r\n%s", len(noteBytes), noteBytes)
-		}
-	}
 }
 
 // notificationsFor returns the notifications a request owes the client: a

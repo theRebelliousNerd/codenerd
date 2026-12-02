@@ -56,9 +56,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"codenerd/internal/logging"
@@ -111,13 +113,16 @@ func runMangleLSP(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get workspace flag: %w", err)
 	}
 
-	// Resolve to absolute path
-	if workspace != "." {
-		absPath, err := os.Getwd()
-		if err != nil {
-			return fmt.Errorf("failed to get working directory: %w", err)
-		}
-		workspace = absPath
+	workspace, err = filepath.Abs(workspace)
+	if err != nil {
+		return fmt.Errorf("resolve LSP workspace: %w", err)
+	}
+	info, err := os.Stat(workspace)
+	if err != nil {
+		return fmt.Errorf("LSP workspace %s: %w", workspace, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("LSP workspace %s is not a directory", workspace)
 	}
 
 	logging.World("Starting Mangle LSP server for workspace: %s", workspace)
@@ -125,18 +130,8 @@ func runMangleLSP(cmd *cobra.Command, args []string) error {
 	// Create LSP manager
 	manager := lsp.NewManager(workspace)
 
-	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-
-	// Handle shutdown signals gracefully
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		logging.World("Received shutdown signal, stopping LSP server")
-		cancel()
-	}()
 
 	// Initialize LSP manager (indexes workspace)
 	if err := manager.Initialize(ctx); err != nil {
@@ -147,7 +142,7 @@ func runMangleLSP(cmd *cobra.Command, args []string) error {
 	// Start stdio server for editor communication
 	logging.World("LSP server ready, listening on stdin/stdout")
 	if err := manager.ServeStdio(ctx); err != nil {
-		if err == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			logging.World("LSP server stopped gracefully")
 			return nil
 		}
