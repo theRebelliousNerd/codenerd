@@ -106,11 +106,10 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				}
 			}
 
-			compiled := compiledWorldLanguage(canonical)
-			projectionStamp := ""
-			if compiled {
-				projectionStamp = compiledSymbolStamp
-			} else if lang := codemodel.LanguageOf(canonical); lang == codemodel.LangTypeScript || lang == codemodel.LangTSX {
+			lang := codemodel.LanguageOf(canonical)
+			version, projectionStamp := compiledSymbolProjection(lang)
+			compiled := version != 0
+			if lang == codemodel.LangTypeScript || lang == codemodel.LangTSX {
 				projectionStamp = typeScriptDeepProjectionStamp
 			}
 			stampText, currentProjection := strings.CutPrefix(cachedFp, projectionStamp)
@@ -156,7 +155,7 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				var content []byte
 				content, parseErr = os.ReadFile(fsPath)
 				if parseErr == nil {
-					fp = compiledSymbolStamp + formatContentFingerprint(cur, hashObservedBytes(content))
+					fp = projectionStamp + formatContentFingerprint(cur, hashObservedBytes(content))
 					if strings.EqualFold(filepath.Ext(fsPath), ".rs") {
 						deepFacts, parseErr = c.mapNonGoSnapshot(fsPath, canonical, "rust", content)
 					} else {

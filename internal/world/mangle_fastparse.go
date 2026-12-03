@@ -42,10 +42,8 @@ func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
 	if lang == codemodel.LangMangle {
 		return mangleFastSymbolVersion
 	}
-	if codemodel.IsDeclarationOnlyLang(lang) {
-		return compiledSymbolVersion
-	}
-	return 0
+	version, _ := compiledSymbolProjection(lang)
+	return version
 }
 
 func extractMangleSymbolFacts(path string, content string) []core.Fact {

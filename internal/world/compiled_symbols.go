@@ -12,9 +12,23 @@ import (
 	"codenerd/internal/world/codemodel"
 )
 
-const compiledSymbolVersion = 9
+const compiledSymbolVersion = 8
+const cppSymbolVersion = 9
 
 var compiledSymbolStamp = "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
+var cppSymbolStamp = "codemodel" + strconv.Itoa(cppSymbolVersion) + "|"
+
+// Fast manifest versions and deep fingerprint prefixes describe the same
+// projection. Bump only the language whose emitted facts changed.
+func compiledSymbolProjection(lang string) (int, string) {
+	if lang == codemodel.LangCPP {
+		return cppSymbolVersion, cppSymbolStamp
+	}
+	if codemodel.IsDeclarationOnlyLang(lang) {
+		return compiledSymbolVersion, compiledSymbolStamp
+	}
+	return 0, ""
+}
 
 // compiledWorldLanguage is the fast and structure declaration projection.
 func compiledWorldLanguage(path string) bool {
@@ -98,14 +112,15 @@ func staleCompiledDepths(db *store.LocalStore, root string, prior map[string]Cac
 	var facts []core.Fact
 	corrupt := false
 	for _, path := range append(append([]string(nil), changed...), deleted...) {
-		if !compiledWorldLanguage(path) {
+		version, stamp := compiledSymbolProjection(codemodel.LanguageOf(path))
+		if version == 0 {
 			continue
 		}
 		canonical := canonicalScanPath(root, path)
 		previous := prior[path]
 		fresh := hashes[canonical]
 		sameContent := fresh != "" && previous.Hash == fresh
-		if sameContent && previous.CompiledSymbolVersion == compiledSymbolVersion {
+		if sameContent && previous.CompiledSymbolVersion == version {
 			continue
 		}
 		old, fingerprint, err := db.LoadWorldFactsForFile(canonical, "deep")
@@ -113,7 +128,7 @@ func staleCompiledDepths(db *store.LocalStore, root string, prior map[string]Cac
 			corrupt = true
 		} else if err != nil {
 			return nil, nil, false, err
-		} else if len(old) == 0 || (sameContent && strings.HasPrefix(fingerprint, compiledSymbolStamp)) {
+		} else if len(old) == 0 || (sameContent && strings.HasPrefix(fingerprint, stamp)) {
 			continue
 		}
 		paths = append(paths, canonical)

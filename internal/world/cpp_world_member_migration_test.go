@@ -16,9 +16,11 @@ import (
 func TestCPPWorldMigratesMemberKindOnUnchangedSource(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
-	const path = "device.cpp"
+	const path = "device.C"
+	const stablePath = "Fixture.java"
 	const ref = path + ":api.Device.run#2"
 	writeWorkspaceFile(t, root, path, "namespace api {\nclass Device { public: int run(); };\nint Device::run() { return 1; }\n}\n")
+	writeWorkspaceFile(t, root, stablePath, "public class Fixture { public int count() { return 1; } }\n")
 	db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "world.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -30,9 +32,13 @@ func TestCPPWorldMigratesMemberKindOnUnchangedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, full.Full)
 
-	deep, err := EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
+	deep, err := EnsureDeepFactsInRoot(ctx, root, []string{path, stablePath}, db, 1)
 	require.NoError(t, err)
 	require.NoError(t, ApplyDeepResult(kernel, db, deep))
+	stableRows, stableStamp, err := db.LoadWorldFactsForFile(stablePath, "deep")
+	require.NoError(t, err)
+	require.NotEmpty(t, stableRows)
+	require.True(t, strings.HasPrefix(stableStamp, compiledSymbolStamp))
 
 	for _, values := range []struct {
 		depth, predicate string
@@ -56,25 +62,28 @@ func TestCPPWorldMigratesMemberKindOnUnchangedSource(t *testing.T) {
 		}
 		require.True(t, seeded, values.depth)
 		if values.depth == "deep" {
-			oldStamp := "codemodel" + strconv.Itoa(compiledSymbolVersion-1) + "|"
-			fingerprint = oldStamp + strings.TrimPrefix(fingerprint, compiledSymbolStamp)
+			fingerprint = compiledSymbolStamp + strings.TrimPrefix(fingerprint, cppSymbolStamp)
 		}
 		require.NoError(t, db.ReplaceWorldFactsForFile(path, values.depth, fingerprint, rows))
 	}
 	cache := NewFileCache(root)
-	cache.markCompiledSymbols(physicalFixturePath(t, filepath.Join(root, path)), compiledSymbolVersion-1)
+	cache.markCompiledSymbols(physicalFixturePath(t, filepath.Join(root, path)), compiledSymbolVersion)
 	require.NoError(t, cache.Save())
 
 	migrated, err := scanner.Refresh(ctx, root, db, kernel, opts)
 	require.NoError(t, err)
-	require.Len(t, migrated.ChangedFiles, 1)
+	require.Equal(t, []string{physicalFixturePath(t, filepath.Join(root, path))}, migrated.ChangedFiles)
+	retained, retainedStamp, err := db.LoadWorldFactsForFile(stablePath, "deep")
+	require.NoError(t, err)
+	require.Equal(t, stableRows, retained)
+	require.Equal(t, stableStamp, retainedStamp)
 	rows, err := kernel.Query("symbol_graph(" + strconv.Quote(ref) + ", Kind, _, _, _)")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "/method", types.ExtractString(rows[0].Args[1]))
 	findCompiledDefinition(t, kernel, path, ref, 0)
 
-	deep, err = EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
+	deep, err = EnsureDeepFactsInRoot(ctx, root, []string{path, stablePath}, db, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, deep.FilesParsed)
 	require.NoError(t, ApplyDeepResult(kernel, db, deep))
@@ -85,4 +94,22 @@ func TestCPPWorldMigratesMemberKindOnUnchangedSource(t *testing.T) {
 	steady, err := scanner.Refresh(ctx, root, db, kernel, opts)
 	require.NoError(t, err)
 	require.True(t, steady.Unchanged)
+
+	// Older compiled projections still upgrade to the current version for
+	// their own language.
+	cache = NewFileCache(root)
+	javaPath := physicalFixturePath(t, filepath.Join(root, stablePath))
+	cache.markCompiledSymbols(javaPath, compiledSymbolVersion-1)
+	require.NoError(t, cache.Save())
+	legacyStamp := "codemodel" + strconv.Itoa(compiledSymbolVersion-1) + "|"
+	require.NoError(t, db.ReplaceWorldFactsForFile(stablePath, "deep", legacyStamp+strings.TrimPrefix(stableStamp, compiledSymbolStamp), stableRows))
+	migrated, err = scanner.Refresh(ctx, root, db, kernel, opts)
+	require.NoError(t, err)
+	require.Equal(t, []string{javaPath}, migrated.ChangedFiles)
+	deep, err = EnsureDeepFactsInRoot(ctx, root, []string{path, stablePath}, db, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, deep.FilesParsed)
+	_, retainedStamp, err = db.LoadWorldFactsForFile(stablePath, "deep")
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(retainedStamp, compiledSymbolStamp))
 }
