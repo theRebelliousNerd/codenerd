@@ -493,12 +493,27 @@ func TestE2E_SchedulerSession_ResourceExhaustion_InfiniteToolLoop(t *testing.T) 
 // TestE2E_SchedulerSession_Temporal_AcquireTimeout
 // Verifies that a context timeout while waiting in queue propagates correctly and doesn't leak.
 func TestE2E_SchedulerSession_Temporal_AcquireTimeout(t *testing.T) {
+	testScheduledSessionQueueExit(t, false)
+}
+
+func TestE2E_SchedulerSession_Temporal_QueuedCallerCancellation(t *testing.T) {
+	testScheduledSessionQueueExit(t, true)
+}
+
+func testScheduledSessionQueueExit(t *testing.T, cancelWhileQueued bool) {
+	t.Helper()
+	slotTimeout := 100 * time.Millisecond
+	wantWaiterError := context.DeadlineExceeded
+	if cancelWhileQueued {
+		slotTimeout = 20 * time.Second
+		wantWaiterError = context.Canceled
+	}
 	holderStarted := make(chan struct{}, 1)
 	llm := &mockLLMClientWithControls{
 		blockChan: make(chan struct{}),
 		started:   holderStarted,
 	}
-	exec, scheduler := setupTestExecutorLLMWithAcquireTimeout(t, llm, 1, 100*time.Millisecond)
+	exec, scheduler := setupTestExecutorLLMWithAcquireTimeout(t, llm, 1, slotTimeout)
 	holderCtx, cancelHolder := context.WithCancel(t.Context())
 	holderDone := make(chan error, 1)
 	releaseHolder := sync.OnceFunc(func() { close(llm.blockChan) })
@@ -527,9 +542,11 @@ func TestE2E_SchedulerSession_Temporal_AcquireTimeout(t *testing.T) {
 	if got := scheduler.GetMetrics().ActiveSlots; got != 1 {
 		t.Fatalf("holder owns %d active slots, want 1", got)
 	}
-	// The scheduler starts its shorter timeout after archive setup and queue
-	// admission. The outer deadline bounds the test if that timeout fails.
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// The slot timeout starts after archive setup. Keep an independent
+	// bound on both paths so the caller can cancel only its own turn.
+	outer, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(outer)
 	defer cancel()
 
 	waiterDone := make(chan error, 1)
@@ -543,22 +560,43 @@ func TestE2E_SchedulerSession_Temporal_AcquireTimeout(t *testing.T) {
 		releaseHolder()
 		<-waiterDone
 	}()
+	if cancelWhileQueued {
+		poll := time.NewTicker(time.Millisecond)
+		defer poll.Stop()
+		for {
+			metrics := scheduler.GetMetrics()
+			if metrics.WaitingForSlot == 1 && metrics.WaitingShards == 1 && metrics.ActiveSlots == 1 {
+				break
+			}
+			select {
+			case err := <-waiterDone:
+				t.Fatalf("waiter returned before caller cancellation: %v", err)
+			case <-outer.Done():
+				t.Fatal("waiter never entered the occupied scheduler queue")
+			case <-poll.C:
+			}
+		}
+		cancel()
+	}
 	select {
 	case err := <-waiterDone:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("waiter returned %v, want context deadline exceeded", err)
+		if !errors.Is(err, wantWaiterError) {
+			t.Errorf("waiter returned %v, want %v", err, wantWaiterError)
 		}
-	case <-ctx.Done():
+	case <-outer.Done():
 		t.Fatal("waiter exhausted the outer turn budget")
 	}
 	waited, ok := scheduler.GetShardState("test-shard")
-	if !ok || waited.Phase != core.PhaseFailed || !errors.Is(waited.Error, context.DeadlineExceeded) || ctx.Err() != nil {
-		t.Errorf("scheduler did not record its own queued deadline: state=%+v outer context=%v", waited, ctx.Err())
+	if !ok || waited.Phase != core.PhaseFailed || !errors.Is(waited.Error, wantWaiterError) || outer.Err() != nil {
+		t.Errorf("scheduler did not record queued failure %v: state=%+v outer context=%v", wantWaiterError, waited, outer.Err())
+	}
+	if callerCanceled := errors.Is(ctx.Err(), context.Canceled); callerCanceled != cancelWhileQueued {
+		t.Errorf("caller cancellation was %t, want %t", callerCanceled, cancelWhileQueued)
 	}
 
 	metrics := scheduler.GetMetrics()
 	if metrics.WaitingForSlot != 0 || metrics.WaitingShards != 0 || metrics.ActiveSlots != 1 || llm.activeCalls.Load() != 1 || atomic.LoadInt32(&llm.callCount) != 1 {
-		t.Errorf("timed-out waiter changed slot ownership: %s; active model calls %d of %d", metrics, llm.activeCalls.Load(), atomic.LoadInt32(&llm.callCount))
+		t.Errorf("failed waiter changed slot ownership: %s; active model calls %d of %d", metrics, llm.activeCalls.Load(), atomic.LoadInt32(&llm.callCount))
 	}
 	releaseHolder()
 	if err := <-holderDone; err != nil {
