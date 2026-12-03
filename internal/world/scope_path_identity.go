@@ -1,6 +1,7 @@
 package world
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -29,6 +30,15 @@ func (p scopePathIdentity) relativePath(path string) string {
 	rel, err := filepath.Rel(p.projectRoot, path)
 	if err == nil && staysUnderRoot(rel) {
 		return filepath.ToSlash(rel)
+	}
+	// A physical root spelling can contain a lexical file link. Preserve
+	// that registered filename before considering aliases from outside.
+	if p.physicalRoot != "" && filepath.IsAbs(path) {
+		if physical, err := filepath.Rel(p.physicalRoot, path); err == nil && staysUnderRoot(physical) {
+			if _, err := os.Stat(path); err == nil {
+				return filepath.ToSlash(physical)
+			}
+		}
 	}
 	if physical, ok := p.existingPhysicalRelativePath(path); ok {
 		return physical

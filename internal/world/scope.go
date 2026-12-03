@@ -32,8 +32,11 @@ type FileScope struct {
 	// ActiveFile is the primary file being worked on
 	ActiveFile string
 
-	// InScope contains all files in the current scope (active + 1-hop)
+	// InScope contains the observed filesystem paths (active + 1-hop).
 	InScope []string
+
+	// scopeFiles indexes those same observations by their published file key.
+	scopeFiles map[string][]string
 
 	// Elements contains all code elements in scope
 	Elements []CodeElement
@@ -131,23 +134,14 @@ func (s *FileScope) Open(path string) error {
 	}
 	logging.WorldDebug("Resolved absolute path: %s", absPath)
 
-	ext := filepath.Ext(absPath)
-	lang := detectLanguage(ext, absPath)
+	s.resetScopeFiles(absPath)
+	lang := detectLanguage(filepath.Ext(absPath), absPath)
 	if lang != "go" {
-		s.ActiveFile = absPath
-		s.InScope = []string{absPath}
-		s.Elements = nil
-		s.OutboundDeps = make(map[string][]string)
-		s.InboundDeps = make(map[string][]string)
-		s.FileHashes = make(map[string]string)
-
 		// Declaration-only models have no source-backed inference about what
 		// adjacent files belong to the active file's compilation unit.
 		if !compiledWorldLanguage(absPath) || lang == codemodel.LangRust {
 			// Include sibling files of the same language type (0-hop scope)
 			// Similar to how Go includes all files in the same package directory
-			seen := make(map[string]bool)
-			seen[absPath] = true
 			pkgDir := filepath.Dir(absPath)
 			if entries, err := os.ReadDir(pkgDir); err == nil {
 				supportedExts := s.getSupportedExtensionsForLang(lang)
@@ -159,11 +153,7 @@ func (s *FileScope) Open(path string) error {
 					fileExt := strings.ToLower(filepath.Ext(name))
 					// Check if this file has a supported extension for the same language
 					if slices.Contains(supportedExts, fileExt) && (!compiledWorldLanguage(name) || lang == codemodel.LangRust) {
-						siblingPath := filepath.Join(pkgDir, name)
-						if !seen[siblingPath] {
-							s.InScope = append(s.InScope, siblingPath)
-							seen[siblingPath] = true
-						}
+						s.addScopeFile(filepath.Join(pkgDir, name))
 					}
 				}
 			}
@@ -189,17 +179,8 @@ func (s *FileScope) Open(path string) error {
 		logging.WorldDebug("Detected module path: %s", s.ModulePath)
 	}
 
-	s.ActiveFile = absPath
-	s.InScope = []string{absPath}
-	s.Elements = nil
-	s.OutboundDeps = make(map[string][]string)
-	s.InboundDeps = make(map[string][]string)
-	s.FileHashes = make(map[string]string)
-
 	// 0. For Go, include all non-test files in the same package directory.
 	// Go packages compile as a unit; sibling files are effectively 0-hop dependencies.
-	seen := make(map[string]bool)
-	seen[absPath] = true
 	pkgDir := filepath.Dir(absPath)
 	entries, err := os.ReadDir(pkgDir)
 	if err != nil {
@@ -216,11 +197,7 @@ func (s *FileScope) Open(path string) error {
 			if strings.HasSuffix(name, "_test.go") {
 				continue
 			}
-			p := filepath.Join(pkgDir, name)
-			if !seen[p] {
-				s.InScope = append(s.InScope, p)
-				seen[p] = true
-			}
+			s.addScopeFile(filepath.Join(pkgDir, name))
 		}
 	}
 
@@ -247,17 +224,13 @@ func (s *FileScope) Open(path string) error {
 	// 3. Add 1-hop files to scope
 	for _, dep := range outbound {
 		resolved := s.resolveImportPath(dep)
-		if resolved != "" && !seen[resolved] {
-			s.InScope = append(s.InScope, resolved)
-			seen[resolved] = true
+		if resolved != "" && s.addScopeFile(resolved) {
 			logging.WorldDebug("Added outbound dep to scope: %s", filepath.Base(resolved))
 		}
 	}
 
 	for _, dep := range inbound {
-		if !seen[dep] {
-			s.InScope = append(s.InScope, dep)
-			seen[dep] = true
+		if s.addScopeFile(dep) {
 			logging.WorldDebug("Added inbound dep to scope: %s", filepath.Base(dep))
 		}
 	}
@@ -286,16 +259,22 @@ func (s *FileScope) Open(path string) error {
 // Call this after an edit to update line numbers.
 func (s *FileScope) Refresh() error {
 	timer := logging.StartTimer(logging.CategoryWorld, "FileScope.Refresh")
-	logging.World("Refreshing file scope (%d files)", len(s.InScope))
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	logging.World("Refreshing file scope (%d files)", len(s.InScope))
 
 	s.resetDiagnostics()
 	s.Elements = nil
+	files := s.InScope
+	s.InScope = nil
+	s.scopeFiles = make(map[string][]string, len(files))
+	s.FileHashes = make(map[string]string, len(files))
 	var loadErrors int
 
-	for _, file := range s.InScope {
+	for _, file := range files {
+		if !s.addScopeFile(file) {
+			continue
+		}
 		if err := s.loadFile(file); err != nil {
 			logging.Get(logging.CategoryWorld).Warn("Refresh failed for: %s - %v", file, err)
 			loadErrors++
@@ -341,10 +320,20 @@ func (s *FileScope) QueryElements(filter func(CodeElement) bool) []CodeElement {
 
 // GetElementsByFile returns all elements in a specific file.
 func (s *FileScope) GetElementsByFile(path string) []CodeElement {
-	absPath := s.fsPath(path)
-	return s.QueryElements(func(e CodeElement) bool {
-		return e.File == absPath
-	})
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	file := s.scopeFileLocked(s.fsPath(path))
+	if file == "" {
+		return nil
+	}
+	var result []CodeElement
+	for _, elem := range s.Elements {
+		if elem.File == file {
+			result = append(result, elem)
+		}
+	}
+	return result
 }
 
 // IsInScope checks if a file is in the current scope.
@@ -352,8 +341,7 @@ func (s *FileScope) IsInScope(path string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	absPath := s.fsPath(path)
-	return slices.Contains(s.InScope, absPath)
+	return s.scopeFileLocked(s.fsPath(path)) != ""
 }
 
 // Close clears the current scope.
@@ -364,12 +352,7 @@ func (s *FileScope) Close() {
 
 	s.resetDiagnostics()
 	logging.WorldDebug("Clearing scope: %d files, %d elements", len(s.InScope), len(s.Elements))
-	s.ActiveFile = ""
-	s.InScope = nil
-	s.Elements = nil
-	s.OutboundDeps = make(map[string][]string)
-	s.InboundDeps = make(map[string][]string)
-	s.FileHashes = make(map[string]string)
+	s.resetScopeFiles("")
 }
 
 // getSupportedExtensionsForLang returns the file extensions associated with a language.
@@ -571,6 +554,12 @@ func (s *FileScope) VerifyFileHash(path string) (bool, error) {
 
 	s.mu.RLock()
 	expectedHash, exists := s.FileHashes[path]
+	if !exists {
+		if observed := s.scopeFileLocked(path); observed != "" {
+			path = observed
+			expectedHash, exists = s.FileHashes[path]
+		}
+	}
 	s.mu.RUnlock()
 
 	if !exists {
@@ -809,7 +798,7 @@ func (s *FileScope) factPath(p string) string {
 }
 
 // fsPath accepts either a canonical identity or an absolute path and returns
-// the absolute path the scope keys its state by. Lookups used filepath.Abs on
+// the absolute spelling used to query the scope. Lookups used filepath.Abs on
 // the argument, which resolves against the process working directory rather
 // than the project root, so a canonical identity coming back from a fact
 // resolved to the wrong file whenever the process was not chdir'd into the
@@ -820,6 +809,63 @@ func (s *FileScope) fsPath(p string) string {
 		return p
 	}
 	return abs
+}
+
+// resetScopeFiles installs a new scope under s.mu. Closing the scope uses
+// the same reset so no previous spelling can hit the next generation.
+func (s *FileScope) resetScopeFiles(active string) {
+	s.ActiveFile = active
+	s.InScope = nil
+	s.Elements = nil
+	s.OutboundDeps = make(map[string][]string)
+	s.InboundDeps = make(map[string][]string)
+	s.FileHashes = make(map[string]string)
+	s.scopeFiles = make(map[string][]string)
+	if active != "" {
+		s.addScopeFile(active)
+	}
+}
+
+// addScopeFile records one observation under s.mu. Distinct lexical workspace
+// names remain distinct even when they are links to the same file.
+func (s *FileScope) addScopeFile(path string) bool {
+	key := s.factPath(path)
+	observations := s.scopeFiles[key]
+	if matchingScopeFile(path, observations) != "" {
+		return false
+	}
+	s.InScope = append(s.InScope, path)
+	s.scopeFiles[key] = append(observations, path)
+	return true
+}
+
+func (s *FileScope) scopeFileLocked(path string) string {
+	if slices.Contains(s.InScope, path) {
+		return path
+	}
+	return matchingScopeFile(path, s.scopeFiles[s.factPath(path)])
+}
+
+// matchingScopeFile only compares candidates with the same logical file key.
+// For different spellings, confirm both still address the same filesystem
+// object before reusing the recorded observation.
+func matchingScopeFile(path string, observations []string) string {
+	if slices.Contains(observations, path) {
+		return path
+	}
+	if len(observations) == 0 {
+		return ""
+	}
+	requested, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	for _, observed := range observations {
+		if current, err := os.Stat(observed); err == nil && os.SameFile(requested, current) {
+			return observed
+		}
+	}
+	return ""
 }
 
 // emitScopeFacts emits Mangle facts for the current scope.
@@ -1036,17 +1082,7 @@ func (s *FileScope) GetCoreElement(ref string) *core.CodeElement {
 
 // GetCoreElementsByFile implements core.CodeScope.GetElementsByFile.
 func (s *FileScope) GetCoreElementsByFile(path string) []core.CodeElement {
-	absPath := s.fsPath(path)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	var result []CodeElement
-	for _, e := range s.Elements {
-		if e.File == absPath {
-			result = append(result, e)
-		}
-	}
-	return toCoreElements(result)
+	return toCoreElements(s.GetElementsByFile(path))
 }
 
 // GetActiveFile returns the currently active file.
