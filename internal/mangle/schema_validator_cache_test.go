@@ -17,7 +17,7 @@ func TestSchemaDeclCache_ReusesSchemasScan(t *testing.T) {
 	}
 
 	key := schemas
-	if _, _, ok := cachedSchemaDecls(key); !ok {
+	if _, ok := cachedSchemaDecls(key); !ok {
 		t.Fatalf("expected schemas scan to be cached")
 	}
 
@@ -64,7 +64,7 @@ func TestSchemaDeclCache_SchemasParseErrorReturnsWrapped(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected schemas parse error for unclosed Decl, got nil")
 	}
-	if _, _, ok := cachedSchemaDecls(bad); ok {
+	if _, ok := cachedSchemaDecls(bad); ok {
 		t.Fatalf("failed schemas scan must not be cached")
 	}
 	sv2 := NewSchemaValidator(bad, "")

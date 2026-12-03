@@ -268,3 +268,59 @@ func TestKernelValidation_LeadingCommentsPreserveFactValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestKernelValidation_QualifiedObservationPremises(t *testing.T) {
+	const schemas = "Decl feedback.number(Value) bound [/float64].\nDecl feedback_out(Text) bound [/string].\nDecl feedback_note(Text) bound [/string]."
+	kernel := setupMockKernel(t)
+	kernel.SetPolicy("")
+	kernel.SetSchemas(schemas)
+	validate := kernel.ValidateLearnedRule
+	for _, test := range []struct {
+		name, source, diagnostic string
+	}{
+		{"qualified premise", `feedback_out("active") :- feedback.number(1.25).`, ""},
+		{"comparison and literal", `feedback_out("active") :- feedback.number(X), X > 1.0, X != "literal.missing(y)".`, ""},
+		{"quoted premise argument", `feedback_out("active") :- feedback_note("literal.missing(y)").`, ""},
+		{"misqualified premise", `feedback_out("active") :- other.number(1.25).`, "undefined predicates: [other.number]"},
+		{"unqualified tail", `feedback_out("active") :- number(1.25).`, "undefined predicates: [number]"},
+		{"incorrect qualified arity", `feedback_out("active") :- feedback.number(1.25, 2.5).`, "arity mismatch: feedback.number has 2 args but schema declares 1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validate(test.source)
+			if test.diagnostic == "" && err != nil ||
+				test.diagnostic != "" && (err == nil || !strings.Contains(err.Error(), test.diagnostic)) {
+				t.Errorf("validation = %v, want diagnostic %q", err, test.diagnostic)
+			}
+		})
+	}
+}
+
+func TestKernelValidation_QualifiedObservationOverloads(t *testing.T) {
+	const unary = "Decl sample.measure(Value) bound [/number].\n"
+	const binary = "Decl sample.measure(Value, Other) bound [/number, /number].\n"
+	const fixtures = "Decl reported(Value) bound [/string].\n" +
+		"# Decl comment.fake(Value).\n" +
+		"reported(`inside a string\nDecl literal.fake(Value).\n`).\n"
+	for index, declarations := range []string{binary + unary, unary + binary} {
+		t.Run(fmt.Sprint(index), func(t *testing.T) {
+			schemas := fixtures + declarations
+			kernel := setupMockKernel(t)
+			kernel.SetPolicy("")
+			kernel.SetSchemas(schemas)
+			validate := kernel.ValidateLearnedRule
+			for _, candidate := range []struct{ body, diagnostic string }{
+				{"sample.measure(1)", ""},
+				{"sample.measure(1, 2)", ""},
+				{"sample.measure(1, 2, 3)", "sample.measure has 3 args but schema declares arities [1 2]"},
+				{"comment.fake(1)", "undefined predicates: [comment.fake]"},
+				{"literal.fake(1)", "undefined predicates: [literal.fake]"},
+			} {
+				err := validate(`reported("ok") :- ` + candidate.body + ".")
+				if candidate.diagnostic == "" && err != nil ||
+					candidate.diagnostic != "" && (err == nil || !strings.Contains(err.Error(), candidate.diagnostic)) {
+					t.Errorf("body %s: %v, want diagnostic %q", candidate.body, err, candidate.diagnostic)
+				}
+			}
+		})
+	}
+}

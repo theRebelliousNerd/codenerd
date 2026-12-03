@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
+	"codeberg.org/TauCeti/mangle-go/builtin"
 )
 
 // schemaDeclCache holds the schemas-derived portion of a validator inventory,
@@ -29,29 +31,27 @@ var schemaDeclCache = struct {
 const schemaDeclCacheMax = 16
 
 type schemaDeclCacheEntry struct {
-	preds   map[string]bool
-	arities map[string]int
+	preds     map[string]bool
+	arities   map[string]int
+	qualified map[string][]int
 }
 
-// cachedSchemaDecls returns a copy of the inventory scanned from schemasText.
-func cachedSchemaDecls(schemasText string) (map[string]bool, map[string]int, bool) {
+// cachedSchemaDecls returns a read-only inventory scanned from schemasText.
+func cachedSchemaDecls(schemasText string) (schemaDeclCacheEntry, bool) {
 	schemaDeclCache.Lock()
 	e, ok := schemaDeclCache.entries[schemasText]
 	schemaDeclCache.Unlock()
-	if !ok {
-		return nil, nil, false
-	}
-	return maps.Clone(e.preds), maps.Clone(e.arities), true
+	return e, ok
 }
 
 // storeSchemaDecls records a copy of the inventory scanned from schemasText.
-func storeSchemaDecls(schemasText string, preds map[string]bool, arities map[string]int) {
+func storeSchemaDecls(schemasText string, preds map[string]bool, arities map[string]int, qualified map[string][]int) {
 	schemaDeclCache.Lock()
 	defer schemaDeclCache.Unlock()
 	if len(schemaDeclCache.entries) >= schemaDeclCacheMax {
 		clear(schemaDeclCache.entries)
 	}
-	schemaDeclCache.entries[schemasText] = schemaDeclCacheEntry{preds: maps.Clone(preds), arities: maps.Clone(arities)}
+	schemaDeclCache.entries[schemasText] = schemaDeclCacheEntry{preds: maps.Clone(preds), arities: maps.Clone(arities), qualified: qualified}
 }
 
 // =============================================================================
@@ -70,7 +70,8 @@ func storeSchemaDecls(schemasText string, preds map[string]bool, arities map[str
 // SchemaValidator validates that rules only use declared predicates.
 type SchemaValidator struct {
 	declaredPredicates map[string]bool
-	predicateArities   map[string]int // Tracks expected arity for each predicate
+	predicateArities   map[string]int   // Last declaration for the name-only arity API.
+	qualifiedArities   map[string][]int // All declared arities; immutable after inventory construction.
 	schemasText        string
 	learnedText        string
 }
@@ -141,18 +142,20 @@ func (sv *SchemaValidator) LoadDeclaredPredicates() error {
 	// Parse schemas to extract declarations, reusing the process cache when the
 	// same constitution text was scanned before.
 	if sv.schemasText != "" {
-		if preds, arities, ok := cachedSchemaDecls(sv.schemasText); ok {
-			for p := range preds {
+		if cached, ok := cachedSchemaDecls(sv.schemasText); ok {
+			for p := range cached.preds {
 				sv.declaredPredicates[p] = true
 			}
-			for p, a := range arities {
+			for p, a := range cached.arities {
 				sv.predicateArities[p] = a
 			}
+			sv.qualifiedArities = cached.qualified
 		} else {
 			if err := sv.extractDeclsFromText(sv.schemasText); err != nil {
 				return fmt.Errorf("failed to parse schemas: %w", err)
 			}
-			storeSchemaDecls(sv.schemasText, sv.declaredPredicates, sv.predicateArities)
+			sv.inventoryQualifiedDecls(sv.schemasText)
+			storeSchemaDecls(sv.schemasText, sv.declaredPredicates, sv.predicateArities, sv.qualifiedArities)
 		}
 	}
 
@@ -188,6 +191,35 @@ func (sv *SchemaValidator) extractDeclsFromText(text string) error {
 	}
 
 	return nil
+}
+
+// inventoryQualifiedDecls reads declaration identities from the parser.
+// The candidate scan avoids parsing the ordinary unqualified schema again.
+func (sv *SchemaValidator) inventoryQualifiedDecls(text string) {
+	if !qualifiedDeclCandidate.MatchString(text) {
+		return
+	}
+	unit, err := ParseUnit(strings.NewReader(text))
+	if err != nil {
+		return // The legacy unqualified inventory and its diagnostics still apply.
+	}
+	arities := make(map[string][]int)
+	for _, decl := range unit.Decls {
+		predicate := decl.DeclaredAtom.Predicate
+		name := predicate.Symbol
+		if !strings.Contains(name, ".") {
+			continue
+		}
+		sv.declaredPredicates[name] = true
+		sv.predicateArities[name] = predicate.Arity
+		if !slices.Contains(arities[name], predicate.Arity) {
+			arities[name] = append(arities[name], predicate.Arity)
+		}
+	}
+	for _, values := range arities {
+		sort.Ints(values)
+	}
+	sv.qualifiedArities = arities
 }
 
 // balancedArgs returns the argument list starting at the open paren that
@@ -238,19 +270,41 @@ func (sv *SchemaValidator) ValidateRule(ruleText string) error {
 		return nil
 	}
 
-	// Extract all predicate calls from body
-	// Pattern: predicate_name(
-	matches := predicatePattern.FindAllStringSubmatch(body, -1)
-
 	var undefined []string
-	for _, match := range matches {
-		if len(match) > 1 {
-			predicate := match[1]
-			// Skip built-in predicates and operators
-			if sv.isBuiltin(predicate) {
-				continue
+	source := strings.TrimSpace(ruleText)
+	if !strings.HasSuffix(source, ".") {
+		source += "."
+	}
+	if unit, err := ParseUnit(strings.NewReader(source)); err == nil {
+		for _, clause := range unit.Clauses {
+			for _, premise := range clause.Premises {
+				for _, predicate := range premisePredicates(premise) {
+					name := predicate.Symbol
+					if _, known := builtin.Predicates[predicate]; known || sv.isBuiltin(name) {
+						continue
+					}
+					if !sv.declaredPredicates[name] {
+						undefined = append(undefined, name)
+						continue
+					}
+					// The qualified inventory uses the full lexical name.
+					// Keep ordinary premise arity checks in program analysis.
+					arities := sv.qualifiedArities[name]
+					if len(arities) > 0 && !slices.Contains(arities, predicate.Arity) {
+						if len(arities) == 1 {
+							return fmt.Errorf("arity mismatch: %s has %d args but schema declares %d", name, predicate.Arity, arities[0])
+						}
+						return fmt.Errorf("arity mismatch: %s has %d args but schema declares arities %v", name, predicate.Arity, arities)
+					}
+				}
 			}
-			if !sv.declaredPredicates[predicate] {
+		}
+	} else {
+		// Preserve the legacy diagnostics for incomplete or malformed
+		// source. Syntax admission remains the caller's responsibility.
+		for _, match := range predicatePattern.FindAllStringSubmatch(body, -1) {
+			predicate := match[1]
+			if !sv.isBuiltin(predicate) && !sv.declaredPredicates[predicate] {
 				undefined = append(undefined, predicate)
 			}
 		}
@@ -452,6 +506,8 @@ var forbiddenLearnedHeads = map[string]string{
 }
 
 var declHeadPattern = regexp.MustCompile(`(?m)^Decl\s+([a-z_][a-z0-9_]*)\s*\(`)
+
+var qualifiedDeclCandidate = regexp.MustCompile(`\bDecl\s+[a-z][a-zA-Z0-9_:]*\.`)
 
 var headPattern = regexp.MustCompile(`(?m)^([a-z_][a-z0-9_]*)\s*\(`)
 
