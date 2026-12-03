@@ -633,8 +633,6 @@ func detectLanguage(ext, path string) string {
 		return "sql"
 	case ".sh", ".bash", ".zsh":
 		return "shell"
-	case ".ps1":
-		return "powershell"
 	case ".yaml", ".yml":
 		return "yaml"
 	case ".json":

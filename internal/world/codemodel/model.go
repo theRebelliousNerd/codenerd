@@ -100,6 +100,7 @@ const (
 	LangLua        = "lua"
 	LangScala      = "scala"
 	LangR          = "r"
+	LangPowerShell = "powershell"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -116,7 +117,7 @@ func IsScriptLang(lang string) bool {
 // but without CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell:
 		return true
 	}
 	return false
@@ -351,6 +352,8 @@ func LanguageOf(path string) string {
 		return LangScala
 	case ".r":
 		return LangR
+	case ".ps1", ".psm1":
+		return LangPowerShell
 	}
 	return ""
 }
@@ -379,7 +382,7 @@ func Parse(path, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return ParseScript(path, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell:
 		return parseCompiled(path, src), true
 	case LangSQL:
 		return parseSQL(path, src), true
@@ -412,7 +415,7 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src, structure), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell:
 		return parseCompiled(path, src), true
 	case LangSQL:
 		return parseSQL(path, src), true

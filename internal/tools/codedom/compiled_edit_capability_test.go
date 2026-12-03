@@ -129,3 +129,16 @@ func TestRDeclarationModelRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
 	}
 }
+
+func TestPowerShellDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "function Prepare-Task {}\r\n"
+	ctx, path := writeElementFixture(t, "tasks.ps1", source)
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": path + ":Prepare-Task", "source": "function Preview-Task {}"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for powershell") {
+		t.Fatalf("expected read-only PowerShell declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
+	}
+}

@@ -29,6 +29,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tree-sitter-grammars/tree-sitter-lua v0.3.0
 	github.com/traefik/yaegi v0.16.1
+	github.com/wharflab/tree-sitter-powershell v0.38.1
 	github.com/ysmood/gson v0.7.3
 	go.uber.org/goleak v1.3.0
 	go.uber.org/zap v1.28.0

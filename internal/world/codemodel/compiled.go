@@ -21,6 +21,7 @@ import (
 	"github.com/smacker/go-tree-sitter/scala"
 	"github.com/smacker/go-tree-sitter/swift"
 	lua "github.com/tree-sitter-grammars/tree-sitter-lua/bindings/go"
+	powershell "github.com/wharflab/tree-sitter-powershell/bindings/go"
 )
 
 // A dialect describes a declaration node without resolving names. Descend
@@ -73,6 +74,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return scala.GetLanguage(), scalaDeclarations
 	case LangR:
 		return sitter.NewLanguage(rgrammar.Language()), rDeclarations
+	case LangPowerShell:
+		return sitter.NewLanguage(powershell.Language()), powerShellDeclarations
 	}
 	return nil, nil
 }
