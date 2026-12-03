@@ -28,7 +28,9 @@ func TestEvidence_DeleteRefusesWhenTheUsersDirectoryIsUnreadable(t *testing.T) {
 	reg, root := structWorkspace(t, evidenceFixture)
 	run(t, reg, "find_symbol", map[string]any{"name": "Build"}) // warm the index
 	app := filepath.Join(root, "app")
-	denyDirectoryEnumeration(t, app)
+	if _, local := denyDirectoryEnumeration(t, app); !local {
+		return
+	}
 	before := readText(t, filepath.Join(root, "lib/lib.go"))
 	err := runErr(reg, "delete_element", map[string]any{"path": "lib/lib.go", "ref": "lib.Build"})
 	if err == nil {
@@ -48,7 +50,10 @@ func TestEvidence_CallersOfReportsAnIncompleteObservation(t *testing.T) {
 	reg, root := structWorkspace(t, evidenceFixture)
 	run(t, reg, "callers_of", map[string]any{"symbol": "lib.Build"})
 	app := filepath.Join(root, "app")
-	restore := denyDirectoryEnumeration(t, app)
+	restore, local := denyDirectoryEnumeration(t, app)
+	if !local {
+		return
+	}
 	out := run(t, reg, "callers_of", map[string]any{"symbol": "lib.Build"})
 	if !strings.Contains(out, "app/app.go:5") {
 		t.Fatalf("the last observed call site is kept, not deleted:\n%s", out)
@@ -190,7 +195,9 @@ func TestEvidence_UnreferencedSymbolsQualifiesAnIncompleteAnswer(t *testing.T) {
 	reg, root := structWorkspace(t, evidenceFixture)
 	run(t, reg, "unreferenced_symbols", map[string]any{"path": "lib"})
 	app := filepath.Join(root, "app")
-	denyDirectoryEnumeration(t, app)
+	if _, local := denyDirectoryEnumeration(t, app); !local {
+		return
+	}
 	out := run(t, reg, "unreferenced_symbols", map[string]any{"path": "lib"})
 	if strings.Contains(out, "rows, complete") || !strings.Contains(out, "-- incomplete observation: 1 paths could not be observed: app (") {
 		t.Fatalf("unreferenced_symbols must not certify orphans it could not check:\n%s", out)

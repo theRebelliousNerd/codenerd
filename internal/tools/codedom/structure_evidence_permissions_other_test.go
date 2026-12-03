@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func denyDirectoryEnumeration(t *testing.T, path string) func() {
+func denyDirectoryEnumeration(t *testing.T, path string) (func(), bool) {
 	t.Helper()
 	info, err := os.Stat(path)
 	if err != nil {
@@ -30,5 +30,5 @@ func denyDirectoryEnumeration(t *testing.T, path string) func() {
 	} else if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("test directory enumeration did not fail with permission denied: %v", err)
 	}
-	return restore
+	return restore, true
 }
