@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -235,4 +236,35 @@ func TestKernelValidationGap_TOCTOU_ValidateLearnedRulesContent(t *testing.T) {
 
 	wg.Wait()
 	t.Log("KNOWN: TOCTOU risk is in file reading callers (e.g., healLearnedRules), not in validateLearnedRulesContent itself.")
+}
+
+func TestKernelValidation_LeadingCommentsPreserveFactValidation(t *testing.T) {
+	kernel := setupMockKernel(t)
+	kernel.SetPolicy("")
+	kernel.SetSchemas("Decl temperature(Sensor, Degrees).")
+	validate := kernel.ValidateLearnedRule
+	for _, test := range []struct {
+		name, source, diagnostic string
+	}{
+		{"allowed literal hash", `temperature("sensor #1", 20).`, ""},
+		{"wrong arity", `temperature("sensor #1").`, "arity"},
+		{"unknown fact", `humidity("sensor #1", 65).`, "undeclared predicate"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			direct := validate(test.source)
+			if test.diagnostic == "" && direct != nil ||
+				test.diagnostic != "" && (direct == nil || !strings.Contains(direct.Error(), test.diagnostic)) {
+				t.Fatalf("uncommented validation = %v, want diagnostic %q", direct, test.diagnostic)
+			}
+			commented := validate(" \t# the heading mentions :- and a literal \"\r\n\n# second heading\n  " + test.source)
+			if fmt.Sprint(commented) != fmt.Sprint(direct) {
+				t.Errorf("comment-prefixed validation = %v, uncommented = %v", commented, direct)
+			}
+		})
+	}
+	for _, empty := range []string{" \t\r\n", "# heading only", " \n# first\r\n\t# second"} {
+		if err := validate(empty); err != nil {
+			t.Errorf("blank or comment-only input %q: %v", empty, err)
+		}
+	}
 }

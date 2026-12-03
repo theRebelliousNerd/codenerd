@@ -281,7 +281,13 @@ func (sv *SchemaValidator) ValidateLearnedRule(ruleText string) error {
 // facts only assert into declared predicates (schema drift prevention).
 func (sv *SchemaValidator) ValidateLearnedRuleProtected(ruleText string, p LearnedHeadProtection) error {
 	trimmed := strings.TrimSpace(ruleText)
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+	// The lexer ends a hash comment at a newline. Skip only leading
+	// comment lines so hashes inside the statement remain literal.
+	for strings.HasPrefix(trimmed, "#") {
+		_, rest, _ := strings.Cut(trimmed, "\n")
+		trimmed = strings.TrimSpace(rest)
+	}
+	if trimmed == "" {
 		return nil
 	}
 
@@ -325,7 +331,7 @@ func (sv *SchemaValidator) ValidateLearnedRuleProtected(ruleText string, p Learn
 		}
 	}
 
-	return sv.ValidateRule(ruleText)
+	return sv.ValidateRule(trimmed)
 }
 
 // HotLoadRule validates a single rule via syntax parsing and schema checks.

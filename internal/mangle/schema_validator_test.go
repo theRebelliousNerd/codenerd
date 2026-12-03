@@ -1,6 +1,7 @@
 package mangle
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -626,3 +627,35 @@ Decl user_intent(ID, Category, Verb, Target, Constraint) bound [/string, /name, 
 // TODO: User request Extremes: Test massive rule sizes exceeding 50,000 characters.
 // TODO: State Conflicts: Test race conditions with concurrent calls to ValidateRule (read) and HotLoadRule or SetPredicateArity (write).
 // TODO: State Conflicts: Test phantom state across evaluations when instantiating, validating, and mutating state simultaneously.
+
+func TestSchemaValidator_LeadingCommentsPreserveFactValidation(t *testing.T) {
+	validator := NewSchemaValidator("Decl temperature(Sensor, Degrees).", "")
+	if err := validator.LoadDeclaredPredicates(); err != nil {
+		t.Fatal(err)
+	}
+	validate := validator.ValidateLearnedRule
+	for _, test := range []struct {
+		name, source, diagnostic string
+	}{
+		{"allowed literal hash", `temperature("sensor #1", 20).`, ""},
+		{"wrong arity", `temperature("sensor #1").`, "arity"},
+		{"unknown fact", `humidity("sensor #1", 65).`, "undeclared predicate"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			direct := validate(test.source)
+			if test.diagnostic == "" && direct != nil ||
+				test.diagnostic != "" && (direct == nil || !strings.Contains(direct.Error(), test.diagnostic)) {
+				t.Fatalf("uncommented validation = %v, want diagnostic %q", direct, test.diagnostic)
+			}
+			commented := validate(" \t# the heading mentions :- and a literal \"\r\n\n# second heading\n  " + test.source)
+			if fmt.Sprint(commented) != fmt.Sprint(direct) {
+				t.Errorf("comment-prefixed validation = %v, uncommented = %v", commented, direct)
+			}
+		})
+	}
+	for _, empty := range []string{" \t\r\n", "# heading only", " \n# first\r\n\t# second"} {
+		if err := validate(empty); err != nil {
+			t.Errorf("blank or comment-only input %q: %v", empty, err)
+		}
+	}
+}
