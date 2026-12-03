@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -117,5 +118,61 @@ derived_value(V, L) :- stored_value(V, L).
 	})
 	if !errors.Is(err, stop) || calls != 1 {
 		t.Errorf("structured callback stopped after %d calls with %v, want one call and the callback error", calls, err)
+	}
+}
+
+func TestQueryReturnsStructValues(t *testing.T) {
+	const program = `
+Decl stored_record(Label, Value) bound [/string, /any].
+Decl copied_record(Label, Value) bound [/string, /any].
+stored_record("record", {/field: ["text", /name]}).
+stored_record("empty record", {}).
+stored_record("empty string", "").
+copied_record(L, V) :- stored_record(L, V).
+`
+	k := newTracedKernel(t, program, nil)
+	want := map[string]string{
+		"record":       `{/field : ["text", /name]}`,
+		"empty record": "{}",
+		"empty string": "",
+	}
+	check := func(view string, rows []Fact) {
+		t.Helper()
+		got := make(map[string]string, len(rows))
+		for _, row := range rows {
+			if len(row.Args) != 2 {
+				t.Fatalf("%s returned unexpected fact %#v", view, row)
+			}
+			label, okLabel := row.Args[0].(string)
+			value, okValue := row.Args[1].(string)
+			if !okLabel || !okValue {
+				t.Fatalf("%s returned unexpected argument types %#v", view, row.Args)
+			}
+			got[label] = value
+		}
+		if len(rows) != len(want) || !maps.Equal(got, want) {
+			t.Errorf("%s returned %q, want %q", view, got, want)
+		}
+	}
+	all, err := k.QueryAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, predicate := range []string{"stored_record", "copied_record"} {
+		rows, err := k.Query(predicate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("Query "+predicate, rows)
+		var streamed []Fact
+		err = k.QueryCallback(predicate+"(L, V)", func(f Fact) error {
+			streamed = append(streamed, f)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("QueryCallback "+predicate, streamed)
+		check("QueryAll "+predicate, all[predicate])
 	}
 }

@@ -672,7 +672,7 @@ func baseTermToValue(term ast.BaseTerm) any {
 		case ast.Float64Type:
 			val, _ := t.Float64Value()
 			return val
-		case ast.ListShape, ast.MapShape, ast.PairShape, ast.TimeType, ast.DurationType:
+		case ast.ListShape, ast.MapShape, ast.PairShape, ast.StructShape, ast.TimeType, ast.DurationType:
 			// Composite constants keep their value in struct fields, not
 			// Symbol: reading Symbol yields "" and silently drops lists,
 			// maps, and times crossing the Facts boundary. String()
