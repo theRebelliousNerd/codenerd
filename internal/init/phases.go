@@ -58,20 +58,24 @@ func (p *phaseRunner) complete(string) {
 
 func (i *Initializer) runPhase0Migrations(runner *phaseRunner, result *InitResult) {
 	existingNerdDir := filepath.Join(i.config.Workspace, ".nerd")
-	if _, statErr := os.Stat(existingNerdDir); statErr == nil {
+	if _, statErr := os.Stat(existingNerdDir); !os.IsNotExist(statErr) {
 		runner.start("migration", "Checking database schemas...")
 		migrationResults, migErr := store.MigrateAllAgentDBs(existingNerdDir)
 		if migErr != nil {
-			result.Failures = append(result.Failures, fmt.Sprintf("Migration check failed: %v", migErr))
-		} else if len(migrationResults) > 0 {
-			for agentName, migResult := range migrationResults {
-				if migResult.MigrationsRun > 0 {
-					logging.Boot("Migrated %s: v%d → v%d (%d migrations, %d hashes backfilled)",
-						agentName, migResult.FromVersion, migResult.ToVersion,
-						migResult.MigrationsRun, migResult.HashesComputed)
-					fmt.Fprintf(i.output(), "   ✓ Migrated %s database schema (v%d → v%d)\n",
-						agentName, migResult.FromVersion, migResult.ToVersion)
-				}
+			result.Failures = append(result.Failures, fmt.Sprintf("Database migration failed: %v", migErr))
+		}
+		for agentName, migResult := range migrationResults {
+			// A result with a backup represents a verified migration, including stamp-only upgrades.
+			if migResult.BackupPath == "" {
+				continue
+			}
+			logging.Boot("Migrated %s: v%d → v%d (%d migrations, %d hashes backfilled)",
+				agentName, migResult.FromVersion, migResult.ToVersion,
+				migResult.MigrationsRun, migResult.HashesComputed)
+			fmt.Fprintf(i.output(), "   ✓ Migrated %s database schema (v%d → v%d)\n",
+				agentName, migResult.FromVersion, migResult.ToVersion)
+			for _, warning := range migResult.Warnings {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("Shard %s migration: %s", agentName, warning))
 			}
 		}
 		runner.complete("migration")

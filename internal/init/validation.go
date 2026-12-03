@@ -102,7 +102,7 @@ var RequiredTables = []string{
 const MinAtomCount = 5
 
 // CurrentSchemaVersion is the expected schema version.
-const CurrentSchemaVersion = 4
+const CurrentSchemaVersion = store.CurrentSchemaVersion
 
 // ValidateAgentDB validates a single agent knowledge database.
 func ValidateAgentDB(dbPath string) (*ValidationResult, error) {
@@ -142,7 +142,7 @@ func ValidateAgentDB(dbPath string) (*ValidationResult, error) {
 	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileReadOnly)
 
 	// Check schema version
-	result.SchemaVersion = getSchemaVersion(db)
+	result.SchemaVersion = store.GetSchemaVersion(db)
 	if result.SchemaVersion < CurrentSchemaVersion {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("Schema version %d is behind current version %d", result.SchemaVersion, CurrentSchemaVersion))
 	}
@@ -275,19 +275,6 @@ func extractAgentName(dbPath string) string {
 	base := filepath.Base(dbPath)
 	name := strings.TrimSuffix(base, "_knowledge.db")
 	return name
-}
-
-func getSchemaVersion(db *sql.DB) int {
-	// Try schema_versions table first
-	if tableExists(db, "schema_versions") {
-		var version int
-		if err := db.QueryRow("SELECT version FROM schema_versions ORDER BY applied_at DESC LIMIT 1").Scan(&version); err == nil {
-			return version
-		}
-	}
-
-	// Infer from table structure
-	return store.GetSchemaVersion(db)
 }
 
 func tableExists(db *sql.DB, table string) bool {

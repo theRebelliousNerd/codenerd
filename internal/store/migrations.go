@@ -797,6 +797,7 @@ func CheckMigrationNeeded(dbPath string) (bool, int, error) {
 }
 
 // MigrateAllAgentDBs migrates all agent knowledge databases in the shards directory.
+// Shard failures are returned together with the results of completed migrations.
 func MigrateAllAgentDBs(nerdDir string) (map[string]*MigrationResult, error) {
 	timer := logging.StartTimer(logging.CategoryStore, "MigrateAllAgentDBs")
 	defer timer.Stop()
@@ -821,7 +822,7 @@ func MigrateAllAgentDBs(nerdDir string) (map[string]*MigrationResult, error) {
 
 	migratedCount := 0
 	skippedCount := 0
-	failedCount := 0
+	var failures []error
 
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -847,7 +848,7 @@ func MigrateAllAgentDBs(nerdDir string) (map[string]*MigrationResult, error) {
 		needed, currentVersion, err := CheckMigrationNeeded(dbPath)
 		if err != nil {
 			logging.Get(logging.CategoryStore).Warn("Failed to check migration for %s: %v", name, err)
-			failedCount++
+			failures = append(failures, fmt.Errorf("inspect shard %s: %w", agentName, err))
 			continue
 		}
 
@@ -862,21 +863,30 @@ func MigrateAllAgentDBs(nerdDir string) (map[string]*MigrationResult, error) {
 		result, err := MigrateKnowledgeDB(dbPath)
 		if err != nil {
 			logging.Get(logging.CategoryStore).Error("Migration failed for %s: %v", agentName, err)
+			_, persistedVersion, readErr := CheckMigrationNeeded(dbPath)
+			if readErr != nil {
+				err = errors.Join(err, fmt.Errorf("inspect schema after failed migration: %w", readErr))
+			}
+			failure := fmt.Errorf("migrate shard %s: %w", agentName, err)
+			failures = append(failures, failure)
 			results[agentName] = &MigrationResult{
 				FromVersion: currentVersion,
-				ToVersion:   CurrentSchemaVersion,
-				Warnings:    []string{fmt.Sprintf("Migration failed: %v", err)},
+				ToVersion:   persistedVersion,
+				Warnings:    []string{failure.Error()},
 			}
-			failedCount++
 			continue
 		}
 
 		results[agentName] = result
-		migratedCount++
+		if result.ToVersion > result.FromVersion {
+			migratedCount++
+		} else {
+			skippedCount++
+		}
 	}
 
 	logging.Store("Agent DB migration scan complete: migrated=%d, skipped=%d, failed=%d",
-		migratedCount, skippedCount, failedCount)
+		migratedCount, skippedCount, len(failures))
 
-	return results, nil
+	return results, errors.Join(failures...)
 }
