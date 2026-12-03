@@ -2,9 +2,11 @@ package session
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/observation"
 	"codenerd/internal/perception"
 	"codenerd/internal/types"
 )
@@ -21,10 +23,11 @@ import (
 //     /failed; the reason is the kernel's (missing evidence, owed gates) or
 //     the turn's error.
 //   - correction_pattern(what was rejected, how it was repaired): a write a
-//     validator rejected that a later write replaced before the turn closed
-//     (its effect closure is superseded, effect closure in tool_effects.go).
+//     validator rejected and the paths a later verified write demonstrably
+//     repaired. Policy closure alone also allows independent replacement.
 //   - success_pattern(task, how): the kernel verified a turn that had been
-//     corrected on the way. A verified turn with nothing corrected teaches
+//     corrected on the way. Partial repairs do not count as whole writes.
+//     A verified turn with nothing corrected teaches
 //     nothing new and records nothing.
 //
 // A persona whose profile disables learning (enable_learning) records
@@ -89,7 +92,7 @@ func (e *Executor) recordShardLearnings(verb, task string, outcome types.MangleA
 	if saver == nil || persona == "" || !e.learningAllowed(persona) {
 		return
 	}
-	lessons := turnLessons(verb, task, outcome, result)
+	lessons := e.turnLessons(verb, task, outcome, result)
 	if len(lessons) == 0 {
 		return
 	}
@@ -98,21 +101,96 @@ func (e *Executor) recordShardLearnings(verb, task string, outcome types.MangleA
 	}
 }
 
+// repairEvidence indexes a host-observed transition selected by closure.
+// The file read at persistence is a separate check that the evidence still
+// describes readable bytes, including when the closure could not read a path.
+type repairEvidence struct {
+	effect           ResourceEffect
+	previousSeq      int
+	checked, matches bool
+}
+
+func currentVerifiedRepairs(receipts []ToolEffectReceipt) map[string]repairEvidence {
+	current := make(map[string]repairEvidence)
+	latest := make(map[string]int)
+	// Receipts are appended in write order. Even an unknown intervening
+	// effect breaks a direct link between a rejection and verified repair.
+	for _, r := range receipts {
+		verified := r.HandlerError == "" && r.Validation.State == types.ToolValidationVerified &&
+			r.Closure != nil && (r.Closure.State == observation.ClosureSettled || r.Closure.State == observation.ClosureOwed)
+		for _, effect := range r.Effects {
+			if effect.State == EffectUnchanged {
+				continue
+			}
+			previous := latest[effect.Path]
+			latest[effect.Path] = r.Seq
+			delete(current, effect.Path)
+			if !verified || previous == 0 || previous >= r.Seq || !measuredChange(effect) {
+				continue
+			}
+			// Closure.Current is sorted and includes unknown effects, too.
+			if _, isCurrent := slices.BinarySearch(r.Closure.Current, effect.Path); isCurrent {
+				current[effect.Path] = repairEvidence{effect: effect, previousSeq: previous}
+			}
+		}
+	}
+	return current
+}
+
+func measuredChange(effect ResourceEffect) bool {
+	return effect.State == EffectChanged && effect.Before != "" && effect.After != "" && effect.Before != effect.After
+}
+
 // turnLessons lists what a finished turn taught (see the file comment).
-func turnLessons(verb, task string, outcome types.MangleAtom, result *ExecutionResult) []types.ShardLearning {
+func (e *Executor) turnLessons(verb, task string, outcome types.MangleAtom, result *ExecutionResult) []types.ShardLearning {
 	what := strings.TrimSpace(verb + ": " + firstLine(task))
 	var out []types.ShardLearning
+	var current map[string]repairEvidence
+	var workspace string
 	corrections := 0
 	for _, r := range result.ToolReceipts {
-		if r.Validation.State != types.ToolValidationRejected || r.Closure == nil || r.Closure.State != "superseded" {
+		if r.Validation.State != types.ToolValidationRejected || r.Closure == nil ||
+			(r.Closure.State != observation.ClosureSuperseded && r.Closure.State != observation.ClosureOwed) {
 			continue
 		}
-		corrections++
-		rejected := fmt.Sprintf("%s wrote %s and validation rejected it", r.Tool, strings.Join(r.ChangedPaths(), ", "))
+		if current == nil {
+			current = currentVerifiedRepairs(result.ToolReceipts)
+			workspace = e.workspaceForVerification()
+		}
+		var paths []string
+		complete := true
+		for _, effect := range r.Effects {
+			if effect.State == EffectUnchanged {
+				continue
+			}
+			repair, ok := current[effect.Path]
+			if !measuredChange(effect) || !ok || repair.previousSeq != r.Seq || repair.effect.Before != effect.After {
+				complete = false
+				continue
+			}
+			if !repair.checked {
+				now, readable := contentIdentity(turnFilePath(workspace, effect.Path))
+				repair.checked = true
+				repair.matches = readable && now == repair.effect.After
+				current[effect.Path] = repair
+			}
+			if !repair.matches {
+				complete = false
+				continue
+			}
+			paths = append(paths, effect.Path)
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		if complete {
+			corrections++
+		}
+		rejected := fmt.Sprintf("%s wrote %s and validation rejected the call", r.Tool, strings.Join(paths, ", "))
 		if reason := strings.TrimSpace(r.Validation.Reason); reason != "" {
 			rejected += ": " + reason
 		}
-		out = append(out, types.ShardLearning{FactPredicate: "correction_pattern", FactArgs: []any{rejected, "a later write replaced it before the turn closed"}, Confidence: 1})
+		out = append(out, types.ShardLearning{FactPredicate: "correction_pattern", FactArgs: []any{rejected, "later verified writes replaced the rejected bytes on those paths"}, Confidence: 1})
 	}
 	switch outcome {
 	case "/hollow", "/failed":
