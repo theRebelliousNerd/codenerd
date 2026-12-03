@@ -2,6 +2,7 @@ package perception
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"codenerd/internal/broker"
@@ -38,7 +39,7 @@ func TestEveryProviderReturnsAMeteredClient(t *testing.T) {
 			cfg := &ProviderConfig{
 				Provider: provider,
 				APIKey:   "test-key-not-used-for-network",
-				Model:    "test-model",
+				Model:    testCompatModel(provider),
 			}
 			if provider == ProviderOllama {
 				cfg.Ollama = &config.OllamaLLMConfig{Model: "test-model"}
@@ -46,7 +47,7 @@ func TestEveryProviderReturnsAMeteredClient(t *testing.T) {
 
 			client, err := NewClientFromConfig(cfg)
 			if err != nil {
-				t.Skipf("provider %s could not be constructed in this environment: %v", provider, err)
+				t.Fatalf("construct %s from the metering fixture: %v", provider, err)
 			}
 			if client == nil {
 				t.Fatalf("NewClientFromConfig(%s) returned a nil client and a nil error", provider)
@@ -56,9 +57,31 @@ func TestEveryProviderReturnsAMeteredClient(t *testing.T) {
 					"reach the ledger and would not appear in any receipt", provider)
 			}
 			// The wrapper must not have swallowed the concrete client.
-			if broker.Base(client) == nil {
-				t.Errorf("provider %s: broker.Base returned nil, so concrete-type checks downstream "+
+			base := broker.Base(client)
+			if base == nil {
+				t.Fatalf("provider %s: broker.Base returned nil, so concrete-type checks downstream "+
 					"cannot reach the provider client", provider)
+			}
+			if provider == ProviderMeta {
+				meta, ok := base.(*OpenAICompatClient)
+				if !ok || meta.vendor != ProviderMeta || meta.GetModel() != metaContributorModel {
+					t.Fatalf("Meta metered client did not retain its configured contributor model (base %T)", base)
+				}
+				for _, tc := range []struct {
+					name, model, diagnostic string
+				}{
+					{name: "missing_model", diagnostic: "no model configured"},
+					{name: "unsupported_model", model: "test-model", diagnostic: "not the contributor tier"},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						invalid := *cfg
+						invalid.Model = tc.model
+						client, err := NewClientFromConfig(&invalid)
+						if client != nil || err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+							t.Fatalf("invalid Meta model %q returned %T, %v", tc.model, client, err)
+						}
+					})
+				}
 			}
 		})
 	}
