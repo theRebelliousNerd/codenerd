@@ -23,6 +23,7 @@ import (
 	"codenerd/internal/config"
 	"codenerd/internal/core"
 	jitconfig "codenerd/internal/jit/config"
+	"codenerd/internal/tools"
 	"codenerd/internal/types"
 )
 
@@ -509,7 +510,12 @@ func (m *generatedProcessLLM) CompleteWithToolResults(ctx context.Context, _ str
 }
 
 func TestGeneratedFactoryNormalBootProcessDurableLearning(t *testing.T) {
-	workspace := t.TempDir()
+	// Boot canonicalizes the workspace. Serialize the fixture identity with
+	// the same path spelling, including on hosts with short temp paths.
+	workspace, err := tools.CanonicalWorkspaceRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	identity := installGeneratedSystemFixture(t, workspace)
 	request := generatedSystemRequest(t, workspace, identity, "")
 	args, err := request.Args()
@@ -548,6 +554,14 @@ func TestGeneratedFactoryNormalBootProcessDurableLearning(t *testing.T) {
 	if cortex.generatedExecutor == nil || cortex.SessionExecutor == nil || cortex.JITCompiler == nil {
 		t.Fatal("normal boot did not own generated/JIT/session route")
 	}
+	registry := cortex.VirtualStore.GetToolRegistry()
+	if registry == nil {
+		t.Fatal("normal boot did not hydrate the generated tool registry")
+	}
+	restored, err := registry.GeneratedToolIdentity(identity.Name)
+	if err != nil || restored != identity {
+		t.Fatalf("restored fixture identity = %+v, want %+v: %v", restored, identity, err)
+	}
 	cortex.SessionExecutor.SetAgentConfig(&jitconfig.EffectiveAgentRuntimeConfig{IdentityPrompt: "Run the explicitly admitted generated fixture.", IntentVerb: "/analyze", Persona: "reviewer", AllowedTools: []string{generatedSystemFixtureName}, Policies: []string{"policy/constitution.mg"}})
 	for _, fact := range []core.Fact{
 		{Predicate: "permitted_action", Args: []any{request.AuthorizationID, request.Action, request.Target, request.CanonicalArgs, time.Now().Unix()}},
@@ -560,7 +574,7 @@ func TestGeneratedFactoryNormalBootProcessDurableLearning(t *testing.T) {
 	}
 	ctx := types.WithGeneratedCallScope(context.Background(), "real-boot")
 	result, err := cortex.SessionExecutor.Process(ctx, "Analyze through the explicitly admitted generated fixture.")
-	if err != nil || result == nil || result.Error != nil || result.ToolCallsExecuted != 1 {
+	if err != nil || result == nil || result.Error != nil || result.ToolCallsExecuted != 1 || result.SuccessfulToolCalls != 1 {
 		t.Fatalf("Process result=%+v err=%v", result, err)
 	}
 	data, err := os.ReadFile(request.Target)

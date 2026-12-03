@@ -20,6 +20,7 @@ import (
 	"codenerd/internal/perception"
 	"codenerd/internal/sessionlog"
 	"codenerd/internal/system"
+	"codenerd/internal/tools"
 	"codenerd/internal/types"
 )
 
@@ -213,7 +214,12 @@ func assertGeneratedPermission(t *testing.T, kernel core.Kernel, callID string, 
 func TestExecutor_Process_RealGeneratedBinaryFeedbackRoundTrip(t *testing.T) {
 	// Cortex installs the process-wide transcript store. Run this fixture
 	// without parallel tests that could start their own agents in that store.
-	workspace := t.TempDir()
+	// Boot canonicalizes the workspace. Serialize the fixture identity with
+	// the same path spelling, including on hosts with short temp paths.
+	workspace, err := tools.CanonicalWorkspaceRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	previousStore := sessionlog.Current()
 	t.Cleanup(func() { sessionlog.Install(previousStore) })
 	identity := installSessionGeneratedFixture(t, workspace)
@@ -239,6 +245,14 @@ func TestExecutor_Process_RealGeneratedBinaryFeedbackRoundTrip(t *testing.T) {
 	if cortex.SessionExecutor == nil || cortex.JITCompiler == nil || cortex.VirtualStore == nil {
 		t.Fatal("normal boot did not wire the JIT/session/generated execution route")
 	}
+	registry := cortex.VirtualStore.GetToolRegistry()
+	if registry == nil {
+		t.Fatal("normal boot did not hydrate the generated tool registry")
+	}
+	restored, err := registry.GeneratedToolIdentity(identity.Name)
+	if err != nil || restored != identity {
+		t.Fatalf("restored fixture identity = %+v, want %+v: %v", restored, identity, err)
+	}
 	cortex.SessionExecutor.SetAgentConfig(&jitconfig.EffectiveAgentRuntimeConfig{
 		IdentityPrompt: "Run the explicitly admitted generated fixture.",
 		IntentVerb:     "/analyze",
@@ -257,7 +271,7 @@ func TestExecutor_Process_RealGeneratedBinaryFeedbackRoundTrip(t *testing.T) {
 	model.setCall(callID, args)
 	ctx := types.WithGeneratedCallScope(context.Background(), request.ScopeID)
 	result, err := cortex.SessionExecutor.ProcessWithIntent(ctx, "Write through the admitted generated fixture.", &perception.Intent{Verb: "/analyze", Category: "/query"})
-	if err != nil || result == nil || result.Error != nil || result.ToolCallsExecuted != 1 {
+	if err != nil || result == nil || result.Error != nil || result.ToolCallsExecuted != 1 || result.SuccessfulToolCalls != 1 {
 		t.Fatalf("successful Process result=%+v err=%v", result, err)
 	}
 	model.mu.Lock()

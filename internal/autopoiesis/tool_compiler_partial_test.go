@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"runtime"
 	"testing"
 )
 
@@ -20,6 +21,9 @@ func TestToolCompiler_WrapperKeepsAPartialResultReturnedWithAnError(t *testing.T
 	}
 	cfg := DefaultOuroborosConfig(t.TempDir())
 	cfg.WorkspaceRoot = ""
+	// Execute the fixture on this host with the native target filename.
+	cfg.TargetOS = runtime.GOOS
+	cfg.TargetArch = runtime.GOARCH
 	tc := NewToolCompiler(cfg)
 	res, err := tc.Compile(context.Background(), &GeneratedTool{
 		Name: "partial_tool",
