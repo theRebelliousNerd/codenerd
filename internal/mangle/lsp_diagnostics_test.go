@@ -99,3 +99,35 @@ func TestLSPDiagnosticsFramesClearWithFixedDocument(t *testing.T) {
 	_, err := readLSPFrame(frames)
 	require.ErrorIs(t, err, io.EOF)
 }
+
+func TestLSPIdenticalEditorOpenKeepsRecoveredSymbolsAndDiagnostics(t *testing.T) {
+	const uri = "file:///policy.mg"
+	const alias = "file://localhost/policy.mg"
+	const text = "Decl live(X).\nlive(/item).\nunfinished(X) :-"
+	s := NewLSPServer(nil)
+	s.indexWorkspaceDocument(uri, text)
+	workspaceEntry := s.documents[uri]
+	require.NotEmpty(t, s.GetDefinitions("live"))
+	require.NotEmpty(t, s.GetDiagnostics(uri), "successful prefix recovery must not clear the full-document error")
+
+	open := lspRequest("textDocument/didOpen", fmt.Sprintf(
+		`{"textDocument":{"uri":%q,"version":0,"text":%q}}`, alias, text))
+	require.True(t, s.handleDocumentNotification(open))
+	require.Same(t, workspaceEntry, s.documents[uri])
+	require.True(t, workspaceEntry.editorOpen)
+	require.Equal(t, 0, workspaceEntry.Version)
+	s.indexWorkspaceDocument(uri, "Decl obsolete().")
+	require.Same(t, workspaceEntry, s.documents[uri], "index refresh must not overwrite an editor-owned document")
+	require.Empty(t, s.GetDefinitions("obsolete"))
+
+	change := lspRequest("textDocument/didChange", fmt.Sprintf(
+		`{"textDocument":{"uri":%q,"version":1},"contentChanges":[{"text":%q}]}`, uri, "Decl fixed(X).\nfixed(/item)."))
+	require.True(t, s.handleDocumentNotification(change))
+	require.Empty(t, s.GetDiagnostics(alias))
+	require.Empty(t, s.GetDefinitions("live"))
+	require.NotEmpty(t, s.GetDefinitions("fixed"))
+	closeDoc := lspRequest("textDocument/didClose", fmt.Sprintf(`{"textDocument":{"uri":%q}}`, alias))
+	require.True(t, s.handleDocumentNotification(closeDoc))
+	require.Empty(t, s.GetDefinitions("fixed"))
+	require.False(t, s.handleDocumentNotification(change))
+}
