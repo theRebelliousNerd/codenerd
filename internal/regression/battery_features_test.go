@@ -646,13 +646,25 @@ func TestConcurrentSaveRetainsEachRun(t *testing.T) {
 }
 
 func TestRunBattery_CancelledRunningTaskIsSkipped(t *testing.T) {
-	skipOnWindows(t)
 	ws := t.TempDir()
+	marker := filepath.Join(ws, "marker")
+	opts := RunOptions{Workdir: ws}
+	command := "printf started > marker; exec sleep 10"
+	timeoutSeconds, expectedExit := 15, -1
+	startupWait, canceledWait := 5*time.Second, 5*time.Second
+	if runtime.GOOS == "windows" {
+		// PowerShell's .NET APIs receive the absolute marker path directly.
+		opts.Env = []string{"CODENERD_REGRESSION_TEST_MARKER=" + marker}
+		command = "[IO.File]::WriteAllText($env:CODENERD_REGRESSION_TEST_MARKER, 'started'); Start-Sleep -Seconds 15"
+		// A Windows Process.Kill exits with code 1. If the runner treats
+		// this as an ordinary exit, the canceled task appears to pass.
+		timeoutSeconds, expectedExit = 20, 1
+		startupWait, canceledWait = 10*time.Second, 7*time.Second
+	}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	battery := &Battery{Tasks: []Task{
-		{ID: "running", Command: "printf started > marker; exec sleep 10", TimeoutSec: 15, ExpectExit: intPtr(-1)},
-		{ID: "after", Command: "echo must not run", TimeoutSec: 15},
+		{ID: "running", Command: command, TimeoutSec: timeoutSeconds, ExpectExit: intPtr(expectedExit)},
+		{ID: "after", Command: "echo must not run", TimeoutSec: timeoutSeconds},
 	}}
 	type outcome struct {
 		summary Summary
@@ -660,11 +672,16 @@ func TestRunBattery_CancelledRunningTaskIsSkipped(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		summary, err := RunBatteryWithOptions(ctx, battery, RunOptions{Workdir: ws})
+		defer close(done)
+		summary, err := RunBatteryWithOptions(ctx, battery, opts)
 		done <- outcome{summary, err}
 	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done // Join the runner before the temp directory cleanup.
+	})
 
-	deadline := time.NewTimer(5 * time.Second)
+	deadline := time.NewTimer(startupWait)
 	defer deadline.Stop()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
@@ -676,7 +693,7 @@ watch:
 		case <-deadline.C:
 			t.Fatal("fixture did not start")
 		case <-ticker.C:
-			if raw, err := os.ReadFile(filepath.Join(ws, "marker")); err == nil && string(raw) == "started" {
+			if raw, err := os.ReadFile(marker); err == nil && string(raw) == "started" {
 				cancel()
 				break watch
 			}
@@ -686,16 +703,26 @@ watch:
 	case result := <-done:
 		s := result.summary
 		if result.err != nil || s.Passed != 0 || s.Failed != 0 || s.Skipped != 2 ||
-			len(s.Results) != 2 || s.Results[0].TimedOut || !strings.Contains(s.Results[0].Error, "context canceled") {
+			len(s.Results) != 2 || !s.Results[0].Skipped || !s.Results[1].Skipped ||
+			s.Results[0].TimedOut || s.Results[0].ExitCode != -1 || !strings.Contains(s.Results[0].Error, "context canceled") {
 			t.Fatalf("canceled running battery = %+v, err = %v", s, result.err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(canceledWait):
 		t.Fatal("canceled fixture did not finish")
+	}
+
+	if runtime.GOOS == "windows" {
+		ordinary := &Battery{Tasks: []Task{
+			{ID: "ordinary", Command: "exit 1", TimeoutSec: timeoutSeconds, ExpectExit: intPtr(expectedExit)},
+		}}
+		s, err := RunBatteryWithOptions(t.Context(), ordinary, opts)
+		if err != nil || s.Passed != 1 || len(s.Results) != 1 || s.Results[0].ExitCode != 1 {
+			t.Fatalf("ordinary PowerShell exit 1 = %+v, err = %v", s, err)
+		}
 	}
 }
 
 func TestRunBattery_RejectsUnrepresentableTimeout(t *testing.T) {
-	skipOnWindows(t)
 	seconds := int64(math.MaxInt64)/int64(time.Second) + 1
 	if int64(int(seconds)) != seconds {
 		t.Skip("the native int cannot represent an overflowing seconds value")
