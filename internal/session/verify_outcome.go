@@ -1,12 +1,16 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"reflect"
 	"time"
 
+	"codenerd/internal/build"
+	"codenerd/internal/gates"
 	"codenerd/internal/ownerstop"
 	"codenerd/internal/processutil"
 )
@@ -77,10 +81,33 @@ func runVerificationProcess(ctx context.Context, dir string, env []string, name 
 	cmd.Env = env
 	out, err := processutil.CombinedOutputContext(ctx, cmd)
 	var exitErr *exec.ExitError
-	if err != nil && (!errors.As(err, &exitErr) || !exitErr.Exited()) {
-		err = &verificationProcessError{err}
+	if err == nil {
+		return out, nil
+	}
+	if !errors.As(err, &exitErr) || !exitErr.Exited() {
+		return out, &verificationProcessError{err}
+	}
+	if name == "go" && len(args) != 0 && unexplainedGoVerificationExit(args[0], dir, out) {
+		// LookPath can find an executable named go that is not Go. Use the
+		// exact path that just ran; an identity probe on this exceptional
+		// path leaves normal results and injected runners untouched.
+		if probeErr := build.ProbeGoExecutable(ctx, cmd.Path); probeErr != nil {
+			return out, &verificationProcessError{fmt.Errorf("selected Go executable is unusable: %w", probeErr)}
+		}
 	}
 	return out, err
+}
+
+func unexplainedGoVerificationExit(verb, dir string, out []byte) bool {
+	switch verb {
+	case "build":
+		return len(gates.ParseGoDiagnostics(dir, string(out))) == 0
+	case "test":
+		// Normal go test -json emits an action-bearing event even for
+		// compile or setup failures. Plain startup output warrants a probe.
+		return !bytes.Contains(out, []byte(`"Action":`))
+	}
+	return false
 }
 
 type verificationProcessError struct{ error }

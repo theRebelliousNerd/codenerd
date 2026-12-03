@@ -178,6 +178,11 @@ func (e *Executor) syncBuildGateFacts(ctx context.Context, turn types.MangleAtom
 		outcome = "/passing"
 	case VerifyFailed:
 		outcome = "/failing"
+	case VerifySkipped:
+		if !result.BuildCheck.deferredToTests {
+			return
+		}
+		outcome = "/test_only"
 	default:
 		return
 	}
@@ -185,7 +190,7 @@ func (e *Executor) syncBuildGateFacts(ctx context.Context, turn types.MangleAtom
 		Predicate: "turn_build_measured",
 		Args:      []any{turn, outcome},
 	})
-	if outcome == "/passing" {
+	if outcome != "/failing" {
 		return
 	}
 	workspace := e.workspaceForVerification()

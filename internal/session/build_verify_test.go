@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -155,7 +156,7 @@ func TestVerifyAndRepairBuild_FixCompilesOnlyWrittenPackages(t *testing.T) {
 	}
 }
 
-func TestVerifyAndRepairBuild_TestOnlyGoPackagePasses(t *testing.T) {
+func TestVerifyAndRepairBuild_TestOnlyGoPackageDoesNotClaimExecution(t *testing.T) {
 	e, result := verifyGateExecutor(t)
 	ws := e.config.WorkspaceRoot
 	for path, text := range map[string]string{
@@ -175,7 +176,50 @@ func TestVerifyAndRepairBuild_TestOnlyGoPackagePasses(t *testing.T) {
 	if _, _, err := e.verifyAndRepairBuild(context.Background(), nil, "", nil, nil, nil, nil, result); err != nil {
 		t.Fatalf("test-only package failed build gate: %v", err)
 	}
-	if !result.BuildCheck.Ran || !result.BuildCheck.OK || result.BuildCheck.Verdict() != VerifyPassed {
-		t.Fatalf("BuildCheck = %+v, want Passed", result.BuildCheck)
+	if result.BuildCheck.Ran || result.BuildCheck.OK || result.BuildCheck.Verdict() != VerifySkipped || len(result.BuildCheck.Command) != 0 {
+		t.Fatalf("BuildCheck = %+v, want skipped and no executed command", result.BuildCheck)
+	}
+	receipt := observedReturn("coder", "buildscope", result).Build
+	if receipt == nil || receipt.Ran || receipt.OK || receipt.Outcome != string(VerifySkipped) ||
+		!strings.Contains(receipt.Detail, "test") {
+		t.Fatalf("observed build = %+v, want skipped with test ownership", receipt)
+	}
+	t.Run("real test gate compiles test-only package", func(t *testing.T) {
+		got, _ := gateTests(t.Context(), ws, result, false)
+		if !got.Ran || !got.OK || got.Verdict() != VerifyPassed {
+			t.Fatalf("test gate did not compile and run the package: %+v", got)
+		}
+	})
+}
+
+func TestVerificationDoesNotAttributeNonGoExecutableExitToWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a native shell script as a PATH collision fixture")
+	}
+	ws := t.TempDir()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module verifyprobe\n\ngo 1.21\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\nfunc main() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nprintf 'Go: Unknown option: %s\\n' \"$1\" >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	build := verifyBuild(t.Context(), ws, nil, ".")
+	if !build.Ran || build.OK || build.Verdict() != VerifyIndeterminate ||
+		!strings.Contains(build.Reason, "Go executable") {
+		t.Errorf("build = %+v, want unusable toolchain with no workspace verdict", build)
+	}
+	receipt := observedReturn("coder", "verifyprobe", &ExecutionResult{BuildCheck: build}).Build
+	if receipt == nil || !strings.Contains(receipt.Detail, "Go executable") {
+		t.Errorf("observed build did not identify toolchain failure: %+v", receipt)
+	}
+	tests := verifyTests(t.Context(), ws, []string{"."})
+	if !tests.Ran || tests.OK || tests.Verdict() != VerifyIndeterminate ||
+		!strings.Contains(tests.Reason, "Go executable") {
+		t.Errorf("tests = %+v, want unusable toolchain with no workspace verdict", tests)
 	}
 }

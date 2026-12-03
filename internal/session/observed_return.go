@@ -90,13 +90,18 @@ func observedReturn(agent, task string, res *ExecutionResult) observation.Return
 	out.Effects = projectReceipts(res.ToolReceipts)
 
 	if res.BuildCheck.Ran || res.BuildCheck.OK || res.BuildCheck.Output != "" || res.BuildCheck.Outcome != "" {
+		detail := firstLine(res.BuildCheck.Output)
+		if reason := firstLine(res.BuildCheck.Reason); reason != "" &&
+			(detail == "" || res.BuildCheck.Verdict() == VerifyIndeterminate) {
+			detail = reason
+		}
 		out.Build = &observation.Verification{
 			Kind:    "build",
 			Source:  observation.SourceObserved,
 			Ran:     res.BuildCheck.Ran,
 			OK:      res.BuildCheck.OK,
 			Outcome: string(res.BuildCheck.Verdict()),
-			Detail:  firstLine(res.BuildCheck.Output),
+			Detail:  detail,
 		}
 	}
 	// The observed suite is the turn's own run and the importer run

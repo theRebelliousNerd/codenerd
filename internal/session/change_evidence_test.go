@@ -518,3 +518,41 @@ func TestSuiteFailureResult_NilResultHasNoRunnerEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseChangeEvidence_TestOnlyFixNeedsPassingTests(t *testing.T) {
+	for _, withTests := range []bool{true, false} {
+		name, wantStage := "test gate disabled", "artifact_changed"
+		if withTests {
+			name, wantStage = "test gate passed", "checks_passed"
+		}
+		t.Run(name, func(t *testing.T) {
+			e, result := verifyGateExecutor(t)
+			e.kernel = realKernel(t)
+			e.config.VerifyTestsAfterEdits = withTests
+			ws := e.config.WorkspaceRoot
+			writeWorkspaceFile(t, ws, "go.mod", "module testonlyprobe\n\ngo 1.21\n")
+			writeWorkspaceFile(t, ws, "policy/policy_test.go",
+				"package policy\nimport \"testing\"\nfunc TestPolicy(t *testing.T) {}\n")
+			result.Intent.Verb = "/fix"
+			result.WrittenPaths = []string{"policy/policy_test.go"}
+			result.roundsRan = map[string]bool{"/build": true, "/test": withTests}
+			if err := e.closeChangeEvidence(t.Context(), result, ""); err != nil {
+				t.Fatal(err)
+			}
+			if result.ChangeStage != wantStage {
+				t.Fatalf("stage = %s, want %s (own %+v, final %+v)", result.ChangeStage, wantStage, result.TestCheck, result.FinalTestCheck)
+			}
+			if result.BuildCheck.Ran || result.BuildCheck.OK || result.BuildCheck.Verdict() != VerifySkipped {
+				t.Fatalf("closure made a fake build receipt: %+v", result.BuildCheck)
+			}
+			e.syncBuildGateFacts(t.Context(), result.turnAtom(), result)
+			if got := derivedVerify(t, e, result.turnAtom(), "/build"); got != VerifySkipped {
+				t.Fatalf("build was credited with verdict %s", got)
+			}
+			if withTests && (result.FinalTestCheck == nil || !result.FinalTestCheck.Ran ||
+				result.FinalTestCheck.Verdict() != VerifyPassed) {
+				t.Fatalf("missing whole suite check: %+v", result.FinalTestCheck)
+			}
+		})
+	}
+}

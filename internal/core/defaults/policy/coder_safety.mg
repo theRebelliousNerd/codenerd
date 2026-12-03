@@ -516,7 +516,12 @@ turn_write_class(Turn, /other) :- turn_net_written(Turn, Path, Ext), !known_writ
 # still compiles into the module).
 turn_write_class(Turn, /doc) :- turn_net_written(Turn, Path, Ext), !known_write_ext(Ext), turn_doc_write(Turn, Path).
 
-turn_owes_gate(Turn, /build) :- turn_write_class(Turn, /go).
+# An explicit selection containing only test packages has no go build work.
+# The host measures that applicability separately from the test gate, which
+# must still pass and owns compiling the tests.
+turn_owes_gate(Turn, /build) :-
+    turn_write_class(Turn, /go),
+    !turn_build_measured(Turn, /test_only).
 turn_owes_gate(Turn, /test) :- turn_write_class(Turn, /go).
 turn_owes_gate(Turn, /test_run) :- turn_write_class(Turn, /other).
 turn_owes_gate(Turn, /build) :- turn_wrote(Turn), !has_turn_written(Turn).

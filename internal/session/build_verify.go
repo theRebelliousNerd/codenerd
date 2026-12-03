@@ -90,6 +90,10 @@ type BuildVerification struct {
 	// Reason explains a non-pass outcome without overloading Output.
 	Reason string
 
+	// deferredToTests is a host-measured applicability decision for an
+	// explicit all-test-only package selection. It is never a build exit.
+	deferredToTests bool
+
 	// Repair is the episode record when a repair loop ran for this gate:
 	// outcome, cost, per-attempt evidence, edited files, follow-ups. Nil
 	// when the gate passed (or was skipped/canceled) without repair.
@@ -178,23 +182,25 @@ func verifyBuild(ctx context.Context, workspace string, userCfg *config.UserConf
 	if strings.TrimSpace(workspace) == "" {
 		return BuildVerification{Outcome: VerifySkipped, Reason: "empty workspace path", Duration: time.Since(start)}
 	}
-	if _, err := verifyLookPath("go"); err != nil {
-		logging.Get(logging.CategorySession).Warn(
-			"build verification skipped: no Go toolchain on PATH (%v)", err)
-		return BuildVerification{Outcome: VerifySkipped, Reason: "no Go toolchain on PATH", Duration: time.Since(start)}
-	}
+
 	if explicitPackages {
 		buildable, skippedTestOnly := filterBuildableGoPackages(workspace, packages)
 		if skippedTestOnly {
 			if len(buildable) == 0 {
 				logging.SessionDebug("build verification skipped test-only package(s) %v (compiled by test gate)", packages)
-				return BuildVerification{Ran: true, OK: true, Outcome: VerifyPassed, Command: command, Duration: time.Since(start)}
+				return BuildVerification{Outcome: VerifySkipped, Reason: "test-only packages are compiled by the test gate",
+					Duration: time.Since(start), deferredToTests: true}
 			}
 			packages = buildable
 			command = append([]string{"go", "build"}, packages...)
 		}
 	}
 
+	if _, err := verifyLookPath("go"); err != nil {
+		logging.Get(logging.CategorySession).Warn(
+			"build verification skipped: no Go toolchain on PATH (%v)", err)
+		return BuildVerification{Outcome: VerifySkipped, Reason: "no Go toolchain on PATH", Duration: time.Since(start)}
+	}
 	done := liveVerification(ctx, command, "")
 	out, outcome, reason := runVerificationCommand(ctx, workspace, build.GetBuildEnv(userCfg, workspace), buildVerifyTimeout, command[0], command[1:], verifyBuildRunner)
 	done(outcome)

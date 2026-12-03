@@ -122,8 +122,8 @@ func (e *Executor) closeChangeEvidence(ctx context.Context, result *ExecutionRes
 			// and record no verdict.
 			buildRed := e.buildGateRed(ctx, result.turnAtom(), result)
 			testsPassed, testsRed := closingTestGate(e, result)
-			if err == nil && currentErr == nil && current == after &&
-				result.BuildCheck.Verdict() == VerifyPassed && testsPassed {
+			buildAccountedFor := result.BuildCheck.Verdict() == VerifyPassed || result.BuildCheck.deferredToTests
+			if err == nil && currentErr == nil && current == after && buildAccountedFor && testsPassed {
 				result.ChecksSnapshot = current
 				result.ChangeStage = "checks_passed"
 			}
