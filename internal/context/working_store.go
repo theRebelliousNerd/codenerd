@@ -18,7 +18,7 @@ import (
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/tools"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 )
 
 // WorkingRecord retains an observation independently of its active-window life.
@@ -77,23 +77,67 @@ func OpenWorkingStoreWithContext(ctx context.Context, workspace, scope string) (
 	if err := recordWorkingOwner(dir, digest, workingOwner{PID: os.Getpid(), Host: thisHost()}); err != nil {
 		return nil, fmt.Errorf("record the working scope's owner: %w", err)
 	}
-	// ProfileHot sets WAL on each connection. Asking the SQLite driver to
-	// change journal mode in the URI also makes a concurrent format change
-	// fail the connection before the profile or any schema statements can run.
-	dsn, err := sqlitepath.URI(path, "_busy_timeout="+strconv.Itoa(workingOpenBusyMS(ctx, 5000)))
+	db, conn, err := connectWorkingArchive(ctx, path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("initialize working archive %q: %w", path, err)
 	}
-	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
+	err = initializeWorkingArchive(ctx, conn, scope)
+	_ = conn.Close()
 	if err != nil {
-		return nil, fmt.Errorf("configure working archive %q: %w", path, err)
-	}
-	db.SetMaxOpenConns(1)
-	if err := initializeWorkingArchive(ctx, db, scope); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize working archive %q: %w", path, err)
 	}
 	return &WorkingStore{db: db, scope: scope}, nil
+}
+
+func connectWorkingArchive(ctx context.Context, path string) (*sql.DB, *sql.Conn, error) {
+	deadline, bounded := ctx.Deadline()
+	var busyError error
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, errors.Join(err, busyError)
+		}
+		// ProfileHot applies WAL after the driver opens. Bound the driver's
+		// own wait again on each attempt; it can return SQLITE_BUSY before
+		// the context deadline while another connection opens the archive.
+		dsn, err := sqlitepath.URI(path, "_busy_timeout="+strconv.Itoa(workingOpenBusyMS(ctx, 5000)))
+		if err != nil {
+			return nil, nil, err
+		}
+		db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
+		if err != nil {
+			return nil, nil, fmt.Errorf("configure SQLite: %w", err)
+		}
+		db.SetMaxOpenConns(1)
+		conn, err := db.Conn(ctx)
+		if err == nil {
+			return db, conn, nil
+		}
+		_ = db.Close()
+		connectError := fmt.Errorf("connect to SQLite: %w", err)
+		var sqliteError sqlite3.Error
+		if !errors.As(err, &sqliteError) || sqliteError.Code != sqlite3.ErrBusy {
+			return nil, nil, connectError
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, errors.Join(err, connectError)
+		}
+		if !bounded {
+			return nil, nil, connectError
+		}
+		busyError = connectError
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, nil, errors.Join(context.DeadlineExceeded, busyError)
+		}
+		timer := time.NewTimer(min(5*time.Millisecond, remaining))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, nil, errors.Join(ctx.Err(), busyError)
+		case <-timer.C:
+		}
+	}
 }
 
 func workingOpenBusyMS(ctx context.Context, ceiling int) int {
@@ -103,12 +147,7 @@ func workingOpenBusyMS(ctx context.Context, ceiling int) int {
 	return ceiling
 }
 
-func initializeWorkingArchive(ctx context.Context, db *sql.DB, scope string) error {
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return fmt.Errorf("connect to SQLite: %w", err)
-	}
-	defer conn.Close()
+func initializeWorkingArchive(ctx context.Context, conn *sql.Conn, scope string) error {
 	// The SQLite busy handler may finish waiting after the caller cancels.
 	// Check the deadline after the connector has run its pragmas, before any
 	// schema or data changes. Bound startup SQL waits to the remaining time
@@ -125,7 +164,7 @@ func initializeWorkingArchive(ctx context.Context, db *sql.DB, scope string) err
 			return err
 		}
 	}
-	_, err = conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS working_records (
+	_, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS working_records (
 		id TEXT PRIMARY KEY, scope TEXT NOT NULL, entity TEXT NOT NULL,
 		revision TEXT NOT NULL, kind TEXT NOT NULL, step INTEGER NOT NULL,
 		body TEXT NOT NULL, failed INTEGER NOT NULL, digest TEXT NOT NULL DEFAULT '',
