@@ -23,6 +23,7 @@
 package retain
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -67,12 +68,59 @@ func DefaultConfig() Config {
 var ErrNotFound = errors.New("retained payload not found or expired")
 
 type entry struct {
-	id       string
-	kind     string
-	payload  []byte
-	bytes    int
-	created  time.Time
-	lastUsed uint64
+	id      string
+	kind    string
+	payload []byte
+	created time.Time
+	links   [orderCount]entryLinks
+}
+
+type entryLinks struct {
+	prev, next *entry
+}
+
+const (
+	useOrder = iota
+	creationOrder
+	orderCount
+)
+
+// An entry belongs to both orders independently. Each index stores the
+// same entries without allocating separate list nodes.
+type entryOrder struct {
+	first, last *entry
+}
+
+func (o *entryOrder) append(e *entry, order int) {
+	e.links[order] = entryLinks{prev: o.last}
+	if o.last == nil {
+		o.first = e
+	} else {
+		o.last.links[order].next = e
+	}
+	o.last = e
+}
+
+func (o *entryOrder) remove(e *entry, order int) {
+	links := e.links[order]
+	if links.prev == nil {
+		o.first = links.next
+	} else {
+		links.prev.links[order].next = links.next
+	}
+	if links.next == nil {
+		o.last = links.prev
+	} else {
+		links.next.links[order].prev = links.prev
+	}
+	e.links[order] = entryLinks{}
+}
+
+func (o *entryOrder) promote(e *entry, order int) {
+	if e != o.last {
+		o.remove(e, order)
+		o.append(e, order)
+	}
 }
 
 // Store retains recent payloads under content-addressed ids.
@@ -81,7 +129,7 @@ type Store struct {
 	cfg      Config
 	entries  map[string]*entry
 	curBytes int
-	touchSeq uint64
+	order    [orderCount]entryOrder
 
 	// onEvict is called for every id the store drops. Eviction is the one
 	// moment a published handle becomes a lie: a caller would go on offering an
@@ -91,6 +139,8 @@ type Store struct {
 
 	// now is injectable so TTL behaviour is testable without sleeping.
 	now func() time.Time
+	// An injected clock need not advance monotonically, unlike time.Now.
+	clockInjected bool
 }
 
 // New creates a store. A zero or negative limit falls back to the default for
@@ -131,6 +181,7 @@ func (s *Store) SetClock(now func() time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.now = now
+	s.clockInjected = true
 }
 
 // Mint stores a payload and returns its id, or "" when nothing was stored.
@@ -141,15 +192,12 @@ func (s *Store) SetClock(now func() time.Time) {
 // result is still live, which is exactly the case where an agent would
 // otherwise be told its own citation had expired.
 func (s *Store) Mint(kind string, payload []byte) string {
-	if s == nil || len(payload) == 0 {
+	// An oversized result must leave existing citations alone. Check before
+	// hashing: callers can have much larger blobs than the retention limit.
+	if s == nil || len(payload) == 0 || len(payload) > s.cfg.MaxBytes {
 		return ""
 	}
-
-	sum := sha256.New()
-	sum.Write([]byte(kind))
-	sum.Write([]byte{0})
-	sum.Write(payload)
-	id := s.cfg.Prefix + hex.EncodeToString(sum.Sum(nil))[:12]
+	id := retainedID(s.cfg.Prefix, kind, payload)
 
 	// The eviction hook can reach arbitrary caller code, so it is collected
 	// under the lock and fired after it. Calling out while holding a store
@@ -159,39 +207,64 @@ func (s *Store) Mint(kind string, payload []byte) string {
 	return minted
 }
 
+func retainedID(prefix, kind string, payload []byte) string {
+	var digest [sha256.Size]byte
+	if strings.IndexByte(kind, 0) < 0 {
+		sum := sha256.New()
+		sum.Write([]byte(kind))
+		sum.Write([]byte{0})
+		sum.Write(payload)
+		sum.Sum(digest[:0])
+	} else {
+		digest = binaryKindDigest(kind, payload)
+	}
+	var id [12]byte
+	hex.Encode(id[:], digest[:6])
+	return prefix + string(id[:])
+}
+
+func binaryKindDigest(kind string, payload []byte) [sha256.Size]byte {
+	// The legacy framing always has a NUL. Hex pairs separated by a
+	// colon form a disjoint encoding for kinds containing that delimiter.
+	sum := sha256.New()
+	sum.Write([]byte("retain:"))
+	encoder := hex.NewEncoder(sum)
+	encoder.Write([]byte(kind))
+	sum.Write([]byte{':'})
+	encoder.Write(payload)
+	var digest [sha256.Size]byte
+	sum.Sum(digest[:0])
+	return digest
+}
+
 func (s *Store) mintLocked(kind string, payload []byte, id string) (string, []string, func(string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := s.now()
 	if existing, ok := s.entries[id]; ok {
+		// A shortened digest is a handle spelling, not proof of identity.
+		// A distinct observation may not refresh or replace an issued handle.
+		if existing.kind != kind || !bytes.Equal(existing.payload, payload) {
+			return "", nil, nil
+		}
 		// A re-mint hands the id out again, so its lifetime starts again:
 		// Get expires by created, and a handle printed now that expired on
 		// its first recall -- the entry being older than the TTL -- is a
 		// lie told at the moment of printing.
 		existing.created = now
-		s.touchSeq++
-		existing.lastUsed = s.touchSeq
+		s.order[useOrder].promote(existing, useOrder)
+		s.order[creationOrder].promote(existing, creationOrder)
 		return id, nil, nil
-	}
-
-	// A single payload larger than the whole budget is not stored: evicting
-	// every other entry to hold one oversized blob trades many useful citations
-	// for one, and the caller still has its shaped result.
-	if len(payload) > s.cfg.MaxBytes {
-		return "", nil, nil
 	}
 
 	// Copy: the caller's buffer may be reused or truncated after this returns,
 	// and a handle that silently rots is worse than no handle.
-	stored := make([]byte, len(payload))
-	copy(stored, payload)
-
-	s.touchSeq++
-	s.entries[id] = &entry{
-		id: id, kind: kind, payload: stored,
-		bytes: len(stored), created: now, lastUsed: s.touchSeq,
-	}
+	stored := bytes.Clone(payload)
+	e := &entry{id: id, kind: kind, payload: stored, created: now}
+	s.entries[id] = e
+	s.order[useOrder].append(e, useOrder)
+	s.order[creationOrder].append(e, creationOrder)
 	s.curBytes += len(stored)
 	return id, s.evictLocked(now), s.onEvict
 }
@@ -215,13 +288,11 @@ func (s *Store) Get(id string) (kind string, payload []byte, err error) {
 	if ok {
 		now := s.now()
 		if now.Sub(e.created) > s.cfg.TTL {
-			s.curBytes -= e.bytes
-			delete(s.entries, id)
+			s.removeLocked(e)
 			expired = true
 			ok = false
 		} else {
-			s.touchSeq++
-			e.lastUsed = s.touchSeq
+			s.order[useOrder].promote(e, useOrder)
 		}
 	}
 	if ok {
@@ -249,37 +320,35 @@ func (s *Store) Get(id string) (kind string, payload []byte, err error) {
 // so dropping it may make the other two ceilings moot.
 func (s *Store) evictLocked(now time.Time) []string {
 	var evicted []string
-	for id, e := range s.entries {
-		if now.Sub(e.created) > s.cfg.TTL {
-			s.curBytes -= e.bytes
-			delete(s.entries, id)
-			evicted = append(evicted, id)
+	if s.clockInjected {
+		for _, e := range s.entries {
+			if now.Sub(e.created) > s.cfg.TTL {
+				s.removeLocked(e)
+				evicted = append(evicted, e.id)
+			}
+		}
+	} else {
+		for e := s.order[creationOrder].first; e != nil && now.Sub(e.created) > s.cfg.TTL; e = s.order[creationOrder].first {
+			s.removeLocked(e)
+			evicted = append(evicted, e.id)
 		}
 	}
-	// Map iteration is random, so sort the TTL batch: hook order must be
-	// reproducible, or multi-expiry tests flake on ordering.
+	// Hook order is lexical within the TTL batch, regardless of detection
+	// order, followed by size evictions from least to most recently used.
 	sort.Strings(evicted)
-	if len(s.entries) <= s.cfg.MaxEntries && s.curBytes <= s.cfg.MaxBytes {
-		return evicted
-	}
-
-	ordered := make([]*entry, 0, len(s.entries))
-	for _, e := range s.entries {
-		ordered = append(ordered, e)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		return ordered[i].lastUsed < ordered[j].lastUsed
-	})
-
-	for _, e := range ordered {
-		if len(s.entries) <= s.cfg.MaxEntries && s.curBytes <= s.cfg.MaxBytes {
-			return evicted
-		}
-		s.curBytes -= e.bytes
-		delete(s.entries, e.id)
+	for len(s.entries) > s.cfg.MaxEntries || s.curBytes > s.cfg.MaxBytes {
+		e := s.order[useOrder].first
+		s.removeLocked(e)
 		evicted = append(evicted, e.id)
 	}
 	return evicted
+}
+
+func (s *Store) removeLocked(e *entry) {
+	delete(s.entries, e.id)
+	s.curBytes -= len(e.payload)
+	s.order[useOrder].remove(e, useOrder)
+	s.order[creationOrder].remove(e, creationOrder)
 }
 
 func notify(hook func(string), ids []string) {
