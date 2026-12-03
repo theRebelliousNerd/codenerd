@@ -93,6 +93,13 @@ func edbDigest(f Fact) [2]uint64 {
 // appendTypedValue encodes native values by type and JSON-backed values by
 // the text they can admit. Strings are quoted so they are self-delimiting.
 func appendTypedValue(buf []byte, v any) []byte {
+	return appendTypedValueInJSON(buf, v, false)
+}
+
+// enclosingJSON is true when the complete admitted JSON of a parent
+// container is already encoded. Nested built-in lists and objects still
+// contribute their typed structure but need no separate JSON serialization.
+func appendTypedValueInJSON(buf []byte, v any, enclosingJSON bool) []byte {
 	switch t := v.(type) {
 	case nil:
 		return append(buf, "nil"...)
@@ -126,20 +133,26 @@ func appendTypedValue(buf []byte, v any) []byte {
 		if t == nil {
 			return append(buf, "[]any:nil"...)
 		}
-		if data, ok := admittedFactJSON(t, true); ok {
-			buf = strconv.AppendQuote(append(buf, "json:"...), string(data))
+		if !enclosingJSON {
+			if data, ok := admittedFactJSON(t, true); ok {
+				buf = strconv.AppendQuote(append(buf, "json:"...), string(data))
+				enclosingJSON = true
+			}
 		}
 		buf = append(buf, "[]any["...)
 		for _, e := range t {
-			buf = append(appendTypedValue(buf, e), ',')
+			buf = append(appendTypedValueInJSON(buf, e, enclosingJSON), ',')
 		}
 		return append(buf, ']')
 	case map[string]any:
 		if t == nil {
 			return append(buf, "map[string]any:nil"...)
 		}
-		if data, ok := admittedFactJSON(t, true); ok {
-			buf = strconv.AppendQuote(append(buf, "json:"...), string(data))
+		if !enclosingJSON {
+			if data, ok := admittedFactJSON(t, true); ok {
+				buf = strconv.AppendQuote(append(buf, "json:"...), string(data))
+				enclosingJSON = true
+			}
 		}
 		keys := make([]string, 0, len(t))
 		for k := range t {
@@ -149,7 +162,7 @@ func appendTypedValue(buf []byte, v any) []byte {
 		buf = append(buf, "map[string]any{"...)
 		for _, k := range keys {
 			buf = append(strconv.AppendQuote(buf, k), ':')
-			buf = append(appendTypedValue(buf, t[k]), ',')
+			buf = append(appendTypedValueInJSON(buf, t[k], enclosingJSON), ',')
 		}
 		return append(buf, '}')
 	case []string, []int, []int64, []float64:
