@@ -44,6 +44,14 @@ func (p scopePathIdentity) relativePath(path string) string {
 		return physical
 	}
 	if err != nil {
+		// The input can already be relative to this workspace. Format an
+		// existing source label without changing virtual path spellings.
+		slashed := filepath.ToSlash(path)
+		if slashed != path && p.physicalRoot != "" && filepath.IsLocal(path) {
+			if info, statErr := os.Stat(filepath.Join(p.physicalRoot, path)); statErr == nil && info.Mode().IsRegular() {
+				return slashed
+			}
+		}
 		return path
 	}
 	return filepath.ToSlash(rel)
