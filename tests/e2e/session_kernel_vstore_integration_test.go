@@ -5,7 +5,8 @@ package e2e_test
 import (
 	"context"
 	"fmt"
-
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +16,11 @@ import (
 	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
 	"codenerd/internal/session"
+	"codenerd/internal/tools"
+	toolscore "codenerd/internal/tools/core"
 	"codenerd/internal/types"
+
+	"github.com/stretchr/testify/require"
 )
 
 // mock Virtual Store
@@ -168,650 +173,204 @@ func TestE2E_SessionKernelVStore_CascadingFailure_PanicRecovery(t *testing.T) {
 	// Ensuring a panic in the VStore is caught and doesn't take down the session
 }
 
-// Scenario 16: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation16(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 16")
-	kernel, _ := core.NewRealKernel()
+const skvFixturePath = "docs/notes.txt"
+const skvFixtureContent = "first read fixture line\nselected read fixture line\nlast read fixture line\n"
 
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(16*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+type skvReadBoundary struct {
+	id   string
+	tool string
+	path string
 }
 
-// Scenario 17: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation17(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 17")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(17*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+type skvReadStore struct {
+	*core.VirtualStore
+	mu        sync.Mutex
+	preflight []skvReadBoundary
+	validated []skvReadBoundary
 }
 
-// Scenario 18: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation18(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 18")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(18*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+func (store *skvReadStore) PreflightDestructiveToolCall(ctx context.Context, id, name string, args map[string]any) error {
+	store.mu.Lock()
+	store.preflight = append(store.preflight, skvReadBoundary{id, name, fmt.Sprint(args["path"])})
+	store.mu.Unlock()
+	return store.VirtualStore.PreflightDestructiveToolCall(ctx, id, name, args)
 }
 
-// Scenario 19: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation19(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 19")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(19*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+func (store *skvReadStore) ValidateInteractiveToolResult(ctx context.Context, id, name string, args map[string]any, output string, success bool) types.ToolValidation {
+	store.mu.Lock()
+	store.validated = append(store.validated, skvReadBoundary{id, name, fmt.Sprint(args["path"])})
+	store.mu.Unlock()
+	return store.VirtualStore.ValidateInteractiveToolResult(ctx, id, name, args, output, success)
 }
 
-// Scenario 20: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation20(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 20")
-	kernel, _ := core.NewRealKernel()
+func skvReadFixture(t *testing.T, model *mockRealLLM, readTool *tools.Tool) (*session.Executor, *skvReadStore, *core.RealKernel) {
+	t.Helper()
+	root := t.TempDir()
+	abs := filepath.Join(root, filepath.FromSlash(skvFixturePath))
+	require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0o755))
+	require.NoError(t, os.WriteFile(abs, []byte(skvFixtureContent), 0o600))
 
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(20*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
+	kernel, err := core.NewRealKernelWithWorkspace(root)
+	require.NoError(t, err)
+	virtualConfig := core.DefaultVirtualStoreConfig()
+	virtualConfig.WorkingDir = root
+	virtualConfig.WorkspaceRoot = root
+	store := &skvReadStore{VirtualStore: core.NewVirtualStoreWithConfig(nil, virtualConfig)}
+	store.SetKernel(kernel)
+	require.NoError(t, store.RegisterModularTool(readTool))
 
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+	executor := session.NewExecutor(kernel, store, model, nil, nil, nil)
+	cfg := session.DefaultExecutorConfig()
+	cfg.WorkspaceRoot = root
+	executor.SetConfig(cfg)
+	executor.SetModularTools(store.GetModularTools())
+	executor.SetAgentConfig(&config.EffectiveAgentRuntimeConfig{
+		IntentVerb: "/explain", AllowedTools: []string{"read_file"},
+	})
+	return executor, store, kernel
 }
 
-// Scenario 21: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation21(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 21")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(21*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+func skvScriptRead(model *mockRealLLM, args map[string]any) {
+	model.scriptToolTurns(
+		&types.LLMToolResponse{ToolCalls: []types.ToolCall{{ID: "fixture-read", Name: "read_file", Input: args}}},
+		&types.LLMToolResponse{Text: "Read turn finished."},
+	)
 }
 
-// Scenario 22: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation22(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 22")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(22*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+func skvReadIntent(path string) *perception.Intent {
+	return &perception.Intent{Category: "/query", Verb: "/explain", Target: path}
 }
 
-// Scenario 23: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation23(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 23")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(23*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
+func skvRequireIntentCleaned(t *testing.T, kernel *core.RealKernel, path string) {
+	t.Helper()
+	rows, err := kernel.Query("user_intent")
+	require.NoError(t, err)
+	for _, row := range rows {
+		require.NotEqual(t, path, types.ExtractString(row.Args[3]))
 	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
 }
 
-// Scenario 24: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation24(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 24")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(24*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
+func TestE2E_SessionKernelVStore_ToolExecution_ReadResults(t *testing.T) {
+	for _, fixture := range []struct {
+		name     string
+		path     string
+		args     map[string]any
+		contains []string
+		excludes []string
+		wantErr  bool
+	}{
+		{"full", skvFixturePath, map[string]any{"path": skvFixturePath}, []string{
+			skvFixturePath + ": lines 1-4 of 4", "1\tfirst read fixture line",
+			"2\tselected read fixture line", "3\tlast read fixture line",
+		}, nil, false},
+		{"range", skvFixturePath, map[string]any{"path": skvFixturePath, "start_line": 2, "end_line": 2}, []string{
+			skvFixturePath + ": lines 2-2 of 4", "2\tselected read fixture line",
+		}, []string{"first read fixture line", "last read fixture line"}, false},
+		{"missing", "docs/missing.txt", map[string]any{"path": "docs/missing.txt"}, []string{
+			"file not found: docs/missing.txt",
+		}, []string{"selected read fixture line"}, true},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			var observed types.ToolResult
+			model := &mockRealLLM{observeResults: func(history []types.Message) {
+				for _, message := range history {
+					for _, result := range message.ToolResults {
+						if result.ToolUseID == "fixture-read" {
+							observed = result
+						}
+					}
+				}
+			}}
+			skvScriptRead(model, fixture.args)
+			executor, store, kernel := skvReadFixture(t, model, toolscore.ReadFileTool())
+			result, err := executor.ProcessWithIntent(t.Context(), "Read documentation from the fixture.", skvReadIntent(fixture.path))
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, 1, result.ToolCallsExecuted)
+			wantBoundary := []skvReadBoundary{{"fixture-read", "read_file", fixture.path}}
+			require.Equal(t, wantBoundary, store.preflight)
+			if fixture.wantErr {
+				require.Zero(t, result.SuccessfulToolCalls)
+				require.Len(t, result.ToolErrors, 1)
+				require.Contains(t, result.ToolErrors[0], "file not found")
+				require.Empty(t, store.validated)
+			} else {
+				require.Equal(t, 1, result.SuccessfulToolCalls)
+				require.Empty(t, result.ToolErrors)
+				require.NoError(t, result.Error)
+				require.Equal(t, wantBoundary, store.validated)
+				require.Contains(t, result.Response, "Read turn finished.")
+			}
+			require.Zero(t, result.WriteToolEffects)
+			require.Equal(t, "fixture-read", observed.ToolUseID)
+			require.Equal(t, fixture.wantErr, observed.IsError)
+			for _, want := range fixture.contains {
+				require.Contains(t, observed.Content, want)
+			}
+			for _, unwanted := range fixture.excludes {
+				require.NotContains(t, observed.Content, unwanted)
+			}
+			skvRequireIntentCleaned(t, kernel, fixture.path)
+		})
 	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
 }
 
-// Scenario 25: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation25(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 25")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(25*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
+func TestE2E_SessionKernelVStore_ToolExecution_ReadCancellation(t *testing.T) {
+	model := &mockRealLLM{}
+	skvScriptRead(model, map[string]any{"path": skvFixturePath})
+	entered := make(chan string, 1)
+	interrupted := make(chan error, 1)
+	readTool := toolscore.ReadFileTool()
+	readTool.Execute = func(ctx context.Context, args map[string]any) (string, error) {
+		entered <- fmt.Sprint(args["path"])
+		<-ctx.Done()
+		interrupted <- ctx.Err()
+		return "", ctx.Err()
 	}
+	executor, store, kernel := skvReadFixture(t, model, readTool)
 
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 26: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation26(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 26")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(26*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type completion struct {
+		result *session.ExecutionResult
+		err    error
 	}
+	done := make(chan completion, 1)
+	go func() {
+		result, err := executor.ProcessWithIntent(ctx, "Read documentation from the fixture.", skvReadIntent(skvFixturePath))
+		done <- completion{result, err}
+	}()
 
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 27: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation27(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 27")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(27*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
+	select {
+	case path := <-entered:
+		require.Equal(t, skvFixturePath, path)
+	case result := <-done:
+		t.Fatalf("session returned before dispatching the read: %+v", result)
+	case <-time.After(15 * time.Second):
+		t.Fatal("session never entered the read handler")
 	}
+	cancel()
 
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 28: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation28(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 28")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(28*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
+	select {
+	case finish := <-done:
+		require.ErrorIs(t, finish.err, context.Canceled)
+		require.NotNil(t, finish.result)
+		require.ErrorIs(t, finish.result.Error, context.Canceled)
+		require.Equal(t, 1, finish.result.ToolCallsExecuted)
+		require.Zero(t, finish.result.SuccessfulToolCalls)
+		require.Zero(t, finish.result.WriteToolEffects)
+	case <-time.After(15 * time.Second):
+		t.Fatal("session did not return after cancellation")
 	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 29: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation29(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 29")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(29*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
+	select {
+	case err := <-interrupted:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(15 * time.Second):
+		t.Fatal("the read handler did not observe cancellation")
 	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 30: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation30(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 30")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(30*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 31: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation31(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 31")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(31*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 32: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation32(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 32")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(32*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 33: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation33(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 33")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(33*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 34: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation34(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 34")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(34*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 35: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation35(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 35")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(35*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 36: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation36(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 36")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(36*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 37: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation37(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 37")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(37*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 38: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation38(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 38")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(38*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 39: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation39(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 39")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(39*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 40: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation40(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 40")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(40*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 41: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation41(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 41")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(41*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 42: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation42(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 42")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(42*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 43: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation43(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 43")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(43*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 44: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation44(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 44")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(44*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 45: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation45(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 45")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(45*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 46: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation46(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 46")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(46*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 47: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation47(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 47")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(47*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 48: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation48(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 48")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(48*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
-}
-
-// Scenario 49: Variation on tool execution boundaries
-func TestE2E_SessionKernelVStore_ToolExecution_Variation49(t *testing.T) {
-	t.Log("Testing tool execution boundary variation 49")
-	kernel, _ := core.NewRealKernel()
-
-	// Vary the delay and error combinations to thoroughly test the execution boundaries
-	delay := time.Duration(49*10) * time.Millisecond
-	vstore := &skvMockVirtualStore{execDelay: delay}
-
-	executor := session.NewExecutor(kernel, vstore, &mockLLM{}, &mockJIT{}, &skvMockConfigFactory{}, &skvMockTransducer{})
-
-	if executor == nil {
-		t.Fatalf("Failed to initialize executor with vstore delay %v", delay)
-	}
-
-	// In a full run, this would dispatch multiple concurrent tool calls
-	// and verify the spreading activation doesn't leak memory.
+	require.Equal(t, []skvReadBoundary{{"fixture-read", "read_file", skvFixturePath}}, store.preflight)
+	require.Empty(t, store.validated)
+	skvRequireIntentCleaned(t, kernel, skvFixturePath)
 }
 
 // Category: Pipeline Data Integrity
