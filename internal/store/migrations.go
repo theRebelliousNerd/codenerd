@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -606,156 +605,8 @@ func ComputeContentHash(concept, content string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// checkpointWAL forces pending WAL frames into the main database file so a
-// subsequent file copy is complete. Without it, a backup taken while the
-// writer is open misses every commit still sitting in the -wal file — the
-// copy opens fine but is silently stale, and a restore from it loses the
-// user's recent data while reporting success. A checkpoint failure never
-// fails the backup: it degrades to the old stale-but-valid copy with a
-// warning, which is strictly better than no backup at all.
-func checkpointWAL(dbPath string) {
-	if _, err := os.Stat(dbPath); err != nil {
-		return
-	}
-	dsn, err := sqlitepath.URI(dbPath, "")
-	if err != nil {
-		logging.Get(logging.CategoryStore).Warn("Pre-backup checkpoint skipped (invalid path): %v", err)
-		return
-	}
-	db, err := sql.Open("sqlite3", dsn)
-	if err != nil {
-		logging.Get(logging.CategoryStore).Warn("Pre-backup checkpoint skipped (open failed): %v", err)
-		return
-	}
-	defer db.Close()
-	// ProfileReadOnly, not a writable profile: its pragma set is
-	// connection-local only (busy_timeout, mmap, cache), while the writable
-	// profiles persist PRAGMA journal_mode = WAL onto the database. A
-	// pre-backup checkpoint must never flip the journal mode of the DB it
-	// is about to copy. This also subsumes the old manual busy_timeout.
-	ApplyDefaultPragmas(db, ProfileReadOnly)
-	if _, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		logging.Get(logging.CategoryStore).Warn("Pre-backup checkpoint failed, backup may be stale: %v", err)
-	}
-}
-
-// CreateBackup creates a backup copy of the database file.
-func CreateBackup(dbPath string) (string, error) {
-	timer := logging.StartTimer(logging.CategoryStore, "CreateBackup")
-	defer timer.Stop()
-
-	timestamp := time.Now().Format("20060102_150405")
-	backupPath := dbPath + fmt.Sprintf(".backup_%s", timestamp)
-
-	logging.Store("Creating database backup: %s -> %s", dbPath, backupPath)
-
-	checkpointWAL(dbPath)
-
-	src, err := os.Open(dbPath)
-	if err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to open source database for backup: %v", err)
-		return "", fmt.Errorf("failed to open source database: %w", err)
-	}
-	defer src.Close()
-
-	// Get source file size for logging
-	srcInfo, _ := src.Stat()
-	if srcInfo != nil {
-		logging.StoreDebug("Source database size: %d bytes", srcInfo.Size())
-	}
-
-	dst, err := os.Create(backupPath)
-	if err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to create backup file: %v", err)
-		return "", fmt.Errorf("failed to create backup file: %w", err)
-	}
-	// Close errors on write paths must be checked: a deferred Close that
-	// swallows an EIO / disk-full would let CreateBackup return success
-	// while the backup file is truncated. We explicit-Close below and
-	// keep a deferred Close as a safety net (idempotent on already-closed
-	// *os.File — returns os.ErrClosed which we ignore).
-	closeErr := error(nil)
-	defer func() { _ = dst.Close() }()
-
-	bytesCopied, err := io.Copy(dst, src)
-	if err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to copy database to backup: %v", err)
-		return "", fmt.Errorf("failed to copy database to backup: %w", err)
-	}
-
-	if err := dst.Sync(); err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to sync backup to disk: %v", err)
-		return "", fmt.Errorf("failed to sync backup to disk: %w", err)
-	}
-
-	// Explicit Close BEFORE returning success — catches flush errors that
-	// deferred Close would silently swallow. Without this, a corrupted
-	// backup could be left on disk and the caller would never know.
-	if closeErr = dst.Close(); closeErr != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to close backup file (data may be unflushed): %v", closeErr)
-		return "", fmt.Errorf("failed to close backup file: %w", closeErr)
-	}
-
-	logging.Store("Database backup created: %s (%d bytes)", backupPath, bytesCopied)
-	return backupPath, nil
-}
-
-// RestoreBackup restores a database from a backup file.
-func RestoreBackup(dbPath, backupPath string) error {
-	timer := logging.StartTimer(logging.CategoryStore, "RestoreBackup")
-	defer timer.Stop()
-
-	logging.Store("Restoring database from backup: %s -> %s", backupPath, dbPath)
-
-	src, err := os.Open(backupPath)
-	if err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to open backup file for restore: %v", err)
-		return fmt.Errorf("failed to open backup file: %w", err)
-	}
-	defer src.Close()
-
-	dst, err := os.Create(dbPath)
-	if err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to create database file during restore: %v", err)
-		return fmt.Errorf("failed to create database file: %w", err)
-	}
-	// Same explicit-Close pattern as CreateBackup: a flush failure on
-	// restore corrupts the live DB. Explicit Close below; deferred Close
-	// is the idempotent safety net.
-	defer func() { _ = dst.Close() }()
-
-	bytesCopied, err := io.Copy(dst, src)
-	if err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to restore from backup: %v", err)
-		return fmt.Errorf("failed to restore from backup: %w", err)
-	}
-
-	if err := dst.Sync(); err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to sync restored database: %v", err)
-		return fmt.Errorf("failed to sync restored database: %w", err)
-	}
-
-	if err := dst.Close(); err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to close restored database file: %v", err)
-		return fmt.Errorf("failed to close restored database: %w", err)
-	}
-
-	// Drop the pre-restore WAL sidecars. They hold frames for the database
-	// bytes just overwritten; replaying them over the restored file would
-	// corrupt the restore. (SQLite would usually refuse via the salt check,
-	// but the restore must not depend on that luck.)
-	for _, sidecar := range []string{dbPath + "-wal", dbPath + "-shm"} {
-		if err := os.Remove(sidecar); err != nil && !os.IsNotExist(err) {
-			logging.Get(logging.CategoryStore).Warn("Failed to remove stale sidecar %s after restore: %v", sidecar, err)
-		}
-	}
-
-	logging.Store("Database restored from backup (%d bytes)", bytesCopied)
-	return nil
-}
-
 // RunAllMigrations runs all necessary migrations to bring the database to the target version.
-func RunAllMigrations(dbPath string, targetVersion int) (*MigrationResult, error) {
+func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, resultErr error) {
 	timer := logging.StartTimer(logging.CategoryStore, "RunAllMigrations")
 	defer timer.Stop()
 
@@ -816,19 +667,16 @@ func RunAllMigrations(dbPath string, targetVersion int) (*MigrationResult, error
 	defer func() {
 		if !migrationSuccess {
 			logging.Get(logging.CategoryStore).Warn("Migration failed, restoring from backup")
-			// Close first. The bulk-build handle runs in WAL with a wide
-			// checkpoint window and a large mmap: while it is open the failed
-			// migration's pages sit in its WAL, Windows refuses to truncate a
-			// mapped file, and a later Close would checkpoint those pages over
-			// the restored bytes.
+			// Release the migration connection and its WAL locks before
+			// rollback, including before any invalid-file replacement.
 			if closeErr := closeDB(); closeErr != nil {
-				logging.Get(logging.CategoryStore).Error("Failed to close database before restore: %v", closeErr)
+				resultErr = errors.Join(resultErr, fmt.Errorf("close migrating database before rollback: %w", closeErr))
 			}
 			if restoreErr := RestoreBackup(dbPath, backupPath); restoreErr != nil {
-				logging.Get(logging.CategoryStore).Error("Failed to restore backup after migration failure: %v", restoreErr)
-			} else {
-				logging.Store("Database restored from backup after migration failure")
+				resultErr = errors.Join(resultErr, fmt.Errorf("restore pre-migration database from %s: %w", backupPath, restoreErr))
+				return
 			}
+			logging.Store("Database restored from backup after migration failure")
 		}
 	}()
 
