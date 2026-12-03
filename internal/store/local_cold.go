@@ -4,6 +4,8 @@ import (
 	"codenerd/internal/logging"
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -118,7 +120,9 @@ func (s *LocalStore) StoreFacts(facts []ColdFact, factType string, priority int)
 	return tx.Commit()
 }
 
-// LoadFacts retrieves facts by predicate and updates access tracking.
+// LoadFacts retrieves facts by predicate with their pre-read access metadata.
+// Access tracking is best-effort. A failed tracking batch leaves the decoded
+// facts usable and is logged separately from a read or decode error.
 func (s *LocalStore) LoadFacts(predicate string) ([]StoredFact, error) {
 	timer := logging.StartTimer(logging.CategoryStore, "LoadFacts")
 	defer timer.Stop()
@@ -139,7 +143,6 @@ func (s *LocalStore) LoadFacts(predicate string) ([]StoredFact, error) {
 	defer rows.Close()
 
 	var facts []StoredFact
-	var factIDs []int64
 	for rows.Next() {
 		var fact StoredFact
 		var argsJSON string
@@ -151,40 +154,42 @@ func (s *LocalStore) LoadFacts(predicate string) ([]StoredFact, error) {
 			return nil, fmt.Errorf("decode cold fact %s row %d: %w", fact.Predicate, fact.ID, err)
 		}
 		facts = append(facts, fact)
-		factIDs = append(factIDs, fact.ID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	// Update access tracking for retrieved facts
-	if len(factIDs) > 0 {
-		// Group in chunks to avoid SQLite limits (max parameters is usually 999 or 32766 depending on version)
-		chunkSize := 999
-		for i := 0; i < len(factIDs); i += chunkSize {
-			end := i + chunkSize
-			if end > len(factIDs) {
-				end = len(factIDs)
-			}
-			chunk := factIDs[i:end]
-
-			query := "UPDATE cold_storage SET last_accessed = CURRENT_TIMESTAMP, access_count = access_count + 1 WHERE id IN ("
-			args := make([]any, len(chunk))
-			for j, id := range chunk {
-				if j > 0 {
-					query += ","
-				}
-				query += "?"
-				args[j] = id
-			}
-			query += ")"
-
-			s.db.Exec(query, args...)
+	if len(facts) > 0 {
+		if err := s.trackColdFactAccess(facts); err != nil {
+			logging.StoreWarn("Failed to update access tracking for predicate=%s: %v", predicate, err)
 		}
 	}
-
-	logging.StoreDebug("Loaded %d facts for predicate=%s (access tracking updated)", len(facts), predicate)
+	logging.StoreDebug("Loaded %d facts for predicate=%s", len(facts), predicate)
 	return facts, nil
+}
+
+func (s *LocalStore) trackColdFactAccess(facts []StoredFact) error {
+	// A read's accounting has one commit even if it exceeds SQLite's
+	// traditional 999-parameter limit. Use returned IDs so unrelated rows
+	// added after the read never gain an access they did not receive.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	const updatePrefix = "UPDATE cold_storage SET last_accessed = CURRENT_TIMESTAMP, access_count = access_count + 1 WHERE id IN ("
+	for chunk := range slices.Chunk(facts, 999) {
+		args := make([]any, len(chunk))
+		for i, f := range chunk {
+			args[i] = f.ID
+		}
+		placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+		if _, err := tx.Exec(updatePrefix+placeholders+")", args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // LoadAllFacts retrieves all facts, optionally filtered by type.
