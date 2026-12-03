@@ -44,16 +44,20 @@ func retainedPageBounds(args map[string]any) (offset, limit int, err error) {
 		key   string
 		value *int
 	}{{"offset", &offset}, {"max_lines", &limit}} {
-		if args[bound.key] == nil {
-			continue
-		}
-		value, ok := tools.ArgIntStrict(args, bound.key)
+		value, ok := optionalPageInt(args, bound.key, 0)
 		if !ok {
 			return 0, 0, fmt.Errorf("%s must be an integer in the supported range", bound.key)
 		}
 		*bound.value = value
 	}
 	return offset, limit, nil
+}
+
+func optionalPageInt(args map[string]any, key string, fallback int) (int, bool) {
+	if args[key] == nil {
+		return fallback, true
+	}
+	return tools.ArgIntStrict(args, key)
 }
 
 func RecallContextTool() *tools.Tool {
@@ -89,24 +93,9 @@ func RecallContextTool() *tools.Tool {
 			if recall == nil {
 				return "", fmt.Errorf("working context recall unavailable")
 			}
-			integer := func(key string, fallback int) (int, error) {
-				raw, present := args[key]
-				if !present || raw == nil {
-					return fallback, nil
-				}
-				// Exact page addresses read through the canonical strict
-				// helper: fractional bounds are refused, and Mangle-sourced
-				// int64 values — which the old local switch rejected
-				// outright — are honored like every other integral shape.
-				v, ok := tools.ArgIntStrict(args, key)
-				if !ok {
-					return 0, fmt.Errorf("%s must be integral", key)
-				}
-				return v, nil
-			}
-			offset, err := integer("offset", 0)
-			if err != nil {
-				return "", err
+			offset, ok := optionalPageInt(args, "offset", 0)
+			if !ok {
+				return "", fmt.Errorf("offset must be integral")
 			}
 			// A body is returned whole unless the caller pages: the default
 			// page used to be 2000 characters, and a model handed a 14 KB
@@ -115,9 +104,9 @@ func RecallContextTool() *tools.Tool {
 			if query != "" {
 				defaultLimit = 10
 			}
-			limit, err := integer("limit", defaultLimit)
-			if err != nil {
-				return "", err
+			limit, ok := optionalPageInt(args, "limit", defaultLimit)
+			if !ok {
+				return "", fmt.Errorf("limit must be integral")
 			}
 			if query != "" {
 				search, ok := recall.(interface {

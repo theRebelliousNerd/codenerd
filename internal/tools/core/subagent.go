@@ -88,6 +88,11 @@ func executeSubagentExpand(_ context.Context, args map[string]any) (string, erro
 		return "", fmt.Errorf("handle is required; it is reported at the end of a subagent's return")
 	}
 
+	offset, limit, err := retainedPageBounds(args)
+	if err != nil {
+		return "", err
+	}
+
 	// Read at the call, not from the schema built at registration.
 	// LoadUserConfig installs the policy and may run after the tool is
 	// built. An explicit max_lines is still clamped to MaxLines by the codec.
@@ -95,15 +100,11 @@ func executeSubagentExpand(_ context.Context, args map[string]any) (string, erro
 	window := observation.ReturnWindow{
 		MaxLines:     limits.SubagentHydrateMaxLines,
 		DefaultLines: limits.SubagentHydrateDefaultLines,
+		Offset:       offset,
+		Limit:        limit,
 	}
 	if match, ok := args["match"].(string); ok {
 		window.Match = strings.TrimSpace(match)
-	}
-	if v, ok := argInt(args, "offset"); ok && v > 0 {
-		window.Offset = v
-	}
-	if v, ok := argInt(args, "max_lines"); ok && v > 0 {
-		window.Limit = v
 	}
 
 	hydrated, err := observation.SharedSubagents().HydrateReturn(handle, window)
