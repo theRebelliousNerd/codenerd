@@ -13,6 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTypeScriptSignatureVisibilityUsesNames(t *testing.T) {
+	parser := NewTreeSitterParser()
+	defer parser.Close()
+	const file = "api.d.ts"
+	source := []byte("export declare function external(): void;\ndeclare function local(): void;\n")
+	facts, err := parser.ParseTypeScript(file, source)
+	require.NoError(t, err)
+	got := make(map[string]types.MangleAtom)
+	for _, fact := range facts {
+		if fact.Predicate != "symbol_graph" || types.ExtractString(fact.Args[1]) != "/function_signature" {
+			continue
+		}
+		visibility, ok := fact.Args[2].(types.MangleAtom)
+		require.Truef(t, ok, "visibility for %v has type %T", fact.Args[0], fact.Args[2])
+		got[types.ExtractString(fact.Args[0])] = visibility
+	}
+	require.Equal(t, map[string]types.MangleAtom{
+		file + ":signature external": "/public",
+		file + ":signature local":    "/private",
+	}, got)
+}
+
 func TestTypeScriptSignatureWorldProjectionAndCache(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()

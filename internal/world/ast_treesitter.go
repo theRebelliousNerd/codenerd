@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/types"
 	"codenerd/internal/world/codemodel"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -758,7 +759,7 @@ func (p *TreeSitterParser) parseTypeScript(path, sourcePath string, content []by
 	source := string(content)
 	facts = append(facts, p.extractTSSymbols(root, path, source)...)
 	for _, e := range codemodel.TypeScriptSignatures(root, source) {
-		visibility := "/private"
+		visibility := types.MangleAtom("/private")
 		if e.Exported {
 			visibility = "/public"
 		}
