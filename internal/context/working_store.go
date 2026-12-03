@@ -93,7 +93,7 @@ func OpenWorkingStoreWithContext(ctx context.Context, workspace, scope string) (
 		return nil, fmt.Errorf("configure working archive %q: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	if err := initializeWorkingArchive(ctx, db); err != nil {
+	if err := initializeWorkingArchive(ctx, db, scope); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize working archive %q: %w", path, err)
 	}
@@ -107,7 +107,7 @@ func workingOpenBusyMS(ctx context.Context, ceiling int) int {
 	return ceiling
 }
 
-func initializeWorkingArchive(ctx context.Context, db *sql.DB) error {
+func initializeWorkingArchive(ctx context.Context, db *sql.DB, scope string) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("connect to SQLite: %w", err)
@@ -141,7 +141,7 @@ func initializeWorkingArchive(ctx context.Context, db *sql.DB) error {
 	}
 	// Archives opened before handles existed have the table and not the
 	// column. CREATE TABLE IF NOT EXISTS does not add it.
-	if err := ensureWorkingHandles(ctx, conn); err != nil {
+	if err := ensureWorkingHandles(ctx, conn, scope); err != nil {
 		return fmt.Errorf("initialize working handles: %w", err)
 	}
 	if _, bounded := ctx.Deadline(); bounded {
@@ -156,14 +156,14 @@ func initializeWorkingArchive(ctx context.Context, db *sql.DB) error {
 // predates it, fills empty handles in step order, then enforces one handle
 // per scope. The unique index is created after the backfill: every legacy
 // row starts as the empty string, and that value would collide with itself.
-func ensureWorkingHandles(ctx context.Context, conn *sql.Conn) error {
+func ensureWorkingHandles(ctx context.Context, conn *sql.Conn, scope string) error {
 	has, err := workingColumn(ctx, conn, "handle")
 	if err != nil {
 		return err
 	}
 	if has {
 		var missing bool
-		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM working_records WHERE handle = '')`).Scan(&missing); err != nil {
+		if err := conn.QueryRowContext(ctx, workingMissingHandles, scope).Scan(&missing); err != nil {
 			return err
 		}
 		if !missing {
@@ -172,6 +172,16 @@ func ensureWorkingHandles(ctx context.Context, conn *sql.Conn) error {
 	}
 	return migrateWorkingHandles(ctx, conn)
 }
+
+// A working archive normally holds one scope. The scope range checks and
+// exact handle probe can seek the existing indexes on every turn. Archives
+// with rows from other scopes still get the original full-file check.
+const workingMissingHandles = `SELECT CASE
+	WHEN EXISTS (SELECT 1 FROM working_records WHERE scope < ?1)
+	  OR EXISTS (SELECT 1 FROM working_records WHERE scope > ?1)
+	THEN EXISTS (SELECT 1 FROM working_records WHERE handle = '')
+	ELSE EXISTS (SELECT 1 FROM working_records WHERE scope = ?1 AND handle = '')
+END`
 
 func createWorkingHandleIndexes(ctx context.Context, conn *sql.Conn) error {
 	_, err := conn.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS working_handle ON working_records(scope, handle);`+workingOrdinalIndex)

@@ -75,6 +75,36 @@ func TestWorkingStore_LegacyArchiveGainsShortHandles(t *testing.T) {
 	require.Equal(t, map[string]string{"aaa": "1", "bbb": "2", "ccc": "1"}, workingHandles(t, store.db))
 }
 
+func TestWorkingStore_BackfillsPartialHandlesThroughoutTheArchive(t *testing.T) {
+	t.Parallel()
+	const scope = "scope-b"
+	for _, example := range []struct {
+		name, publishedScope, partialScope, wantHandle string
+	}{
+		{"preceding scope", scope, "scope-a", "1"},
+		{"requested scope", scope, scope, "10"},
+		{"following scope", scope, "scope-c", "1"},
+		{"foreign rows only", "scope-c", "scope-c", "10"},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			root := t.TempDir()
+			store, err := OpenWorkingStore(root, scope)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = store.Close() })
+			_, err = store.db.Exec(`INSERT INTO working_records (id, scope, entity, revision, kind, step, body, failed, handle) VALUES
+				('published', ?, 'a.go', 'rev', 'read', 1, 'body', 0, '9'),
+				('partial', ?, 'b.go', 'rev', 'read', 2, 'body', 0, '')`, example.publishedScope, example.partialScope)
+			require.NoError(t, err)
+			require.NoError(t, store.Close())
+
+			reopened, err := OpenWorkingStore(root, scope)
+			require.NoError(t, err)
+			defer reopened.Close()
+			require.Equal(t, map[string]string{"published": "9", "partial": example.wantHandle}, workingHandles(t, reopened.db))
+		})
+	}
+}
+
 func TestWorkingStore_JournalSetupWithAnExistingReader(t *testing.T) {
 	root := t.TempDir()
 	const scope = "journal-setup"
