@@ -1,21 +1,21 @@
 package core
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
+
+	"codenerd/internal/atomicfile"
 
 	"golang.org/x/sync/singleflight"
 )
 
-// orientationProjectionCache memoizes parsing a projection file that does not
-// change between the many workspace kernels one boot constructs. The key is
-// the file's stat identity; Refresh rewrites the file atomically, which
-// changes it. Callers receive clones so no kernel can mutate another's rows.
+// The cache retains one parsed snapshot per projection path. Published entries
+// are immutable. Each kernel receives its own argument and row slices.
 type orientationProjectionCacheEntry struct {
-	size  int64
-	mod   int64
+	key   [sha256.Size]byte
 	decls string
 	facts []Fact
 }
@@ -23,34 +23,43 @@ type orientationProjectionCacheEntry struct {
 var (
 	orientationProjectionCacheMu sync.Mutex
 	orientationProjectionCache   = map[string]orientationProjectionCacheEntry{}
+	orientationProjectionFlight  singleflight.Group
+	orientationFileBuffers       = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 )
-
-func rememberOrientationProjection(path string, before os.FileInfo, statErr error, bodyLen int, decls string, facts []Fact) {
-	if statErr != nil || before == nil || before.Size() != int64(bodyLen) {
-		return
-	}
-	after, err := os.Stat(path)
-	if err != nil || after.Size() != before.Size() || after.ModTime().UnixNano() != before.ModTime().UnixNano() {
-		return
-	}
-	orientationProjectionCacheMu.Lock()
-	orientationProjectionCache[path] = orientationProjectionCacheEntry{
-		size: before.Size(), mod: before.ModTime().UnixNano(), decls: decls, facts: cloneOrientationFacts(facts),
-	}
-	orientationProjectionCacheMu.Unlock()
-}
 
 func cloneOrientationFacts(rows []Fact) []Fact {
 	if rows == nil {
 		return nil
 	}
+	var count int
+	for _, row := range rows {
+		count += len(row.Args)
+	}
 	out := make([]Fact, len(rows))
+	args := make([]any, count)
 	for i, row := range rows {
-		args := make([]any, len(row.Args))
-		copy(args, row.Args)
-		out[i] = Fact{Predicate: row.Predicate, Args: args}
+		n := copy(args, row.Args)
+		out[i] = Fact{Predicate: row.Predicate, Args: args[:n:n]}
+		args = args[n:]
 	}
 	return out
+}
+
+// readProjectionFile permits concurrent atomic replacement on Windows. The
+// caller returns the buffer after it has consumed the bytes of this snapshot.
+func readProjectionFile(path string) (*bytes.Buffer, error) {
+	file, err := atomicfile.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	buffer := orientationFileBuffers.Get().(*bytes.Buffer)
+	buffer.Reset()
+	if _, err := buffer.ReadFrom(file); err != nil {
+		orientationFileBuffers.Put(buffer)
+		return nil, err
+	}
+	return buffer, nil
 }
 
 // loadOrientationProjection splits the orientation projection (.nerd/
@@ -60,53 +69,39 @@ func cloneOrientationFacts(rows []Fact) []Fact {
 // the program is a clause no retract can remove, so every refresh would stack
 // a new head, document digest and role on top of the stale ones.
 func loadOrientationProjection(path string) (string, []Fact, error) {
-	before, statErr := os.Stat(path)
-	if statErr == nil {
-		orientationProjectionCacheMu.Lock()
-		if hit, ok := orientationProjectionCache[path]; ok &&
-			hit.size == before.Size() && hit.mod == before.ModTime().UnixNano() {
-			decls, facts := hit.decls, cloneOrientationFacts(hit.facts)
-			orientationProjectionCacheMu.Unlock()
-			return decls, facts, nil
-		}
-		orientationProjectionCacheMu.Unlock()
+	buffer, err := readProjectionFile(path)
+	if err != nil {
+		return "", nil, err
 	}
-	// The seven shards of a domain cortex boot at once and all miss together:
-	// one parse serves them (measured 2026-10-27: seven concurrent parses of
-	// the same projection, 7.9 s of CPU). Each caller gets its own clone.
-	v, err, _ := orientationProjectionFlight.Do(path, func() (any, error) {
-		decls, facts, err := parseOrientationProjection(path, before, statErr)
+	defer orientationFileBuffers.Put(buffer)
+	body := buffer.Bytes()
+	key := sha256.Sum256(body)
+	// Concurrent boots can span a refresh. Only readers of the same path
+	// and source bytes can share their parse, including parse failures.
+	v, err, _ := orientationProjectionFlight.Do(path+"\x00"+string(key[:]), func() (any, error) {
+		orientationProjectionCacheMu.Lock()
+		entry, found := orientationProjectionCache[path]
+		orientationProjectionCacheMu.Unlock()
+		if found && entry.key == key {
+			return entry, nil
+		}
+		decls, facts, err := cachedProjectionParse(projectionCachePath(path), key, func() (string, []Fact, error) {
+			return parseProjectionText(path, body)
+		})
 		if err != nil {
 			return nil, err
 		}
-		return orientationProjectionCacheEntry{decls: decls, facts: facts}, nil
+		entry = orientationProjectionCacheEntry{key: key, decls: decls, facts: facts}
+		orientationProjectionCacheMu.Lock()
+		orientationProjectionCache[path] = entry
+		orientationProjectionCacheMu.Unlock()
+		return entry, nil
 	})
 	if err != nil {
 		return "", nil, err
 	}
 	entry := v.(orientationProjectionCacheEntry)
 	return entry.decls, cloneOrientationFacts(entry.facts), nil
-}
-
-// orientationProjectionFlight coalesces concurrent parses of one projection.
-var orientationProjectionFlight singleflight.Group
-
-// parseOrientationProjection reads and parses the projection and remembers it,
-// in this process and, by its exact text, across processes
-// (orientation_projection_cache.go).
-func parseOrientationProjection(path string, before os.FileInfo, statErr error) (string, []Fact, error) {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return "", nil, err
-	}
-	decls, facts, err := cachedProjectionParse(projectionCachePath(path), body, func() (string, []Fact, error) {
-		return parseProjectionText(path, body)
-	})
-	if err != nil {
-		return "", nil, err
-	}
-	rememberOrientationProjection(path, before, statErr, len(body), decls, facts)
-	return decls, facts, nil
 }
 
 // parseProjectionText splits the projection text into its declarations and

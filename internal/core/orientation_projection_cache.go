@@ -28,9 +28,10 @@ import (
 //
 // Layout: magic, key, uvarint-prefixed declarations, uvarint row count, and
 // per row a uvarint-prefixed predicate and uvarint-prefixed arguments in the
-// store's binary fact codec.
+// store's binary fact codec. A final SHA-256 covers the preceding bytes so
+// damage to a decodable row is also a miss. Earlier formats are rebuilt.
 
-var projectionCacheMagic = []byte("CNORPRJ1")
+var projectionCacheMagic = []byte("CNORPRJ2")
 
 // projectionCachePath is where the parsed projection at projectionPath
 // (<workspace>/.nerd/orientation/orientation.mg) is remembered:
@@ -53,7 +54,8 @@ func encodeParsedProjection(key [sha256.Size]byte, decls string, facts []Fact) [
 		str([]byte(f.Predicate))
 		str(store.EncodeFactArgsBinary(f.Args))
 	}
-	return out
+	checksum := sha256.Sum256(out)
+	return append(out, checksum[:]...)
 }
 
 var errProjectionCacheMiss = errors.New("orientation projection cache miss")
@@ -64,6 +66,15 @@ func decodeParsedProjection(data []byte, key [sha256.Size]byte) (string, []Fact,
 		!bytes.Equal(data[len(projectionCacheMagic):head], key[:]) {
 		return "", nil, errProjectionCacheMiss
 	}
+	if len(data) < head+sha256.Size {
+		return "", nil, fmt.Errorf("orientation projection cache: missing checksum")
+	}
+	body := data[:len(data)-sha256.Size]
+	sum := sha256.Sum256(body)
+	if !bytes.Equal(sum[:], data[len(body):]) {
+		return "", nil, fmt.Errorf("orientation projection cache: checksum mismatch")
+	}
+	data = body
 	i := head
 	next := func() ([]byte, error) {
 		n, w := binary.Uvarint(data[i:])
@@ -84,6 +95,10 @@ func decodeParsedProjection(data []byte, key [sha256.Size]byte) (string, []Fact,
 		return "", nil, fmt.Errorf("orientation projection cache: truncated")
 	}
 	i += w
+	// Each row needs at least the two lengths for its predicate and arguments.
+	if count > uint64((len(data)-i)/2) {
+		return "", nil, fmt.Errorf("orientation projection cache: incomplete rows")
+	}
 	facts := make([]Fact, 0, count)
 	for range count {
 		pred, err := next()
@@ -109,13 +124,13 @@ func decodeParsedProjection(data []byte, key [sha256.Size]byte) (string, []Fact,
 	return string(decls), facts, nil
 }
 
-// cachedProjectionParse returns the parse of body remembered at cachePath, or
+// cachedProjectionParse returns the parse for the source digest at cachePath, or
 // parses it with parse and remembers the result. A cache that cannot be read
 // or written costs only the parse.
-func cachedProjectionParse(cachePath string, body []byte, parse func() (string, []Fact, error)) (string, []Fact, error) {
-	key := sha256.Sum256(body)
-	if data, err := os.ReadFile(cachePath); err == nil {
-		decls, facts, err := decodeParsedProjection(data, key)
+func cachedProjectionParse(cachePath string, key [sha256.Size]byte, parse func() (string, []Fact, error)) (string, []Fact, error) {
+	if buffer, err := readProjectionFile(cachePath); err == nil {
+		decls, facts, err := decodeParsedProjection(buffer.Bytes(), key)
+		orientationFileBuffers.Put(buffer)
 		if err == nil {
 			return decls, facts, nil
 		}

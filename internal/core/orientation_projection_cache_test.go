@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,7 +51,7 @@ func TestParsedProjectionCacheAnswersAsTheParser(t *testing.T) {
 	}
 	cache := projectionCachePath(path)
 	for i := 0; i < 2; i++ {
-		decls, facts, err := cachedProjectionParse(cache, []byte(projectionFixture), parse(projectionFixture))
+		decls, facts, err := cachedProjectionParse(cache, sha256.Sum256([]byte(projectionFixture)), parse(projectionFixture))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +67,7 @@ func TestParsedProjectionCacheAnswersAsTheParser(t *testing.T) {
 	}
 
 	changed := projectionFixture + `oriented_document("Docs/new.md", "d3").` + "\n"
-	_, facts, err := cachedProjectionParse(cache, []byte(changed), parse(changed))
+	_, facts, err := cachedProjectionParse(cache, sha256.Sum256([]byte(changed)), parse(changed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestParsedProjectionCacheAnswersAsTheParser(t *testing.T) {
 	if err := os.WriteFile(cache, []byte("garbage"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, facts, err := cachedProjectionParse(cache, []byte(changed), parse(changed)); err != nil || len(facts) != len(wantFacts)+1 || parses != 3 {
+	if _, facts, err := cachedProjectionParse(cache, sha256.Sum256([]byte(changed)), parse(changed)); err != nil || len(facts) != len(wantFacts)+1 || parses != 3 {
 		t.Fatalf("an unreadable cache: rows %d, parses %d, err %v", len(facts), parses, err)
 	}
 }
@@ -91,7 +92,7 @@ func TestKernelBootsTheSameRowsFromTheRememberedParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := cachedProjectionParse(projectionCachePath(path), []byte(projectionFixture), func() (string, []Fact, error) {
+	if _, _, err := cachedProjectionParse(projectionCachePath(path), sha256.Sum256([]byte(projectionFixture)), func() (string, []Fact, error) {
 		return parseProjectionText(path, []byte(projectionFixture))
 	}); err != nil {
 		t.Fatal(err)
