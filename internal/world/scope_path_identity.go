@@ -19,7 +19,10 @@ type scopePathIdentity struct {
 func newScopePathIdentity(root string) scopePathIdentity {
 	paths := scopePathIdentity{projectRoot: root}
 	if root != "" {
-		paths.physicalRoot, _ = tools.CanonicalWorkspaceRoot(root)
+		paths.physicalRoot = nativeScopeRoot(root)
+		if paths.physicalRoot == "" {
+			paths.physicalRoot, _ = tools.CanonicalWorkspaceRoot(root)
+		}
 	}
 	return paths
 }
