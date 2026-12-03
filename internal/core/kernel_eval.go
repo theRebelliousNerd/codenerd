@@ -469,17 +469,11 @@ func (k *RealKernel) externalPredicateOptionsLocked() []engine.EvalOption {
 	if k.virtualStore == nil || k.programInfo == nil || k.programInfo.Decls == nil {
 		return nil
 	}
-	allCallbacks := k.virtualStore.BuildExternalPredicates()
-	callbacks := make(map[ast.PredicateSym]engine.ExternalPredicateCallback, len(allCallbacks))
-	for pred, cb := range allCallbacks {
-		if decl, declared := k.programInfo.Decls[pred]; declared && decl.IsExternal() {
-			callbacks[pred] = cb
-		}
-	}
+	callbacks := k.virtualStore.buildExternalPredicates(k.programInfo.Decls)
 	if len(callbacks) == 0 {
 		return nil
 	}
-	logging.KernelDebug("evaluate: registered %d/%d external predicates (filtered by Decl)", len(callbacks), len(allCallbacks))
+	logging.KernelDebug("evaluate: registered %d/%d external predicates (filtered by Decl)", len(callbacks), len(externalPredicateRegistrations))
 	return []engine.EvalOption{engine.WithExternalPredicates(callbacks)}
 }
 

@@ -635,33 +635,11 @@ func (v *VirtualStore) GetTransactionManager() *TransactionManager {
 
 // Get resolves virtual predicates for the Mangle kernel on demand.
 func (v *VirtualStore) Get(query ast.Atom) ([]ast.Atom, error) {
-	switch query.Predicate.Symbol {
-	case "query_learned":
-		return v.getQueryLearnedAtoms(query)
-	case "query_session":
-		return v.getQuerySessionAtoms(query)
-	case "recall_similar":
-		return v.getRecallSimilarAtoms(query)
-	case "query_knowledge_graph":
-		return v.getQueryKnowledgeGraphAtoms(query)
-	case "query_activations":
-		return v.getQueryActivationsAtoms(query)
-	case "has_learned":
-		return v.getHasLearnedAtoms(query)
-	case "query_traces":
-		return v.getQueryTracesAtoms(query)
-	case "query_trace_stats":
-		return v.getQueryTraceStatsAtoms(query)
-	case "query_strategic":
-		return v.getQueryStrategicAtoms(query)
-	case "query_graph":
-		return v.getQueryGraphAtoms(query)
-	// string_contains is commented out as we transitioned to native :string:contains.
-	// case "string_contains":
-	// 	return v.getStringContainsAtoms(query)
-	default:
+	registration, ok := externalPredicateRegistrations[query.Predicate.Symbol]
+	if !ok {
 		return nil, nil
 	}
+	return registration.handler(v, query)
 }
 
 // rebuildPermissionCache projects the kernel's safe_action/1 facts into an

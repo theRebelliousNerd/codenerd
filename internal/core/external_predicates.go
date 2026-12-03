@@ -1,43 +1,49 @@
 package core
 
 import (
+	"strings"
+
 	"codenerd/internal/logging"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
 	"codeberg.org/TauCeti/mangle-go/engine"
 )
 
-// =============================================================================
-// EXTERNAL PREDICATE ADAPTERS (#17)
-// =============================================================================
-// These adapters bridge VirtualStore handler methods to the Mangle engine's
-// native ExternalPredicateCallback interface.
-//
-// Previously, virtual predicates were resolved via a virtualFactStore wrapper
-// that intercepted GetFacts() calls. This was fragile: it bypassed the engine's
-// built-in external predicate support, couldn't validate binding patterns at
-// analysis time, and re-queried handlers on every GetFacts call.
-//
-// Now each virtual predicate is registered as a native external predicate with
-// proper mode declarations, enabling the engine to:
-//   - Validate binding patterns at analysis time (mode checking)
-//   - Cache results within evaluation cycles (no redundant handler calls)
-//   - Apply filter pushdown for constant output filters
-
-// virtualExternalPredicate adapts a VirtualStore handler method to the Mangle
-// ExternalPredicateCallback interface.
-type virtualExternalPredicate struct {
-	predSym ast.PredicateSym
-	handler func(query ast.Atom) ([]ast.Atom, error)
-	mode    []ast.ArgMode
+// Each provider shares its registration across query dispatch and Mangle
+// evaluation. The immutable mode uses Mangle's '+' and '-' notation, and its
+// length is the registered arity. Method expressions leave the store unbound.
+type externalPredicateRegistration struct {
+	mode    string
+	handler func(*VirtualStore, ast.Atom) ([]ast.Atom, error)
 }
 
-// ShouldPushdown returns false — handlers are simple in-process calls that
-// don't benefit from subgoal pushdown.
+var externalPredicateRegistrations = map[string]externalPredicateRegistration{
+	"query_learned":         {"--", (*VirtualStore).getQueryLearnedAtoms},
+	"query_session":         {"+--", (*VirtualStore).getQuerySessionAtoms},
+	"recall_similar":        {"+--", (*VirtualStore).getRecallSimilarAtoms},
+	"query_knowledge_graph": {"+--", (*VirtualStore).getQueryKnowledgeGraphAtoms},
+	"query_graph":           {"++-", (*VirtualStore).getQueryGraphAtoms},
+	"query_strategic":       {"---", (*VirtualStore).getQueryStrategicAtoms},
+	"query_activations":     {"--", (*VirtualStore).getQueryActivationsAtoms},
+	"has_learned":           {"-", (*VirtualStore).getHasLearnedAtoms},
+	"query_traces":          {"+----", (*VirtualStore).getQueryTracesAtoms},
+	"query_trace_stats":     {"+---", (*VirtualStore).getQueryTraceStatsAtoms},
+}
+
+// virtualExternalPredicate binds one registration to the current VirtualStore
+// for the Mangle engine's ExternalPredicateCallback interface.
+type virtualExternalPredicate struct {
+	predSym ast.PredicateSym
+	store   *VirtualStore
+	externalPredicateRegistration
+}
+
+// ShouldPushdown returns false because these providers handle one predicate
+// per call and do not accept pushed-down subgoals.
 func (v *virtualExternalPredicate) ShouldPushdown() bool { return false }
 
-// ShouldQuery always returns true — handlers are cheap in-process calls
-// (no network or disk I/O that we'd want to gate).
+// ShouldQuery leaves supported queries to the handler, which may read an
+// attached data store and return a provider error.
 func (v *virtualExternalPredicate) ShouldQuery(inputs []ast.Constant, filters []ast.BaseTerm, pushdown []ast.Term) bool {
 	return true
 }
@@ -50,8 +56,8 @@ func (v *virtualExternalPredicate) ExecuteQuery(inputs []ast.Constant, filters [
 	// their original terms (variable or constant) from `filters`.
 	args := make([]ast.BaseTerm, len(v.mode))
 	inputIdx, filterIdx := 0, 0
-	for i, m := range v.mode {
-		if m == ast.ArgModeInput {
+	for i := range len(v.mode) {
+		if v.mode[i:i+1] == ast.InputString {
 			args[i] = inputs[inputIdx]
 			inputIdx++
 		} else {
@@ -62,7 +68,7 @@ func (v *virtualExternalPredicate) ExecuteQuery(inputs []ast.Constant, filters [
 	query := ast.Atom{Predicate: v.predSym, Args: args}
 
 	// Call the legacy handler.
-	results, err := v.handler(query)
+	results, err := v.handler(v.store, query)
 	if err != nil {
 		logging.Get(logging.CategoryVirtualStore).Error(
 			"External predicate %s query failed: %v", v.predSym.Symbol, err)
@@ -70,12 +76,11 @@ func (v *virtualExternalPredicate) ExecuteQuery(inputs []ast.Constant, filters [
 	}
 
 	// Extract output positions from each result atom and emit via callback.
-	// For all-input predicates (e.g. string_contains with mode('+','+')),
-	// outputs will be nil — cb(nil) signals "yes, this fact exists" to the engine.
+	// When all arguments are inputs, cb(nil) signals a matching fact.
 	for _, atom := range results {
 		var outputs []ast.BaseTerm
-		for i, m := range v.mode {
-			if m != ast.ArgModeInput && i < len(atom.Args) {
+		for i := range len(v.mode) {
+			if v.mode[i:i+1] != ast.InputString && i < len(atom.Args) {
 				outputs = append(outputs, atom.Args[i])
 			}
 		}
@@ -84,75 +89,67 @@ func (v *virtualExternalPredicate) ExecuteQuery(inputs []ast.Constant, filters [
 	return nil
 }
 
-// BuildExternalPredicates constructs the external predicate callback map
-// for the Mangle engine. This replaces the virtualFactStore interception
-// pattern with the engine's native external predicate API.
-//
-// Mode assignments:
-//
-//	query_learned/2:         mode('-', '-')                    — arg0 optional
-//	query_session/3:         mode('+', '-', '-')               — SessionID required
-//	recall_similar/3:        mode('+', '-', '-')               — Query required
-//	query_knowledge_graph/3: mode('+', '-', '-')               — Entity required
-//	query_graph/3:           mode('+', '+', '-')               — QueryType and Params required
-//	query_strategic/3:       mode('-', '-', '-')               — Category optional
-//	query_activations/2:     mode('-', '-')                    — no inputs
-//	has_learned/1:           mode('-')                         — Predicate optional
-//	query_traces/5:          mode('+', '-', '-', '-', '-')     — ShardType required
-//	query_trace_stats/4:     mode('+', '-', '-', '-')          — ShardType required
-//	string_contains/2:       mode('+', '+')                    — both required
+// BuildExternalPredicates returns a caller-owned callback map of the
+// VirtualStore's native Mangle providers.
 func (v *VirtualStore) BuildExternalPredicates() map[ast.PredicateSym]engine.ExternalPredicateCallback {
 	if v == nil {
 		return nil
 	}
-
-	mkPred := func(sym string, arity int, handler func(ast.Atom) ([]ast.Atom, error), mode ...ast.ArgMode) (ast.PredicateSym, engine.ExternalPredicateCallback) {
-		ps := ast.PredicateSym{Symbol: sym, Arity: arity}
-		return ps, &virtualExternalPredicate{
-			predSym: ps,
-			handler: handler,
-			mode:    mode,
-		}
-	}
-
-	in := ast.ArgMode(ast.ArgModeInput)
-	out := ast.ArgMode(ast.ArgModeOutput)
-	callbacks := make(map[ast.PredicateSym]engine.ExternalPredicateCallback, 12)
-
-	sym, cb := mkPred("query_learned", 2, v.getQueryLearnedAtoms, out, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("query_session", 3, v.getQuerySessionAtoms, in, out, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("recall_similar", 3, v.getRecallSimilarAtoms, in, out, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("query_knowledge_graph", 3, v.getQueryKnowledgeGraphAtoms, in, out, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("query_graph", 3, v.getQueryGraphAtoms, in, in, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("query_strategic", 3, v.getQueryStrategicAtoms, out, out, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("query_activations", 2, v.getQueryActivationsAtoms, out, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("has_learned", 1, v.getHasLearnedAtoms, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("query_traces", 5, v.getQueryTracesAtoms, in, out, out, out, out)
-	callbacks[sym] = cb
-
-	sym, cb = mkPred("query_trace_stats", 4, v.getQueryTraceStatsAtoms, in, out, out, out)
-	callbacks[sym] = cb
-
-	// string_contains is commented out as we transitioned to native :string:contains.
-	// sym, cb = mkPred("string_contains", 2, v.getStringContainsAtoms, in, in)
-	// callbacks[sym] = cb
-
+	callbacks := v.buildExternalPredicates(nil)
 	logging.VirtualStoreDebug("Built %d external predicate callbacks", len(callbacks))
 	return callbacks
+}
+
+// buildExternalPredicates binds registrations to this store. When decls is
+// supplied, only matching external declarations in the current program count.
+func (v *VirtualStore) buildExternalPredicates(decls map[ast.PredicateSym]*ast.Decl) map[ast.PredicateSym]engine.ExternalPredicateCallback {
+	var callbacks map[ast.PredicateSym]engine.ExternalPredicateCallback
+	for name, registration := range externalPredicateRegistrations {
+		pred := ast.PredicateSym{Symbol: name, Arity: len(registration.mode)}
+		if decls != nil {
+			if decl := decls[pred]; decl == nil || !decl.IsExternal() {
+				continue
+			}
+		}
+		if callbacks == nil {
+			capacity := len(externalPredicateRegistrations)
+			if decls != nil {
+				capacity = min(capacity, len(decls))
+			}
+			callbacks = make(map[ast.PredicateSym]engine.ExternalPredicateCallback, capacity)
+		}
+		callbacks[pred] = &virtualExternalPredicate{
+			predSym: pred, store: v, externalPredicateRegistration: registration,
+		}
+	}
+	return callbacks
+}
+
+// canEnumerateExternalPredicate checks both the provider and current
+// declaration without building callbacks or materializing Decl.Modes().
+func canEnumerateExternalPredicate(pred ast.PredicateSym, decl *ast.Decl) bool {
+	registration, registered := externalPredicateRegistrations[pred.Symbol]
+	if !registered || len(registration.mode) != pred.Arity || strings.Trim(registration.mode, ast.OutputString) != "" || decl == nil || !decl.IsExternal() {
+		return false
+	}
+	for _, desc := range decl.Descr {
+		if desc.Predicate.Symbol == ast.DescrMode && isAllOutputDescriptor(desc.Args, pred.Arity) {
+			return true
+		}
+	}
+	return false
+}
+
+// As in ast.Decl.Modes, only string constants in a nonempty mode are valid.
+func isAllOutputDescriptor(args []ast.BaseTerm, arity int) bool {
+	if len(args) == 0 || len(args) != arity {
+		return false
+	}
+	for _, arg := range args {
+		mode, ok := arg.(ast.Constant)
+		if !ok || mode.Type != ast.StringType || mode.Symbol != ast.OutputString {
+			return false
+		}
+	}
+	return true
 }

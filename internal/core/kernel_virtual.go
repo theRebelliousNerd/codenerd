@@ -3,8 +3,8 @@ package core
 // SetVirtualStore attaches a VirtualStore so virtual predicates can be resolved
 // via the native external predicate API.
 //
-// #17: No longer wraps the store. External predicates are registered at eval
-// time via BuildExternalPredicates() + engine.WithExternalPredicates().
+// At evaluation time, the kernel binds the callbacks for external predicates
+// that are declared in the current program.
 func (k *RealKernel) SetVirtualStore(vs *VirtualStore) {
 	k.mu.Lock()
 	defer k.mu.Unlock()

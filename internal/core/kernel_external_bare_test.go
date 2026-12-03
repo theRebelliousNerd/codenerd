@@ -66,6 +66,22 @@ func TestBareHasLearnedReadsDurablePredicates(t *testing.T) {
 	if err != nil || len(trace.RootNodes) != 1 || !reflect.DeepEqual(trace.RootNodes[0].Fact.Args, []any{"first_witness"}) {
 		t.Fatalf("bare TraceQuery no longer reports the materialized snapshot: %+v, %v", trace, err)
 	}
+
+	newDB, err := store.NewLocalStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = newDB.Close() })
+	if err := newDB.StoreFact("replacement_witness", args, "fact", 0); err != nil {
+		t.Fatal(err)
+	}
+	replacement := NewVirtualStore(nil)
+	replacement.SetLocalDB(newDB)
+	k.SetVirtualStore(replacement)
+	check("has_learned", "replacement_witness")
+	if rows, err := k.Query("readback_observation"); err != nil || len(rows) != 1 || rows[0].Args[0] != "replacement_witness" {
+		t.Fatalf("evaluation still used the old VirtualStore: %v, %v", rows, err)
+	}
 }
 
 func TestBareEnumerableExternalMatchesLivePattern(t *testing.T) {

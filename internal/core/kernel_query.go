@@ -480,33 +480,10 @@ func (k *RealKernel) QueryCallback(predicate string, cb func(Fact) error) error 
 // queryBareEnumerableExternal turns a bare name into a live enumeration
 // only when both the declaration and the registered provider accept no inputs.
 func (k *RealKernel) queryBareEnumerableExternal(pred ast.PredicateSym) ([]Fact, bool, error) {
-	decl := k.programInfo.Decls[pred]
-	if decl == nil || !decl.IsExternal() || k.virtualStore == nil {
+	if k.virtualStore == nil || !canEnumerateExternalPredicate(pred, k.programInfo.Decls[pred]) {
 		return nil, false, nil
 	}
-	for _, mode := range decl.Modes() {
-		if !allOutputMode(mode, pred.Arity) {
-			continue
-		}
-		provider, ok := k.virtualStore.BuildExternalPredicates()[pred].(*virtualExternalPredicate)
-		if ok && allOutputMode(provider.mode, pred.Arity) {
-			return k.queryExternalVirtualStore(ast.NewQuery(pred), true)
-		}
-		return nil, false, nil
-	}
-	return nil, false, nil
-}
-
-func allOutputMode(mode []ast.ArgMode, arity int) bool {
-	if len(mode) != arity {
-		return false
-	}
-	for _, arg := range mode {
-		if arg != ast.ArgModeOutput {
-			return false
-		}
-	}
-	return true
+	return k.queryExternalVirtualStore(ast.NewQuery(pred), true)
 }
 
 // queryExternalVirtualStore resolves a direct query for an external predicate

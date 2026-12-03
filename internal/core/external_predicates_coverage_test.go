@@ -26,7 +26,7 @@ func TestVirtualExternalPredicate_ExecuteQuery(t *testing.T) {
 
 	handlerCalled := false
 	var passedQuery ast.Atom
-	mockHandler := func(query ast.Atom) ([]ast.Atom, error) {
+	mockHandler := func(_ *VirtualStore, query ast.Atom) ([]ast.Atom, error) {
 		handlerCalled = true
 		passedQuery = query
 		return []ast.Atom{
@@ -39,8 +39,9 @@ func TestVirtualExternalPredicate_ExecuteQuery(t *testing.T) {
 
 	v := &virtualExternalPredicate{
 		predSym: ps,
-		handler: mockHandler,
-		mode:    []ast.ArgMode{ast.ArgModeInput, ast.ArgModeOutput},
+		externalPredicateRegistration: externalPredicateRegistration{
+			mode: "+-", handler: mockHandler,
+		},
 	}
 
 	inputs := []ast.Constant{ast.String("input_val")}
@@ -79,13 +80,14 @@ func TestVirtualExternalPredicate_ExecuteQuery(t *testing.T) {
 
 func TestVirtualExternalPredicate_ExecuteQuery_Error(t *testing.T) {
 	ps := ast.PredicateSym{Symbol: "test_pred", Arity: 1}
-	mockHandler := func(query ast.Atom) ([]ast.Atom, error) {
+	mockHandler := func(_ *VirtualStore, query ast.Atom) ([]ast.Atom, error) {
 		return nil, errors.New("some handler error")
 	}
 	v := &virtualExternalPredicate{
 		predSym: ps,
-		handler: mockHandler,
-		mode:    []ast.ArgMode{ast.ArgModeInput},
+		externalPredicateRegistration: externalPredicateRegistration{
+			mode: "+", handler: mockHandler,
+		},
 	}
 	err := v.ExecuteQuery([]ast.Constant{ast.String("val")}, nil, nil, func([]ast.BaseTerm) {})
 	if err == nil || err.Error() != "some handler error" {
@@ -105,28 +107,94 @@ func TestVirtualStore_BuildExternalPredicates(t *testing.T) {
 		t.Fatal("expected non-nil callbacks map")
 	}
 
-	expectedKeys := []string{
-		"query_learned",
-		"query_session",
-		"recall_similar",
-		"query_knowledge_graph",
-		"query_strategic",
-		"query_activations",
-		"has_learned",
-		"query_traces",
-		"query_trace_stats",
+	expectedModes := map[string]string{
+		"query_learned": "--", "query_session": "+--", "recall_similar": "+--",
+		"query_knowledge_graph": "+--", "query_graph": "++-", "query_strategic": "---",
+		"query_activations": "--", "has_learned": "-", "query_traces": "+----",
+		"query_trace_stats": "+---",
 	}
+	if len(callbacks) != len(expectedModes) {
+		t.Fatalf("registered %d callbacks, want %d", len(callbacks), len(expectedModes))
+	}
+	for name, mode := range expectedModes {
+		pred := ast.PredicateSym{Symbol: name, Arity: len(mode)}
+		callback, ok := callbacks[pred].(*virtualExternalPredicate)
+		if !ok || callback.mode != mode || callback.store != vs {
+			t.Errorf("registration of %s did not bind mode %q to this VirtualStore", pred, mode)
+		}
+	}
+	learned := ast.PredicateSym{Symbol: "has_learned", Arity: 1}
+	first := callbacks[learned]
+	delete(callbacks, learned)
+	independent := vs.BuildExternalPredicates()[learned]
+	if independent == nil || independent == first {
+		t.Fatal("rebuilding the public map did not create a fresh registration")
+	}
+}
 
-	for _, key := range expectedKeys {
-		found := false
-		for sym := range callbacks {
-			if sym.Symbol == key {
-				found = true
-				break
+func TestVirtualStoreBuildsOnlyCurrentExternalDeclarations(t *testing.T) {
+	vs := NewVirtualStore(nil)
+	learned := ast.PredicateSym{Symbol: "has_learned", Arity: 1}
+	graph := ast.PredicateSym{Symbol: "query_graph", Arity: 3}
+	wrongArity := ast.PredicateSym{Symbol: "query_graph", Arity: 2}
+	unknown := ast.PredicateSym{Symbol: "unregistered", Arity: 1}
+	external := &ast.Decl{Descr: []ast.Atom{ast.NewAtom(ast.DescrExternal)}}
+	decls := map[ast.PredicateSym]*ast.Decl{
+		learned: external, graph: {}, wrongArity: external, unknown: external,
+	}
+	callbacks := vs.buildExternalPredicates(decls)
+	if len(callbacks) != 1 || callbacks[learned] == nil {
+		t.Fatalf("first declarations produced %+v, want has_learned only", callbacks)
+	}
+	decls = map[ast.PredicateSym]*ast.Decl{graph: external}
+	callbacks = vs.buildExternalPredicates(decls)
+	if len(callbacks) != 1 || callbacks[graph] == nil {
+		t.Fatalf("replacement declarations produced %+v, want query_graph only", callbacks)
+	}
+	if got := vs.buildExternalPredicates(map[ast.PredicateSym]*ast.Decl{}); len(got) != 0 {
+		t.Fatalf("empty current program produced %+v", got)
+	}
+}
+
+func TestExternalBareEligibilityUsesBothModes(t *testing.T) {
+	learned := ast.PredicateSym{Symbol: "has_learned", Arity: 1}
+	external := ast.NewAtom(ast.DescrExternal)
+	output := ast.NewAtom(ast.DescrMode, ast.String(ast.OutputString))
+	input := ast.NewAtom(ast.DescrMode, ast.String(ast.InputString))
+	inputOutput := ast.NewAtom(ast.DescrMode, ast.String(ast.InputOutputString))
+	twoOutputs := ast.NewAtom(ast.DescrMode, ast.String(ast.OutputString), ast.String(ast.OutputString))
+	threeOutputs := ast.NewAtom(ast.DescrMode, ast.String(ast.OutputString), ast.String(ast.OutputString), ast.String(ast.OutputString))
+	for _, tc := range []struct {
+		name string
+		pred ast.PredicateSym
+		desc []ast.Atom
+		want bool
+	}{
+		{"all output", learned, []ast.Atom{external, output}, true},
+		{"later all output alternative", learned, []ast.Atom{external, input, output}, true},
+		{"non-external decl", learned, []ast.Atom{output}, false},
+		{"missing explicit mode", learned, []ast.Atom{external}, false},
+		{"input required by decl", learned, []ast.Atom{external, input}, false},
+		{"input-or-output decl", learned, []ast.Atom{external, inputOutput}, false},
+		{"wrong descriptor arity", learned, []ast.Atom{external, twoOutputs}, false},
+		{"malformed mode argument", learned, []ast.Atom{external, ast.NewAtom(ast.DescrMode, ast.Number(1))}, false},
+		{"unknown provider", ast.PredicateSym{Symbol: "unregistered", Arity: 1}, []ast.Atom{external, output}, false},
+		{"wrong provider arity", ast.PredicateSym{Symbol: "has_learned", Arity: 2}, []ast.Atom{external, twoOutputs}, false},
+		{"input required by provider", ast.PredicateSym{Symbol: "query_session", Arity: 3}, []ast.Atom{external, threeOutputs}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decl := &ast.Decl{DeclaredAtom: ast.NewQuery(tc.pred), Descr: tc.desc}
+			if got := canEnumerateExternalPredicate(tc.pred, decl); got != tc.want {
+				t.Fatalf("bare eligibility = %t, want %t", got, tc.want)
 			}
+		})
+	}
+	decl := &ast.Decl{DeclaredAtom: ast.NewQuery(learned), Descr: []ast.Atom{external, output}}
+	if allocs := testing.AllocsPerRun(100, func() {
+		if !canEnumerateExternalPredicate(learned, decl) {
+			t.Fatal("all-output registration became ineligible")
 		}
-		if !found {
-			t.Errorf("expected predicate %q in callbacks", key)
-		}
+	}); allocs != 0 {
+		t.Fatalf("bare eligibility allocated %g objects per check, want 0", allocs)
 	}
 }
