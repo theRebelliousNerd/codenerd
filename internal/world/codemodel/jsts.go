@@ -21,6 +21,9 @@ func (s *scrape) walkJS(n *sitter.Node) {
 		s.jsExport(n)
 	case "lexical_declaration", "variable_declaration":
 		s.jsLexical(n, nil)
+	case "function_signature":
+		// A source-only signature supplies neither runtime loads nor a binding.
+		return
 	case "function_declaration", "generator_function_declaration":
 		s.jsFunc(n, s.declSpan(n), false)
 	case "class_declaration", "abstract_class_declaration":

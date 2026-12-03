@@ -266,6 +266,8 @@ func goBaseKey(e *Element) string {
 	switch {
 	case e.Kind == KindHeader:
 		return HeaderKey
+	case e.Kind == KindFunctionSignature:
+		return "signature " + strings.TrimPrefix(e.Receiver+"."+e.Name, ".")
 	case e.Kind == KindSyntaxError:
 		return string(KindSyntaxError)
 	case e.Receiver != "":

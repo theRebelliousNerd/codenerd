@@ -680,7 +680,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			if isTest {
 				cache.markTestSymbols(path)
 			}
-			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || strings.EqualFold(ext, ".tsx") {
+			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || lang == "typescript" {
 				cache.markCompiledSymbols(path, version)
 			}
 

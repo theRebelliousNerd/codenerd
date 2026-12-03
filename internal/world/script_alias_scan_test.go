@@ -165,12 +165,12 @@ func TestTSXDeepMigrationReparsesUnchangedSource(t *testing.T) {
 	// Seed a same-content cache entry from the former TypeScript grammar.
 	rows, fingerprint, err := db.LoadWorldFactsForFile(path, "deep")
 	require.NoError(t, err)
-	require.Contains(t, fingerprint, "tsx1|")
+	require.True(t, strings.HasPrefix(fingerprint, typeScriptDeepProjectionStamp), fingerprint)
 	oldRows := slices.DeleteFunc(rows, func(row store.WorldFactInput) bool {
 		return row.Predicate == "code_calls"
 	})
 	require.NotEmpty(t, oldRows)
-	require.NoError(t, db.ReplaceWorldFactsForFile(path, "deep", strings.TrimPrefix(fingerprint, "tsx1|"), oldRows))
+	require.NoError(t, db.ReplaceWorldFactsForFile(path, "deep", strings.TrimPrefix(fingerprint, typeScriptDeepProjectionStamp), oldRows))
 
 	result, err = EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
 	require.NoError(t, err)

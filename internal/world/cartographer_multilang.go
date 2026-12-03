@@ -12,6 +12,7 @@ import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
 	"codenerd/internal/types"
+	"codenerd/internal/world/codemodel"
 
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/javascript"
@@ -121,6 +122,13 @@ func (c *Cartographer) mapNonGoSnapshot(fsPath, factPath, lang string, content [
 	m.walk(tree.RootNode(), "")
 
 	facts := m.facts
+	if lang == "typescript" {
+		for _, e := range codemodel.TypeScriptSignatures(tree.RootNode(), string(content)) {
+			facts = append(facts, core.Fact{Predicate: "code_defines", Args: []any{
+				factPath, factPath + ":" + e.Key, core.MangleAtom("/function_signature"), int64(e.StartLine), int64(e.EndLine),
+			}})
+		}
+	}
 	if lang == "rust" && compiledWorldLanguage(factPath) {
 		facts = append(facts, compiledDeepFacts(factPath, content)...)
 	}

@@ -33,14 +33,16 @@ const (
 	// KindHeader is a Go file's package clause, file doc, build constraints
 	// and imports: everything above the first declaration. It is addressable so
 	// file-level regions are edited through the same verbs as declarations.
-	KindHeader    Kind = "header"
-	KindFunction  Kind = "function"
-	KindMethod    Kind = "method"
-	KindStruct    Kind = "struct"
-	KindInterface Kind = "interface"
-	KindType      Kind = "type"
-	KindConst     Kind = "const"
-	KindVar       Kind = "var"
+	KindHeader   Kind = "header"
+	KindFunction Kind = "function"
+	// KindFunctionSignature is a written TypeScript declaration with no body.
+	KindFunctionSignature Kind = "function_signature"
+	KindMethod            Kind = "method"
+	KindStruct            Kind = "struct"
+	KindInterface         Kind = "interface"
+	KindType              Kind = "type"
+	KindConst             Kind = "const"
+	KindVar               Kind = "var"
 
 	// KindClass, KindEnum and KindNamespace are the declarations Python,
 	// TypeScript and JavaScript add past Go's set. A React component or a

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/world/codemodel"
 
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/golang"
@@ -754,7 +755,18 @@ func (p *TreeSitterParser) parseTypeScript(path, sourcePath string, content []by
 	var facts []Fact
 	root := tree.RootNode()
 
-	facts = append(facts, p.extractTSSymbols(root, path, string(content))...)
+	source := string(content)
+	facts = append(facts, p.extractTSSymbols(root, path, source)...)
+	for _, e := range codemodel.TypeScriptSignatures(root, source) {
+		visibility := "/private"
+		if e.Exported {
+			visibility = "/public"
+		}
+		facts = append(facts, Fact{
+			Predicate: "symbol_graph",
+			Args:      []any{path + ":" + e.Key, "/function_signature", visibility, path, e.Signature},
+		})
+	}
 	logging.WorldDebug("TreeSitter: TypeScript parsed %s - %d facts in %v", filepath.Base(path), len(facts), time.Since(start))
 	return facts, nil
 }

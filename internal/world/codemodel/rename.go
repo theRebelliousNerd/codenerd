@@ -30,8 +30,16 @@ func RenameSites(decl *File, key string, files []*File) ([]RenameSite, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%s has no element %q", decl.Path, key)
 	}
+	if e.Kind == KindFunctionSignature {
+		return nil, fmt.Errorf("semantic rename is unavailable for a declaration-only signature")
+	}
 	if e.Name == "" || e.NameStart <= 0 || e.NameEnd <= e.NameStart {
 		return nil, fmt.Errorf("%s has no identifier to rename", e.Key)
+	}
+	for _, sibling := range decl.Elements {
+		if sibling.Kind == KindFunctionSignature && sibling.Name == e.Name && sibling.Receiver == e.Receiver {
+			return nil, fmt.Errorf("semantic rename is unavailable for an overload set containing declaration-only signatures")
+		}
 	}
 	want := renameWant(decl, e)
 	if len(want) == 0 {

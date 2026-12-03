@@ -175,6 +175,9 @@ func parsedTarget(ctx context.Context, path, ref string) (*resolvedElement, erro
 	if err != nil {
 		return nil, err
 	}
+	if re.elem.Kind == codemodel.KindFunctionSignature {
+		return nil, fmt.Errorf("structural edits are unavailable for a declaration-only signature")
+	}
 	if err := requireStructuralEdits(re.model.Language); err != nil {
 		return nil, err
 	}

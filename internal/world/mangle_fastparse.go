@@ -16,20 +16,29 @@ const mangleFastSymbolVersion = 1
 // for these paths even when the file was too large to extract symbols.
 const scriptAliasFastVersion = 1
 
+// TypeScript's second fast projection adds source signatures. Version 1
+// already indexed alias topology and used the TSX grammar.
+const typeScriptSignatureFastVersion = 2
+const typeScriptDeepProjectionStamp = "ts-signatures1|"
+
 func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
+	lang := codemodel.LanguageOf(path)
+	tooLarge := s.config.MaxASTFileBytes > 0 && size > s.config.MaxASTFileBytes
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".pyi", ".mjs", ".cjs", ".mts", ".cts":
+	case ".pyi", ".mjs", ".cjs":
 		return scriptAliasFastVersion
-	case ".tsx":
-		// The previous projection parsed TSX as plain TypeScript.
-		if s.config.MaxASTFileBytes <= 0 || size <= s.config.MaxASTFileBytes {
+	case ".mts", ".cts":
+		if tooLarge {
 			return scriptAliasFastVersion
 		}
+		return typeScriptSignatureFastVersion
 	}
-	if s.config.MaxASTFileBytes > 0 && size > s.config.MaxASTFileBytes {
+	if tooLarge {
 		return 0
 	}
-	lang := codemodel.LanguageOf(path)
+	if lang == codemodel.LangTypeScript || lang == codemodel.LangTSX {
+		return typeScriptSignatureFastVersion
+	}
 	if lang == codemodel.LangMangle {
 		return mangleFastSymbolVersion
 	}

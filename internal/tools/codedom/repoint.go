@@ -85,6 +85,9 @@ func executeRepoint(ctx context.Context, args map[string]any) (string, error) {
 	if len(fromSyms) != 1 {
 		return "", fmt.Errorf("from %q must name one element", from)
 	}
+	if fromSyms[0].Kind == string(codemodel.KindFunctionSignature) {
+		return "", fmt.Errorf("repoint is unavailable for a declaration-only signature")
+	}
 	if err := requireStructuralEdits(codemodel.LanguageOf(fromSyms[0].File)); err != nil {
 		return "", err
 	}

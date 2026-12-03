@@ -174,9 +174,15 @@ func (s *StructureIndex) assignRefsLocked(newFiles map[string]bool) {
 	for canonical, f := range s.files {
 		isNew := newFiles[canonical]
 		symbols, symbolsChanged := setStructureRefs(f.symbols, isNew, func(sym StructSymbol) string {
+			if sym.Kind == string(codemodel.KindFunctionSignature) {
+				return sym.ID
+			}
 			return refFor(f, canonical, sym.Key, counts[f.dir+"\x00"+sym.Key] > 1)
 		})
 		lastGood, lastGoodChanged := setStructureRefs(f.lastGood, false, func(sym StructSymbol) string {
+			if sym.Kind == string(codemodel.KindFunctionSignature) {
+				return sym.ID
+			}
 			return refFor(f, canonical, sym.Key, true)
 		})
 		if isNew {
@@ -355,7 +361,9 @@ func symbolFromElement(e *codemodel.Element, text, canonical, pkg, dir, lang str
 	if e.Kind == codemodel.KindSyntaxError {
 		sym.Doc = e.Err
 	}
-	if lang == codemodel.LangGo || codemodel.IsScriptLang(lang) {
+	if e.Kind == codemodel.KindFunctionSignature {
+		sym.ID = canonical + ":" + e.Key
+	} else if lang == codemodel.LangGo || codemodel.IsScriptLang(lang) {
 		sym.ID = pkg + "." + e.Name
 		if e.Receiver != "" {
 			sym.ID = pkg + "." + e.Receiver + "." + e.Name
@@ -644,7 +652,7 @@ func (s *StructureIndex) resolveAnyLocked(query string) []StructSymbol {
 func (s *StructureIndex) resolveLocked(query string) []StructSymbol {
 	var targets []StructSymbol
 	for _, sym := range s.resolveAnyLocked(query) {
-		if callableKind(sym.Kind) {
+		if callableKind(sym.Kind) || sym.Kind == string(codemodel.KindFunctionSignature) {
 			targets = append(targets, sym)
 		}
 	}
@@ -685,7 +693,7 @@ func (s *StructureIndex) Callers(ctx context.Context, query string) ([]StructSym
 func (s *StructureIndex) callersOfLocked(targets []StructSymbol) []StructCallerMatch {
 	names := make(map[string][]StructSymbol)
 	for _, t := range targets {
-		if !codemodel.IsDeclarationOnlyLang(t.lang) {
+		if !codemodel.IsDeclarationOnlyLang(t.lang) && t.Kind != string(codemodel.KindFunctionSignature) {
 			names[t.name] = append(names[t.name], t)
 		}
 	}
@@ -796,7 +804,10 @@ func (s *StructureIndex) Callees(ctx context.Context, query string) ([]StructSym
 func noteCompiledEdgeDeficits(stats *StructureStats, targets []StructSymbol) {
 	seen := make(map[string]bool)
 	for _, target := range targets {
-		if codemodel.IsDeclarationOnlyLang(target.lang) && !seen[target.File] {
+		if target.Kind == string(codemodel.KindFunctionSignature) && !seen[target.File] {
+			seen[target.File] = true
+			stats.Deficits = append(stats.Deficits, StructDeficit{Path: target.File, Reason: "runtime call resolution is unavailable for declaration-only signatures"})
+		} else if codemodel.IsDeclarationOnlyLang(target.lang) && !seen[target.File] {
 			seen[target.File] = true
 			stats.Deficits = append(stats.Deficits, StructDeficit{Path: target.File, Reason: "call resolution is unavailable for this language"})
 		}
@@ -868,7 +879,7 @@ func (s *StructureIndex) Unreferenced(ctx context.Context, path string) ([]Struc
 			uses[name] += n
 		}
 		for _, sym := range f.symbols {
-			if sym.lang == codemodel.LangGo || codemodel.IsScriptLang(sym.lang) {
+			if sym.Kind != string(codemodel.KindFunctionSignature) && (sym.lang == codemodel.LangGo || codemodel.IsScriptLang(sym.lang)) {
 				decls[sym.name]++
 			}
 		}
@@ -885,7 +896,7 @@ func (s *StructureIndex) Unreferenced(ctx context.Context, path string) ([]Struc
 			continue
 		}
 		for _, sym := range f.symbols {
-			if sym.name == "_" || sym.Kind == string(codemodel.KindSyntaxError) || isToolchainEntryPoint(sym.name) || pythonDunder(sym) || uses[sym.name] > decls[sym.name] {
+			if sym.name == "_" || sym.Kind == string(codemodel.KindFunctionSignature) || sym.Kind == string(codemodel.KindSyntaxError) || isToolchainEntryPoint(sym.name) || pythonDunder(sym) || uses[sym.name] > decls[sym.name] {
 				continue
 			}
 			out = append(out, sym)

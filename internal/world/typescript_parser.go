@@ -3,6 +3,7 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/world/codemodel"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -77,6 +78,20 @@ func (p *TypeScriptCodeParser) Parse(path string, content []byte) ([]CodeElement
 
 	// Walk tree to extract elements
 	p.walkNode(root, path, relPath, "", content, lines, defaultActions, &elements, classRefs)
+	if parser == p.tsParser {
+		for _, e := range codemodel.TypeScriptSignatures(root, string(content)) {
+			visibility := VisibilityPrivate
+			if e.Exported {
+				visibility = VisibilityPublic
+			}
+			elements = append(elements, CodeElement{
+				Ref: relPath + ":" + e.Key, Type: ElementType(e.Kind), File: path,
+				Name: e.Name, StartLine: e.StartLine, EndLine: e.EndLine,
+				Signature: e.Signature, Body: string(content[e.Start:e.End]),
+				Visibility: visibility, Actions: []ActionType{ActionView}, Package: "typescript",
+			})
+		}
+	}
 
 	logging.WorldDebug("TypeScriptCodeParser: parsed %s - %d elements in %v",
 		filepath.Base(path), len(elements), time.Since(start))

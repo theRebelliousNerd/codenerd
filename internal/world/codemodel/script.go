@@ -179,6 +179,9 @@ func parseScriptAt(path, absPath, root, src string) *File {
 		sc.fixPythonScopes()
 	default:
 		sc.walkJS(rootNode)
+		if lang == LangTypeScript || lang == LangTSX {
+			sc.elements = append(sc.elements, TypeScriptSignatures(rootNode, src)...)
+		}
 	}
 	sc.collectErrors(rootNode)
 	return sc.finish(f, rootNode)

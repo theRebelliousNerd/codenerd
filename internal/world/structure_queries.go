@@ -394,6 +394,11 @@ func (s *StructureIndex) usesOnce(ctx context.Context, ref string) (*StructSymbo
 		return nil, nil, stats, nil, ambiguityError(ref, matches)
 	}
 	target := matches[0]
+	if target.Kind == string(codemodel.KindFunctionSignature) {
+		s.mu.Unlock()
+		stats.Deficits = append(stats.Deficits, StructDeficit{Path: target.File, Reason: "reference resolution is unavailable for declaration-only signatures"})
+		return &target, nil, stats, nil, nil
+	}
 	if codemodel.IsDeclarationOnlyLang(target.lang) {
 		s.mu.Unlock()
 		stats.Deficits = append(stats.Deficits, StructDeficit{Path: target.File, Reason: "reference resolution is unavailable for this language"})

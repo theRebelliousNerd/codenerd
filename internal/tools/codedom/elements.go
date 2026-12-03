@@ -89,7 +89,7 @@ func ElementsFromSource(path, content string) []CodeElement {
 	if f, ok := codemodel.Parse(path, content); ok {
 		out := make([]CodeElement, 0, len(f.Elements))
 		for _, e := range f.Elements {
-			if e.Kind == codemodel.KindHeader || e.Kind == codemodel.KindSyntaxError {
+			if e.Kind == codemodel.KindHeader || e.Kind == codemodel.KindSyntaxError || e.Kind == codemodel.KindFunctionSignature {
 				continue
 			}
 			out = append(out, CodeElement{
@@ -851,7 +851,7 @@ func renderElement(re *resolvedElement, part string, full bool) (string, error) 
 			return sb.String(), nil
 		}
 	}
-	if codemodel.IsDeclarationOnlyLang(re.model.Language) {
+	if codemodel.IsDeclarationOnlyLang(re.model.Language) || e.Kind == codemodel.KindFunctionSignature {
 		sb.WriteString(re.model.NumberedElement(e))
 	} else {
 		sb.WriteString(re.model.NumberedLines(e.StartLine, e.EndLine))

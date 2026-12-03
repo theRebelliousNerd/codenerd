@@ -18,6 +18,7 @@ import (
 	"codenerd/internal/store"
 	"codenerd/internal/tools"
 	"codenerd/internal/types"
+	"codenerd/internal/world/codemodel"
 )
 
 // DeepResult describes a deep (Cartographer) scan.
@@ -109,8 +110,8 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			projectionStamp := ""
 			if compiled {
 				projectionStamp = compiledSymbolStamp
-			} else if strings.EqualFold(filepath.Ext(canonical), ".tsx") {
-				projectionStamp = "tsx1|"
+			} else if lang := codemodel.LanguageOf(canonical); lang == codemodel.LangTypeScript || lang == codemodel.LangTSX {
+				projectionStamp = typeScriptDeepProjectionStamp
 			}
 			stampText, currentProjection := strings.CutPrefix(cachedFp, projectionStamp)
 			if !currentProjection {
