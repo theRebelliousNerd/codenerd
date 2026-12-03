@@ -25,6 +25,12 @@ type Response struct {
 }
 
 func (r *Response) UnmarshalJSON(b []byte) error {
+	if err := checkUniqueMembers(b, []string{"model", "answers", "usage"}, map[string][]string{
+		"answers": nil,
+		"usage":   {"input_tokens", "output_tokens"},
+	}); err != nil {
+		return err
+	}
 	var wire struct {
 		Model   string                     `json:"model"`
 		Answers map[string]json.RawMessage `json:"answers"`
@@ -81,6 +87,21 @@ func (r *Response) answer(name, want string, out any) error {
 	raw, ok := r.answers[name]
 	if !ok {
 		return fmt.Errorf("typesafe: no answer named %q (answered: %v)", name, r.Names())
+	}
+	var fields []string
+	var nested map[string][]string
+	switch want {
+	case "noul":
+		fields = []string{"type", "noul"}
+	case "choice":
+		fields = []string{"type", "choice", "confidence", "probabilities"}
+		nested = map[string][]string{"probabilities": nil}
+	case "score":
+		fields = []string{"type", "score", "confidence", "legend", "probabilities"}
+		nested = map[string][]string{"legend": nil, "probabilities": nil}
+	}
+	if err := checkUniqueMembers(raw, fields, nested); err != nil {
+		return fmt.Errorf("typesafe: answer %q is malformed: %w", name, err)
 	}
 	var tag struct {
 		Type string `json:"type"`
