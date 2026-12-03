@@ -1175,10 +1175,9 @@ func (e *Engine) GetFacts(predicate string) ([]Fact, error) {
 }
 
 // AtomStrings returns every fact the store holds for predicate, each rendered
-// by the engine itself (ast.Atom.String) and sorted. GetFacts converts
-// constants to Go values, which folds a name and a string with the same text
-// into one Go string and prints lists, maps and pairs by their symbol; a tool
-// that shows a user what a program derived needs the engine's own spelling.
+// by the engine itself (ast.Atom.String) and sorted. GetFacts projects
+// names, strings, bytes, and composite values as Go strings. Use AtomStrings
+// when a caller needs the original literal types in a whole fact.
 func (e *Engine) AtomStrings(predicate string) ([]string, error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -1483,6 +1482,10 @@ func constantToInterface(constant ast.Constant) any {
 		return time.Unix(0, constant.NumValue).UTC()
 	case ast.DurationType:
 		return time.Duration(constant.NumValue)
+	case ast.ListShape, ast.MapShape, ast.PairShape, ast.StructShape:
+		// Composite constants keep their payload in child terms. Render it
+		// with the engine's Mangle spelling, including nested literal types.
+		return constant.String()
 	default:
 		// DEFENSIVE: Fallback to Symbol instead of String() to avoid quotes/formatting
 		// Log warning for unknown types to catch new AST types early
