@@ -98,7 +98,11 @@ func (s *LocalStore) ReplaceWorldFactsForFile(path, depth, fingerprint string, f
 // transaction. Only Path and Fingerprint from each update's metadata are
 // used. World file metadata and other depths remain untouched.
 func (s *LocalStore) ReplaceWorldFactsForFiles(depth string, updates []FileUpdates) error {
-	if len(updates) == 0 {
+	return s.replaceWorldFactSets(depth, updates, nil)
+}
+
+func (s *LocalStore) replaceWorldFactSets(depth string, updates, journal []FileUpdates) error {
+	if len(updates) == 0 && len(journal) == 0 {
 		return nil
 	}
 	timer := logging.StartTimer(logging.CategoryStore, "ReplaceWorldFactsForFile")
@@ -131,13 +135,18 @@ func (s *LocalStore) ReplaceWorldFactsForFiles(depth string, updates []FileUpdat
 	}
 	defer stmt.Close()
 
-	for _, u := range updates {
-		if _, err := del.Exec(u.Meta.Path, depth); err != nil {
-			return fmt.Errorf("replace world facts for %s: %w", u.Meta.Path, err)
-		}
-		for _, f := range u.Facts {
-			if _, err := stmt.Exec(u.Meta.Path, depth, u.Meta.Fingerprint, f.Predicate, EncodeFactArgsBinary(f.Args)); err != nil {
+	for _, set := range []struct {
+		depth   string
+		updates []FileUpdates
+	}{{depth, updates}, {deepPublicationDepth, journal}} {
+		for _, u := range set.updates {
+			if _, err := del.Exec(u.Meta.Path, set.depth); err != nil {
 				return fmt.Errorf("replace world facts for %s: %w", u.Meta.Path, err)
+			}
+			for _, f := range u.Facts {
+				if _, err := stmt.Exec(u.Meta.Path, set.depth, u.Meta.Fingerprint, f.Predicate, EncodeFactArgsBinary(f.Args)); err != nil {
+					return fmt.Errorf("replace world facts for %s: %w", u.Meta.Path, err)
+				}
 			}
 		}
 	}

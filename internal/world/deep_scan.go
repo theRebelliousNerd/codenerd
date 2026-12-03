@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,8 @@ type DeepResult struct {
 	FilesParsed  int
 	Duration     time.Duration
 	corruptPrior bool
+	publications map[string]store.DeepPublication
+	acknowledge  map[string]string
 }
 
 // EnsureDeepFactsInRoot ensures deep world facts for paths under root.
@@ -40,6 +43,9 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 
 func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db *store.LocalStore, workers int, readSource deepSourceReader) (*DeepResult, error) {
 	start := time.Now()
+	if db != nil {
+		defer db.LockDeepProjection()()
+	}
 	root = workspaceRootOrCwd(root)
 	canonical, canonicalErr := tools.CanonicalWorkspaceRoot(root)
 	if canonicalErr != nil {
@@ -57,6 +63,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 		resolved = append(resolved, abs)
 	}
 	paths = resolved
+	seen := make(map[string]bool, len(paths))
 
 	if workers <= 0 {
 		workers = max(min(runtime.NumCPU(), 8), 2)
@@ -71,18 +78,30 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 	retractFacts := make([]core.Fact, 0)
 	parsed := 0
 	corruptPrior := false
-	var pending []store.FileUpdates
+	var pending, journal []store.FileUpdates
 	var cacheReadErrors []error
-	queueCacheWrite := func(path, fingerprint string, facts []core.Fact) {
+	publications := make(map[string]store.DeepPublication)
+	acknowledge := make(map[string]string)
+	queueCacheWrite := func(path, fingerprint string, facts []core.Fact, prior []store.WorldFactInput, priorCorrupt bool) {
 		inputs := make([]store.WorldFactInput, 0, len(facts))
 		for _, f := range facts {
 			inputs = append(inputs, store.WorldFactInput{Predicate: f.Predicate, Args: f.Args})
+		}
+		generation := rand.Text()
+		outputFingerprint := fingerprint
+		if len(facts) == 0 {
+			outputFingerprint = ""
 		}
 		mu.Lock()
 		pending = append(pending, store.FileUpdates{
 			Meta:  store.WorldFileMeta{Path: path, Fingerprint: fingerprint},
 			Facts: inputs,
 		})
+		journal = append(journal, store.DeepRetractionUpdate(path, generation, prior, priorCorrupt))
+		publications[path] = store.DeepPublication{Generation: generation, Fingerprint: outputFingerprint}
+		if len(prior) != 0 || priorCorrupt {
+			acknowledge[path] = generation
+		}
 		mu.Unlock()
 	}
 
@@ -91,6 +110,10 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			continue
 		}
 		canonical := types.CanonicalPath(root, p)
+		if seen[canonical] {
+			continue
+		}
+		seen[canonical] = true
 		fsPath := types.ResolveWorkspacePath(root, canonical)
 		wg.Go(func() {
 			sem <- struct{}{}
@@ -105,29 +128,40 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			// Load cached deep facts for retraction and/or reuse.
 			var cachedFacts []core.Fact
 			cachedFp := ""
+			var replay []store.WorldFactInput
+			var incompletePrior bool
 			if db != nil {
 				oldInputs, oldFp, loadErr := db.LoadWorldFactsForFile(canonical, "deep")
-				if errors.Is(loadErr, store.ErrCorruptWorldCache) {
-					mu.Lock()
-					corruptPrior = true
-					mu.Unlock()
-				} else if loadErr != nil {
+				missingPrior := errors.Is(loadErr, store.ErrCorruptWorldCache)
+				if loadErr != nil && !missingPrior {
 					mu.Lock()
 					cacheReadErrors = append(cacheReadErrors, fmt.Errorf("load deep cache for %s: %w", canonical, loadErr))
 					mu.Unlock()
 					return
 				}
-				if loadErr == nil && len(oldInputs) > 0 {
-					cachedFp = oldFp
-					cachedFacts = make([]core.Fact, 0, len(oldInputs))
-					for _, in := range oldInputs {
-						cachedFacts = append(cachedFacts, core.Fact{Predicate: in.Predicate, Args: in.Args})
-					}
-					// Always retract existing deep facts for this file to avoid duplicates.
+				unpublished, generation, unknownEarlier, readErr := db.LoadDeepRetractions(canonical)
+				if readErr != nil {
 					mu.Lock()
-					retractFacts = append(retractFacts, cachedFacts...)
+					cacheReadErrors = append(cacheReadErrors, fmt.Errorf("load deep retirement journal for %s: %w", canonical, readErr))
 					mu.Unlock()
+					return
 				}
+				incompletePrior = missingPrior || unknownEarlier
+				replay = append(unpublished, oldInputs...)
+				cachedFp = oldFp
+				for _, in := range oldInputs {
+					cachedFacts = append(cachedFacts, core.Fact{Predicate: in.Predicate, Args: in.Args})
+				}
+				mu.Lock()
+				corruptPrior = corruptPrior || incompletePrior
+				for _, in := range replay {
+					retractFacts = append(retractFacts, core.Fact{Predicate: in.Predicate, Args: in.Args})
+				}
+				publications[canonical] = store.DeepPublication{Generation: generation, Fingerprint: oldFp}
+				if len(unpublished) != 0 || unknownEarlier {
+					acknowledge[canonical] = generation
+				}
+				mu.Unlock()
 			}
 
 			lang := codemodel.LanguageOf(canonical)
@@ -160,7 +194,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				// An equal hash reuses the parse; refresh trusted metadata if the
 				// observation still describes the bytes we just read.
 				if db != nil && fp != cachedFp {
-					queueCacheWrite(canonical, fp, cachedFacts)
+					queueCacheWrite(canonical, fp, cachedFacts, replay, incompletePrior)
 				}
 				reloadPrior()
 				return
@@ -181,7 +215,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			parsed++
 			mu.Unlock()
 			if db != nil {
-				queueCacheWrite(canonical, fp, deepFacts)
+				queueCacheWrite(canonical, fp, deepFacts, replay, incompletePrior)
 			}
 
 			mu.Lock()
@@ -195,7 +229,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 		return nil, err
 	}
 	if db != nil {
-		if err := db.ReplaceWorldFactsForFiles("deep", pending); err != nil {
+		if err := db.StageDeepWorldFacts(pending, journal); err != nil {
 			return nil, fmt.Errorf("persist deep cache: %w", err)
 		}
 	}
@@ -207,6 +241,8 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 		FilesParsed:  parsed,
 		Duration:     time.Since(start),
 		corruptPrior: corruptPrior,
+		publications: publications,
+		acknowledge:  acknowledge,
 	}, nil
 }
 
@@ -261,12 +297,32 @@ func deepSourceStamp(path string, initial, opened os.FileInfo, size int, stamp c
 	return stamp
 }
 
-// ApplyDeepResult publishes retractions and measurements as one kernel change
-// when the kernel supports transactions.
+// ApplyDeepResult publishes a prepared cache generation to the kernel and
+// then acknowledges its pending retractions. Cache staging and live apply
+// are independent commit points. A failed live operation leaves the exact
+// retractions available for retry, including after the store is reopened.
 func ApplyDeepResult(kernel types.Kernel, db *store.LocalStore, result *DeepResult) error {
+	if db != nil {
+		defer db.LockDeepProjection()()
+		if err := db.VerifyDeepPublication(result.publications); err != nil {
+			return err
+		}
+	}
 	if err := recoverDeepRetractions(kernel, db, result); err != nil {
 		return err
 	}
+	if err := publishDeepFacts(kernel, result); err != nil {
+		return err
+	}
+	if db != nil {
+		if err := db.AcknowledgeDeepPublication(result.acknowledge); err != nil {
+			return fmt.Errorf("acknowledge deep cache after publishing live facts: %w", err)
+		}
+	}
+	return nil
+}
+
+func publishDeepFacts(kernel types.Kernel, result *DeepResult) error {
 	if len(result.RetractFacts) == 0 && len(result.NewFacts) == 0 {
 		return nil
 	}
@@ -294,6 +350,9 @@ func recoverDeepRetractions(kernel types.Kernel, db *store.LocalStore, result *D
 		return nil
 	}
 
+	if db == nil {
+		return fmt.Errorf("deep scan recovery requires its cache")
+	}
 	cached, err := db.LoadAllWorldFacts("deep")
 	if err != nil {
 		return fmt.Errorf("deep scan recovery cannot verify remaining cached facts: %w", err)

@@ -34,6 +34,8 @@ func TestDeepScanFingerprintAndFactsUseOneSource(t *testing.T) {
 			db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "deep.db"))
 			require.NoError(t, err)
 			t.Cleanup(func() { db.Close() })
+			kernel, err := core.NewRealKernelWithWorkspace(root)
+			require.NoError(t, err)
 
 			// Replace the path after the scan has observed its source, before
 			// structural or flow projection. Mapping through the path here
@@ -73,12 +75,14 @@ func TestDeepScanFingerprintAndFactsUseOneSource(t *testing.T) {
 			stamp, ok := parseContentFingerprint(key)
 			require.True(t, ok, fingerprint)
 			require.Equal(t, hashObservedBytes([]byte(tc.before)), stamp.hash)
+			require.NoError(t, ApplyDeepResult(kernel, db, first))
 
 			second, err := EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
 			require.NoError(t, err)
 			require.Equal(t, 1, second.FilesParsed)
 			require.True(t, deepFactsContainSymbol(second.NewFacts, tc.second))
 			require.False(t, deepFactsContainSymbol(second.NewFacts, tc.first))
+			require.NoError(t, ApplyDeepResult(kernel, db, second))
 
 			reuse, err := EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
 			require.NoError(t, err)

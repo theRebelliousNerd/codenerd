@@ -57,6 +57,7 @@ import (
 type LocalStore struct {
 	db              *sql.DB
 	mu              sync.RWMutex
+	deepProjection  sync.Mutex // Serializes deep preparation and publication through this store handle.
 	dbPath          string
 	embeddingEngine embedding.EmbeddingEngine // Optional embedding engine for semantic search
 	// vectorExt is atomic: search paths, re-embed workers and the background
