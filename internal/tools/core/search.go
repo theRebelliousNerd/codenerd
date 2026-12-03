@@ -807,15 +807,13 @@ func executeSearchExpand(ctx context.Context, args map[string]any) (string, erro
 		return "", fmt.Errorf("handle is required; it is reported by search_code")
 	}
 
-	window := observation.Window{}
+	offset, limit, err := retainedPageBounds(args)
+	if err != nil {
+		return "", err
+	}
+	window := observation.Window{Offset: offset, Limit: limit}
 	if file, ok := args["file"].(string); ok {
 		window.File = strings.TrimSpace(file)
-	}
-	if v, ok := argInt(args, "offset"); ok && v > 0 {
-		window.Offset = v
-	}
-	if v, ok := argInt(args, "max_lines"); ok && v > 0 {
-		window.Limit = v
 	}
 
 	hydrated, err := observation.Shared().Hydrate(handle, window)

@@ -2,10 +2,12 @@ package core
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 
 	"codenerd/internal/observation"
+	"codenerd/internal/tools"
 )
 
 // A model holding a subagent handle reaches for the one recall verb, and it is
@@ -44,5 +46,55 @@ func TestRecallContext_RedeemsAWithheldKnowledgeHandle(t *testing.T) {
 	out, err := RecallContextTool().Execute(t.Context(), map[string]any{"id": handle})
 	if err != nil || out != text {
 		t.Fatalf("recall_context(%q) = %q, %v", handle, out, err)
+	}
+}
+
+func TestRegisteredRetainedPagesRejectIntegersOutsideNativeRange(t *testing.T) {
+	registry := tools.NewRegistry()
+	if err := RegisterAll(registry); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := seedCodeWorkspace(t)
+	ctx := wsCtx(root)
+	found, err := registry.Execute(ctx, "search_code", map[string]any{"pattern": "Encode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchHandle := handleFrom(t, found.Result)
+	knowledgeHandle := observation.SharedKnowledge().Retain("first retained line\nsecond retained line")
+	if knowledgeHandle == "" {
+		t.Fatal("withheld knowledge was not retained")
+	}
+
+	for _, route := range []struct {
+		name, verb, idKey, handle, limitKey, retainedText string
+	}{
+		{"search expand", "search_expand", "handle", searchHandle, "max_lines", "total := Encode(1)"},
+		{"recall search", "recall_context", "id", searchHandle, "limit", "total := Encode(1)"},
+		{"recall knowledge", "recall_context", "id", knowledgeHandle, "limit", "second retained line"},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			out, err := registry.Execute(ctx, route.verb, map[string]any{
+				route.idKey: route.handle, "offset": int64(1), route.limitKey: int64(math.MaxInt),
+			})
+			if err != nil || out == nil || !strings.Contains(out.Result, route.retainedText) {
+				t.Fatalf("valid offset and maximum limit = %#v, %v", out, err)
+			}
+			out, err = registry.Execute(ctx, route.verb, map[string]any{
+				route.idKey: route.handle, "offset": int64(math.MaxInt),
+			})
+			if out != nil && strings.Contains(out.Result, route.retainedText) {
+				t.Fatalf("maximum offset returned earlier evidence: %q", out.Result)
+			}
+			tooLarge := uint64(math.MaxInt) + 1
+			for _, field := range []string{"offset", route.limitKey} {
+				out, err = registry.Execute(ctx, route.verb, map[string]any{
+					route.idKey: route.handle, field: tooLarge,
+				})
+				if err == nil || (out != nil && out.Result != "") {
+					t.Errorf("out-of-range %s fell back to a page: %#v, %v", field, out, err)
+				}
+			}
+		})
 	}
 }

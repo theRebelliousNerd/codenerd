@@ -30,9 +30,30 @@ var retainedHandleRedeemers = map[string]func(context.Context, map[string]any) (
 // withheld]" pointer names its handle). offset and max_lines count lines.
 func executeKnowledgeRead(_ context.Context, args map[string]any) (string, error) {
 	handle, _ := args["handle"].(string)
-	offset, _ := argInt(args, "offset")
-	limit, _ := argInt(args, "max_lines")
+	offset, limit, err := retainedPageBounds(args)
+	if err != nil {
+		return "", err
+	}
 	return observation.SharedKnowledge().Read(handle, offset, limit)
+}
+
+// An omitted bound selects the default; an invalid bound cannot safely
+// select an earlier page of retained evidence.
+func retainedPageBounds(args map[string]any) (offset, limit int, err error) {
+	for _, bound := range []struct {
+		key   string
+		value *int
+	}{{"offset", &offset}, {"max_lines", &limit}} {
+		if args[bound.key] == nil {
+			continue
+		}
+		value, ok := tools.ArgIntStrict(args, bound.key)
+		if !ok {
+			return 0, 0, fmt.Errorf("%s must be an integer in the supported range", bound.key)
+		}
+		*bound.value = value
+	}
+	return offset, limit, nil
 }
 
 func RecallContextTool() *tools.Tool {
