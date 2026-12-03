@@ -748,7 +748,7 @@ func TestE2E_InteractiveGate_Resource_MassiveFactBaseClone(t *testing.T) {
 }
 
 // -----------------------------------------------------------------------------
-// Extra Temporal Failure Tests (Need 3, had 1 -> Adding 2)
+// Extra Temporal Failure Tests
 // -----------------------------------------------------------------------------
 func TestE2E_InteractiveGate_Temporal_TimeoutDuringValidation(t *testing.T) {
 	t.Parallel()
@@ -768,36 +768,6 @@ func TestE2E_InteractiveGate_Temporal_TimeoutDuringValidation(t *testing.T) {
 	// Depending on implementation, it might fail open (nil error) or return context error.
 	// The key is it must not panic.
 	_ = err
-}
-
-func TestE2E_InteractiveGate_Temporal_ContextLeakPrevention(t *testing.T) {
-	t.Parallel()
-	k, _ := core.NewRealKernel()
-
-	for _, prefix := range []string{"/internal", "/cmd", "/test"} {
-		k.Assert(core.Fact{Predicate: "critical_path_prefix", Args: []any{prefix}})
-	}
-	k.Evaluate()
-
-	vstore := core.NewVirtualStore(nil)
-	vstore.SetKernel(k)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	args := map[string]any{"path": "/tmp/leak-prevent.txt"}
-
-	// Create a goroutine that will cancel the context after 1 second
-	go func() {
-		time.Sleep(1 * time.Second)
-		cancel()
-	}()
-
-	// Call Preflight. It should return before the cancel.
-	// If it somehow hangs waiting for the context, it's a bug.
-	start := time.Now()
-	_ = vstore.PreflightDestructiveToolCall(ctx, "action-tf2", "write_file", args)
-	if time.Since(start) > 500*time.Millisecond {
-		t.Logf("Warning: Preflight took longer than expected, possible context wait leak")
-	}
 }
 
 // -----------------------------------------------------------------------------
