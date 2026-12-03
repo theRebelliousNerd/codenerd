@@ -109,7 +109,7 @@ func TestWorkingRetention_KeepsWhatCanBeRedeemedAndPrunesTheRest(t *testing.T) {
 
 	// A scope this process is using: opened through the real store, so its
 	// owner record is the one production writes.
-	live, err := OpenWorkingStore(ws, "session/probe/live")
+	live, err := OpenWorkingStoreWithContext(t.Context(), ws, "session/probe/live")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestRetireWorkingScope_RemovesTheArchiveItsExecutorIsDoneWith(t *testing.T)
 	t.Parallel()
 	ws := t.TempDir()
 	for _, scope := range []string{"session/task/done", "session/root/kept"} {
-		s, err := OpenWorkingStore(ws, scope)
+		s, err := OpenWorkingStoreWithContext(t.Context(), ws, scope)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -99,7 +99,7 @@ func TestCountFact_MangleAtomScalesWithText(t *testing.T) {
 
 func TestWorkingStore_SaveRejectsEmptyID(t *testing.T) {
 	t.Parallel()
-	w, err := NewWorkingSet(t.TempDir(), "ids", config.DefaultWorkingConfig())
+	w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "ids", config.DefaultWorkingConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestWorkingStore_SaveRejectsEmptyID(t *testing.T) {
 // time: the harness reports the reason, and a flapping reason is a lying one.
 func TestWorkingSetContinue_MultiStopIsDeterministic(t *testing.T) {
 	t.Parallel()
-	w, err := NewWorkingSet(t.TempDir(), "stops", config.DefaultWorkingConfig())
+	w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "stops", config.DefaultWorkingConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

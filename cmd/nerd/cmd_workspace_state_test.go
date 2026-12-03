@@ -27,7 +27,7 @@ func TestWorkspaceState_StatusCountsArchivesAndPruneRemovesTheDeadOnes(t *testin
 	}
 	// One archive this process owns, one left by a binary that recorded no
 	// owner: nothing can redeem the second.
-	live, err := working.OpenWorkingStore(ws, "session/probe/live")
+	live, err := working.OpenWorkingStoreWithContext(t.Context(), ws, "session/probe/live")
 	if err != nil {
 		t.Fatal(err)
 	}

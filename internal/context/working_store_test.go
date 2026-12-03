@@ -63,7 +63,7 @@ func TestWorkingStore_LegacyArchiveGainsShortHandles(t *testing.T) {
 	for range count {
 		openers.Go(func() {
 			<-start
-			store, err := OpenWorkingStore(root, scope)
+			store, err := OpenWorkingStoreWithContext(t.Context(), root, scope)
 			if err == nil {
 				err = store.Close()
 			}
@@ -77,7 +77,7 @@ func TestWorkingStore_LegacyArchiveGainsShortHandles(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	store, err := OpenWorkingStore(root, scope)
+	store, err := OpenWorkingStoreWithContext(t.Context(), root, scope)
 	require.NoError(t, err)
 	defer store.Close()
 	require.Equal(t, map[string]string{"aaa": "1", "bbb": "2", "ccc": "1"}, workingHandles(t, store.db))
@@ -96,7 +96,7 @@ func TestWorkingStore_BackfillsPartialHandlesThroughoutTheArchive(t *testing.T) 
 	} {
 		t.Run(example.name, func(t *testing.T) {
 			root := t.TempDir()
-			store, err := OpenWorkingStore(root, scope)
+			store, err := OpenWorkingStoreWithContext(t.Context(), root, scope)
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = store.Close() })
 			_, err = store.db.Exec(`INSERT INTO working_records (id, scope, entity, revision, kind, step, body, failed, handle) VALUES
@@ -105,7 +105,7 @@ func TestWorkingStore_BackfillsPartialHandlesThroughoutTheArchive(t *testing.T) 
 			require.NoError(t, err)
 			require.NoError(t, store.Close())
 
-			reopened, err := OpenWorkingStore(root, scope)
+			reopened, err := OpenWorkingStoreWithContext(t.Context(), root, scope)
 			require.NoError(t, err)
 			defer reopened.Close()
 			require.Equal(t, map[string]string{"published": "9", "partial": example.wantHandle}, workingHandles(t, reopened.db))
@@ -116,7 +116,7 @@ func TestWorkingStore_BackfillsPartialHandlesThroughoutTheArchive(t *testing.T) 
 func TestWorkingStore_JournalSetupWithAnExistingReader(t *testing.T) {
 	root := t.TempDir()
 	const scope = "journal-setup"
-	store, err := OpenWorkingStore(root, scope)
+	store, err := OpenWorkingStoreWithContext(t.Context(), root, scope)
 	require.NoError(t, err)
 	requireWorkingJournalMode(t, store.db, "wal")
 	require.NoError(t, store.Close())
@@ -138,7 +138,7 @@ func TestWorkingStore_JournalSetupWithAnExistingReader(t *testing.T) {
 
 	// This reader blocks the optional journal change on the exact archive.
 	// The established schema remains usable under the current journal mode.
-	store, err = OpenWorkingStore(root, scope)
+	store, err = OpenWorkingStoreWithContext(t.Context(), root, scope)
 	require.NoError(t, err)
 	requireWorkingJournalMode(t, store.db, "delete")
 	require.NoError(t, store.Close())
@@ -183,7 +183,7 @@ func TestWorkingStore_UsesTheLiteralWorkspacePath(t *testing.T) {
 			workspace := filepath.Join(t.TempDir(), name)
 			require.NoError(t, os.Mkdir(workspace, 0o700))
 			const scope = "literal-path"
-			store, err := OpenWorkingStore(workspace, scope)
+			store, err := OpenWorkingStoreWithContext(t.Context(), workspace, scope)
 			require.NoError(t, err)
 			defer store.Close()
 
@@ -220,7 +220,7 @@ func TestWorkingStore_ASecondSaveKeepsTheOrdinal(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte("package a"), 0o600))
-	w, err := NewWorkingSet(root, "handles", config.DefaultWorkingConfig())
+	w, err := NewWorkingSetWithContext(t.Context(), root, "handles", config.DefaultWorkingConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 

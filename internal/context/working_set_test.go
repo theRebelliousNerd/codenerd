@@ -22,7 +22,7 @@ func TestWorkingSetEvictionRecallAndRevision(t *testing.T) {
 	// so the ceiling is the old explicit floor: one large read.
 	spans := config.DefaultWorkingConfig()
 	spans.LedgerCeilingBytes = 4096
-	w, err := NewWorkingSet(root, "task", spans)
+	w, err := NewWorkingSetWithContext(t.Context(), root, "task", spans)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	var entries []LedgerEntry
@@ -48,7 +48,7 @@ func TestWorkingSetEvictionRecallAndRevision(t *testing.T) {
 	require.Contains(t, err.Error(), `no archived observation has id "0"`)
 	require.Contains(t, err.Error(), "query=")
 	require.NotContains(t, err.Error(), "sql: no rows")
-	other, err := NewWorkingSet(root, "sibling", spans)
+	other, err := NewWorkingSetWithContext(t.Context(), root, "sibling", spans)
 	require.NoError(t, err)
 	defer other.Close()
 	_, err = other.Recall(t.Context(), "1", 0, 1000)
@@ -64,7 +64,7 @@ func TestWorkingSetEvictionRecallAndRevision(t *testing.T) {
 // the test the task named.
 func TestWorkingSetContinuePolicy(t *testing.T) {
 	t.Parallel()
-	w, err := NewWorkingSet(t.TempDir(), "policy", config.DefaultWorkingConfig())
+	w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "policy", config.DefaultWorkingConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	ctx := t.Context()
@@ -117,7 +117,7 @@ func TestWorkingSetRecallReturnsTheWholeBodyUnlessPaged(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte("package a"), 0600))
-	w, err := NewWorkingSet(root, "task", config.DefaultWorkingConfig())
+	w, err := NewWorkingSetWithContext(t.Context(), root, "task", config.DefaultWorkingConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	body := strings.Repeat("0123456789", 2500) + "tail-marker"
@@ -151,7 +151,7 @@ func TestWorkingSetSearchReportsBodyCharsNotAnEmptyBody(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "executor_tools.go"), []byte("package session"), 0600))
-	w, err := NewWorkingSet(root, "search", config.DefaultWorkingConfig())
+	w, err := NewWorkingSetWithContext(t.Context(), root, "search", config.DefaultWorkingConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 
@@ -183,7 +183,7 @@ func TestWorkingSetRecall_UnresolvableRevisionIsStale(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\nfunc Present() {}\n"), 0o600))
-	w, err := NewWorkingSet(root, "unresolvable-recall", config.DefaultWorkingConfig())
+	w, err := NewWorkingSetWithContext(t.Context(), root, "unresolvable-recall", config.DefaultWorkingConfig())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 

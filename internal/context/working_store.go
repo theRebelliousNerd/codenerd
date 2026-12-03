@@ -52,10 +52,6 @@ type WorkingStore struct {
 	scope string
 }
 
-func OpenWorkingStore(workspace, scope string) (*WorkingStore, error) {
-	return OpenWorkingStoreWithContext(context.Background(), workspace, scope)
-}
-
 // OpenWorkingStoreWithContext opens and initializes a working archive using
 // the caller's context.
 func OpenWorkingStoreWithContext(ctx context.Context, workspace, scope string) (*WorkingStore, error) {

@@ -33,17 +33,10 @@ type WorkingSet struct {
 	root   string
 }
 
-// NewWorkingSet builds a task's working set. spans is the working section of
-// .nerd/config.json: the policy reads every span it decides with from it
-// (config_param rows), and the set refuses to build while one it requires is
-// missing, rather than run a loop whose stop and finalize rules can never
-// fire.
-func NewWorkingSet(root, scope string, spans config.WorkingConfig) (*WorkingSet, error) {
-	return NewWorkingSetWithContext(context.Background(), root, scope, spans)
-}
-
-// NewWorkingSetWithContext builds the working policy and opens its archive
-// using the caller's context for startup.
+// NewWorkingSetWithContext builds a task's private working policy and opens
+// its archive using ctx for startup. The policy reads its spans from the
+// working section of config.json and requires every configuration parameter
+// used by its stop and finalize rules.
 func NewWorkingSetWithContext(ctx context.Context, root, scope string, spans config.WorkingConfig) (*WorkingSet, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -114,7 +114,7 @@ func TestWithFileContext_AppendsAndDegrades(t *testing.T) {
 		e := &Executor{}
 		e.SetConfig(ExecutorConfig{TokenBudget: 8000})
 		e.SetFileContextProvider(p)
-		set, err := working.NewWorkingSet(t.TempDir(), "budget", config.DefaultWorkingConfig())
+		set, err := working.NewWorkingSetWithContext(t.Context(), t.TempDir(), "budget", config.DefaultWorkingConfig())
 		if err != nil {
 			t.Fatal(err)
 		}

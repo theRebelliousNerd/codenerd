@@ -32,7 +32,7 @@ func handleOf(t *testing.T, s *WorkingStore, id string) string {
 // linearly with the archive (audit working-handle-allocation). The
 // allocation now seeks an index on the numeric expression.
 func TestWorkingHandleAllocation_SeeksTheOrdinalIndex(t *testing.T) {
-	s, err := OpenWorkingStore(t.TempDir(), "scope-plan")
+	s, err := OpenWorkingStoreWithContext(t.Context(), t.TempDir(), "scope-plan")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestWorkingHandleAllocation_SeeksTheOrdinalIndex(t *testing.T) {
 // keeps its handle, and two stores on one scope never commit a duplicate.
 func TestWorkingHandleAllocation_Contract(t *testing.T) {
 	ws := t.TempDir()
-	s, err := OpenWorkingStore(ws, "scope-contract")
+	s, err := OpenWorkingStoreWithContext(t.Context(), ws, "scope-contract")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestWorkingHandleAllocation_Contract(t *testing.T) {
 	if got := handleOf(t, s, "r50"); got != "51" {
 		t.Fatalf("a duplicate save moved the handle to %q", got)
 	}
-	other, err := OpenWorkingStore(ws, "scope-contract")
+	other, err := OpenWorkingStoreWithContext(t.Context(), ws, "scope-contract")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestWorkingHandleAllocation_Contract(t *testing.T) {
 // when it is reopened, gains the index, and continues the sequence.
 func TestWorkingHandleAllocation_ALegacyArchiveKeepsItsHandles(t *testing.T) {
 	ws := t.TempDir()
-	s, err := OpenWorkingStore(ws, "scope-legacy")
+	s, err := OpenWorkingStoreWithContext(t.Context(), ws, "scope-legacy")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestWorkingHandleAllocation_ALegacyArchiveKeepsItsHandles(t *testing.T) {
 	}
 	_ = s.db.Close()
 
-	re, err := OpenWorkingStore(ws, "scope-legacy")
+	re, err := OpenWorkingStoreWithContext(t.Context(), ws, "scope-legacy")
 	if err != nil {
 		t.Fatal(err)
 	}

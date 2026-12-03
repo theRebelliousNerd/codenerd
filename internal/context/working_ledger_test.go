@@ -35,7 +35,7 @@ func ledgerSetLowWater(t *testing.T, ceiling, keep, lowWater int, files ...strin
 	spans.LedgerCeilingBytes = ceiling
 	spans.LedgerKeepRounds = keep
 	spans.LedgerLowWaterPercent = lowWater
-	w, err := NewWorkingSet(root, "ledger", spans)
+	w, err := NewWorkingSetWithContext(t.Context(), root, "ledger", spans)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	return w, root
@@ -419,7 +419,7 @@ func TestWorkingLedger_ReplayOfTheMeasuredReadOnlyStall(t *testing.T) {
 		require.Greater(t, spans.LedgerCeilingBytes, sum)
 		root := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0600))
-		w, err := NewWorkingSet(root, "replay-default", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), root, "replay-default", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		decision, err := w.Ledger(t.Context(), LedgerRound{Room: unboundedRoom, Entries: measuredReads(t, w), Round: 16, Hot: []string{"main.go"}})

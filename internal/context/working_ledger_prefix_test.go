@@ -115,7 +115,7 @@ func TestWorkingLedger_PrefixScanMatchesTheOrderedPrefixReference(t *testing.T) 
 		spans.LedgerKeepRounds = keep
 		spans.LedgerLowWaterPercent = 100 // the oracle sheds to the ceiling
 		ceiling = spans.LedgerCeilingBytes
-		w, err := NewWorkingSet(root, fmt.Sprintf("prefix-%d", trial), spans)
+		w, err := NewWorkingSetWithContext(t.Context(), root, fmt.Sprintf("prefix-%d", trial), spans)
 		require.NoError(t, err)
 
 		entries := make([]LedgerEntry, n)

@@ -21,7 +21,7 @@ func TestRepeatThreshold_IsTheWorkingSectionsKey(t *testing.T) {
 	for _, want := range []int{2, 3} {
 		spans := config.DefaultWorkingConfig()
 		spans.RepeatThreshold = want
-		w, err := NewWorkingSet(t.TempDir(), "threshold", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "threshold", spans)
 		require.NoError(t, err)
 		got, err := w.RepeatThreshold(t.Context())
 		_ = w.Close()
@@ -58,7 +58,7 @@ func TestWorkingSection_ThePolicyReadsTheConfiguredSpans(t *testing.T) {
 	t.Parallel()
 	spans := config.DefaultWorkingConfig()
 	spans.NudgeRounds = 3
-	w, err := NewWorkingSet(t.TempDir(), "spans", spans)
+	w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "spans", spans)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 

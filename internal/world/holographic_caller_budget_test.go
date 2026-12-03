@@ -53,7 +53,7 @@ func budgetedRender(t *testing.T, h *HolographicProvider, target string, tune fu
 	if tune != nil {
 		tune(&spans)
 	}
-	set, err := working.NewWorkingSet(t.TempDir(), "budget", spans)
+	set, err := working.NewWorkingSetWithContext(t.Context(), t.TempDir(), "budget", spans)
 	if err != nil {
 		t.Fatal(err)
 	}

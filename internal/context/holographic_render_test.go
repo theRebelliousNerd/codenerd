@@ -19,7 +19,7 @@ func TestDecideRenderCount_Callers(t *testing.T) {
 	t.Parallel()
 	spans := config.DefaultWorkingConfig()
 	spans.HolographicCallersSharePercent = 10
-	w, err := NewWorkingSet(t.TempDir(), "render", spans)
+	w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "render", spans)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	ctx := t.Context()
@@ -51,7 +51,7 @@ func TestDecideRenderCount_CallerShareComesFromConfig(t *testing.T) {
 		t.Helper()
 		spans := config.DefaultWorkingConfig()
 		spans.HolographicCallersSharePercent = share
-		w, err := NewWorkingSet(t.TempDir(), "share", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "share", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		n, err := w.DecideRenderCount(t.Context(), HolographicDimCallers, "s.go", 10, 30, 1000)
@@ -75,7 +75,7 @@ func TestDecideRenderCount_RuleTable(t *testing.T) {
 		spans.HolographicCallersSharePercent = 10
 		spans.HolographicSignaturesSharePercent = 50
 		spans.HolographicTypesSharePercent = 2
-		w, err := NewWorkingSet(t.TempDir(), "dims", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "dims", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		ctx := t.Context()
@@ -110,7 +110,7 @@ func TestDecideRenderCount_RuleTable(t *testing.T) {
 		spans := config.DefaultWorkingConfig()
 		spans.HolographicOutlineSharePercent = 10
 		spans.HolographicOutlineSignatureFloor = 40
-		w, err := NewWorkingSet(t.TempDir(), "floor", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "floor", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		n, err := w.DecideRenderCount(t.Context(), HolographicDimOutlineSignature, "s.go", 4, 1, 1000)
@@ -124,7 +124,7 @@ func TestDecideRenderCount_RuleTable(t *testing.T) {
 		spans := config.DefaultWorkingConfig()
 		spans.HolographicOutlineSharePercent = 40
 		spans.HolographicOutlineSignatureFloor = 40
-		w, err := NewWorkingSet(t.TempDir(), "div", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "div", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		n, err := w.DecideRenderCount(t.Context(), HolographicDimOutlineSignature, "s.go", 4, 1, 1000)
@@ -140,7 +140,7 @@ func TestDecideRenderCount_RuleTable(t *testing.T) {
 		spans := config.DefaultWorkingConfig()
 		spans.HolographicOutlineSharePercent = 40
 		spans.HolographicOutlineSignatureFloor = 40
-		w, err := NewWorkingSet(t.TempDir(), "eq", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "eq", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		n, err := w.DecideRenderCount(t.Context(), HolographicDimOutlineSignature, "s.go", 4, 1, 400)
@@ -155,7 +155,7 @@ func TestDecideRenderCount_RuleTable(t *testing.T) {
 		spans := config.DefaultWorkingConfig()
 		spans.HolographicOutlineSharePercent = 50
 		spans.HolographicOutlineSignatureFloor = 40
-		w, err := NewWorkingSet(t.TempDir(), "chars", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "chars", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		n, err := w.DecideRenderCount(t.Context(), HolographicDimOutlineSignature, "s.go", 2, 1, 1000)
@@ -166,7 +166,7 @@ func TestDecideRenderCount_RuleTable(t *testing.T) {
 	t.Run("unknown or malformed dimension", func(t *testing.T) {
 		spans := config.DefaultWorkingConfig()
 		spans.HolographicCallersSharePercent = 10
-		w, err := NewWorkingSet(t.TempDir(), "bad", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "bad", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		ctx := t.Context()
@@ -184,7 +184,7 @@ func TestDecideRenderCount_RuleTable(t *testing.T) {
 	t.Run("outline signature with no entries does not query", func(t *testing.T) {
 		spans := config.DefaultWorkingConfig()
 		spans.HolographicCallersSharePercent = 10
-		w, err := NewWorkingSet(t.TempDir(), "zero", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "zero", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		ctx := t.Context()

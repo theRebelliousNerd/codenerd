@@ -17,7 +17,7 @@ func TestDecideRenderCount_SpecDimensions(t *testing.T) {
 		t.Helper()
 		spans := config.DefaultWorkingConfig()
 		tune(&spans)
-		w, err := NewWorkingSet(t.TempDir(), "specs", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "specs", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		n, err := w.DecideRenderCount(t.Context(), dim, "s.go", total, avg, budget)
@@ -46,7 +46,7 @@ func TestDecideRenderCount_SpecDimensions(t *testing.T) {
 	})
 	t.Run("no entries has no allowance", func(t *testing.T) {
 		spans := config.DefaultWorkingConfig()
-		w, err := NewWorkingSet(t.TempDir(), "none", spans)
+		w, err := NewWorkingSetWithContext(t.Context(), t.TempDir(), "none", spans)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 		_, err = w.DecideRenderCount(t.Context(), HolographicDimSpecExcerpt, "s.go", 0, 1, 1000)
