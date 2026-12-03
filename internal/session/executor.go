@@ -1270,16 +1270,15 @@ func (e *Executor) withSessionContext(ctx context.Context) context.Context {
 	return types.WithSessionContext(ctx, sc)
 }
 
-// wrapToolLoopError separates two error classes sharing one return path.
-// runToolLoop returns genuine LLM failures and post-edit verification gate
-// failures (build/test/critic re-verification, marked with
-// ErrVerificationFailed). Only the former is an LLM failure; a turn whose
-// edits do not compile must not tell the user "LLM generation failed".
+var errWorkingContextSetup = errors.New("initialize working context")
+
+// wrapToolLoopError separates model failures from working context setup and
+// post-edit verification failures sharing the same return path.
 func wrapToolLoopError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrVerificationFailed) || errors.Is(err, ErrStepsIncomplete) {
+	if errors.Is(err, errWorkingContextSetup) || errors.Is(err, ErrVerificationFailed) || errors.Is(err, ErrStepsIncomplete) {
 		return err
 	}
 	return fmt.Errorf("LLM generation failed: %w", err)

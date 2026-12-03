@@ -222,7 +222,7 @@ func (e *Executor) beginWorkingLoop(ctx context.Context, client types.LLMClient,
 		shardID, intentTarget = cc.ShardID, cc.IntentTarget
 	}
 	scope := sessionID + "/" + shardID + "/" + scopeID
-	set, err := working.NewWorkingSet(root, scope, e.configSnapshot().Working)
+	set, err := working.NewWorkingSetWithContext(ctx, root, scope, e.configSnapshot().Working)
 	if err != nil {
 		return ctx, func() {}, err
 	}

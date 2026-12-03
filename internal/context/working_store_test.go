@@ -1,12 +1,17 @@
 package context
 
 import (
+	stdctx "context"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
+	"time"
 
 	"codenerd/internal/config"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 
 	"github.com/stretchr/testify/require"
@@ -17,8 +22,14 @@ import (
 // open does not renumber the rows the model may already have been shown.
 func TestWorkingStore_LegacyArchiveGainsShortHandles(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	db, err := sqlpragmas.OpenWithPragmas("sqlite3", filepath.ToSlash(path)+"?_busy_timeout=5000&_journal_mode=WAL", sqlpragmas.ProfileHot)
+	root := t.TempDir()
+	const scope = "scope-a"
+	dir := filepath.Join(root, ".nerd", "context")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, workingDigest(scope)+".db")
+	dsn, err := sqlitepath.URI(path, "_busy_timeout=5000")
+	require.NoError(t, err)
+	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -34,11 +45,120 @@ func TestWorkingStore_LegacyArchiveGainsShortHandles(t *testing.T) {
 		('ccc', 'scope-b', 'b.go', 'rev', 'read', 5, 'body-c', 0)`)
 	require.NoError(t, err)
 
-	require.NoError(t, ensureWorkingHandles(db))
-	require.Equal(t, map[string]string{"aaa": "1", "bbb": "2", "ccc": "1"}, workingHandles(t, db))
+	require.NoError(t, db.Close())
 
-	require.NoError(t, ensureWorkingHandles(db))
-	require.Equal(t, map[string]string{"aaa": "1", "bbb": "2", "ccc": "1"}, workingHandles(t, db), "a second open must not renumber")
+	// Each opener has its own SQL pool and targets the same legacy archive.
+	start := make(chan struct{})
+	var openers sync.WaitGroup
+	const count = 8
+	results := make(chan error, count)
+	for range count {
+		openers.Go(func() {
+			<-start
+			store, err := OpenWorkingStore(root, scope)
+			if err == nil {
+				err = store.Close()
+			}
+			results <- err
+		})
+	}
+	close(start)
+	openers.Wait()
+	close(results)
+	for err := range results {
+		require.NoError(t, err)
+	}
+
+	store, err := OpenWorkingStore(root, scope)
+	require.NoError(t, err)
+	defer store.Close()
+	require.Equal(t, map[string]string{"aaa": "1", "bbb": "2", "ccc": "1"}, workingHandles(t, store.db))
+}
+
+func TestWorkingStore_JournalSetupWithAnExistingReader(t *testing.T) {
+	root := t.TempDir()
+	const scope = "journal-setup"
+	store, err := OpenWorkingStore(root, scope)
+	require.NoError(t, err)
+	requireWorkingJournalMode(t, store.db, "wal")
+	require.NoError(t, store.Close())
+
+	path := filepath.Join(root, ".nerd", "context", workingDigest(scope)+".db")
+	dsn, err := sqlitepath.URI(path, "_busy_timeout=5000")
+	require.NoError(t, err)
+	reader, err := sql.Open("sqlite3", dsn)
+	require.NoError(t, err)
+	defer reader.Close()
+	var mode string
+	require.NoError(t, reader.QueryRow("PRAGMA journal_mode = DELETE").Scan(&mode))
+	require.Equal(t, "delete", mode)
+	read, err := reader.Begin()
+	require.NoError(t, err)
+	defer read.Rollback()
+	var rows int
+	require.NoError(t, read.QueryRow("SELECT count(*) FROM working_records").Scan(&rows))
+
+	// This reader blocks the optional journal change on the exact archive.
+	// The established schema remains usable under the current journal mode.
+	store, err = OpenWorkingStore(root, scope)
+	require.NoError(t, err)
+	requireWorkingJournalMode(t, store.db, "delete")
+	require.NoError(t, store.Close())
+
+	ctx, cancel := stdctx.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	cancelDuringOpen := time.AfterFunc(20*time.Millisecond, cancel)
+	defer cancelDuringOpen.Stop()
+	started := time.Now()
+	store, err = OpenWorkingStoreWithContext(ctx, root, scope)
+	require.ErrorIs(t, err, stdctx.Canceled)
+	require.Nil(t, store)
+	require.Less(t, time.Since(started), time.Second, "startup exceeded the caller's lock-wait bound")
+
+	require.NoError(t, read.Rollback())
+	reopenCtx, stopReopen := stdctx.WithTimeout(t.Context(), 2*time.Second)
+	defer stopReopen()
+	store, err = OpenWorkingStoreWithContext(reopenCtx, root, scope)
+	require.NoError(t, err)
+	defer store.Close()
+	requireWorkingJournalMode(t, store.db, "wal")
+	var busyMS int
+	require.NoError(t, store.db.QueryRow("PRAGMA busy_timeout").Scan(&busyMS))
+	require.Equal(t, 10000, busyMS, "ready archives keep the connection profile's normal timeout")
+}
+
+func requireWorkingJournalMode(t *testing.T, db *sql.DB, want string) {
+	t.Helper()
+	var mode string
+	require.NoError(t, db.QueryRow("PRAGMA journal_mode").Scan(&mode))
+	require.Equal(t, want, mode)
+}
+
+func TestWorkingStore_UsesTheLiteralWorkspacePath(t *testing.T) {
+	t.Parallel()
+	workspaces := []string{"archive #name", "archive with %20"}
+	if runtime.GOOS != "windows" {
+		workspaces = append(workspaces, "archive?name")
+	}
+	for _, name := range workspaces {
+		t.Run(name, func(t *testing.T) {
+			workspace := filepath.Join(t.TempDir(), name)
+			require.NoError(t, os.Mkdir(workspace, 0o700))
+			const scope = "literal-path"
+			store, err := OpenWorkingStore(workspace, scope)
+			require.NoError(t, err)
+			defer store.Close()
+
+			var seq int
+			var schema, path string
+			require.NoError(t, store.db.QueryRow("PRAGMA database_list").Scan(&seq, &schema, &path))
+			actual, err := os.Stat(path)
+			require.NoError(t, err)
+			expected, err := os.Stat(filepath.Join(workspace, ".nerd", "context", workingDigest(scope)+".db"))
+			require.NoError(t, err)
+			require.True(t, os.SameFile(expected, actual))
+		})
+	}
 }
 
 func workingHandles(t *testing.T, db *sql.DB) map[string]string {

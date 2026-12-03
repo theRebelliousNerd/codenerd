@@ -96,7 +96,7 @@ func (e *Executor) runToolLoopPass(
 	client := e.llmForVerb(result.Intent.Verb)
 	ctx, closeWorking, workingErr := e.beginWorkingLoop(ctx, client, userInput, compilationCtx)
 	if workingErr != nil {
-		return nil, nil, workingErr
+		return nil, nil, fmt.Errorf("%w: %w", errWorkingContextSetup, workingErr)
 	}
 	defer closeWorking()
 	if loop := activeWorkingLoop(ctx); loop != nil {

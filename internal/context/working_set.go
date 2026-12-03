@@ -39,6 +39,15 @@ type WorkingSet struct {
 // missing, rather than run a loop whose stop and finalize rules can never
 // fire.
 func NewWorkingSet(root, scope string, spans config.WorkingConfig) (*WorkingSet, error) {
+	return NewWorkingSetWithContext(context.Background(), root, scope, spans)
+}
+
+// NewWorkingSetWithContext builds the working policy and opens its archive
+// using the caller's context for startup.
+func NewWorkingSetWithContext(ctx context.Context, root, scope string, spans config.WorkingConfig) (*WorkingSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	root, err := tools.CanonicalWorkspaceRoot(root)
 	if err != nil {
 		return nil, err
@@ -89,7 +98,7 @@ func NewWorkingSet(root, scope string, spans config.WorkingConfig) (*WorkingSet,
 		sort.Strings(keys)
 		return nil, fmt.Errorf("the working policy needs %s from the working section of config.json", strings.Join(keys, ", "))
 	}
-	storage, err := OpenWorkingStore(root, scope)
+	storage, err := OpenWorkingStoreWithContext(ctx, root, scope)
 	if err != nil {
 		_ = engine.Close()
 		return nil, err

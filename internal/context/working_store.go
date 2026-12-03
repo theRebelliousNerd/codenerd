@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/tools"
 
@@ -51,7 +53,16 @@ type WorkingStore struct {
 }
 
 func OpenWorkingStore(workspace, scope string) (*WorkingStore, error) {
-	dir, err := tools.ResolveWorkspacePath(context.Background(), workspace, filepath.Join(".nerd", "context"))
+	return OpenWorkingStoreWithContext(context.Background(), workspace, scope)
+}
+
+// OpenWorkingStoreWithContext opens and initializes a working archive using
+// the caller's context.
+func OpenWorkingStoreWithContext(ctx context.Context, workspace, scope string) (*WorkingStore, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := tools.ResolveWorkspacePath(ctx, workspace, filepath.Join(".nerd", "context"))
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +70,7 @@ func OpenWorkingStore(workspace, scope string) (*WorkingStore, error) {
 		return nil, err
 	}
 	digest := workingDigest(scope)
-	path, err := tools.ResolveWorkspacePath(context.Background(), workspace, filepath.Join(dir, digest+".db"))
+	path, err := tools.ResolveWorkspacePath(ctx, workspace, filepath.Join(dir, digest+".db"))
 	if err != nil {
 		return nil, err
 	}
@@ -70,16 +81,55 @@ func OpenWorkingStore(workspace, scope string) (*WorkingStore, error) {
 	if err := recordWorkingOwner(dir, digest, workingOwner{PID: os.Getpid(), Host: thisHost()}); err != nil {
 		return nil, fmt.Errorf("record the working scope's owner: %w", err)
 	}
-	// Every SQLite open in the repo goes through the pragma profile (the
-	// sqlpragmas open-site audit fails a bare sql.Open); the connector hook
-	// tunes each pooled connection, so the pool size below is a choice, not a
-	// requirement of the tuning.
-	db, err := sqlpragmas.OpenWithPragmas("sqlite3", filepath.ToSlash(path)+"?_busy_timeout=5000&_journal_mode=WAL", sqlpragmas.ProfileHot)
+	// ProfileHot sets WAL on each connection. Asking the SQLite driver to
+	// change journal mode in the URI also makes a concurrent format change
+	// fail the connection before the profile or any schema statements can run.
+	dsn, err := sqlitepath.URI(path, "_busy_timeout="+strconv.Itoa(workingOpenBusyMS(ctx, 5000)))
 	if err != nil {
 		return nil, err
 	}
+	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
+	if err != nil {
+		return nil, fmt.Errorf("configure working archive %q: %w", path, err)
+	}
 	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS working_records (
+	if err := initializeWorkingArchive(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("initialize working archive %q: %w", path, err)
+	}
+	return &WorkingStore{db: db, scope: scope}, nil
+}
+
+func workingOpenBusyMS(ctx context.Context, ceiling int) int {
+	if deadline, ok := ctx.Deadline(); ok {
+		return int(max(0, min(int64(ceiling), time.Until(deadline).Milliseconds())))
+	}
+	return ceiling
+}
+
+func initializeWorkingArchive(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("connect to SQLite: %w", err)
+	}
+	defer conn.Close()
+	// The SQLite busy handler may finish waiting after the caller cancels.
+	// Check the deadline after the connector has run its pragmas, before any
+	// schema or data changes. Bound startup SQL waits to the remaining time
+	// without changing the profile used after initialization.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var profileBusyMS int
+	if _, bounded := ctx.Deadline(); bounded {
+		if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&profileBusyMS); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d", workingOpenBusyMS(ctx, profileBusyMS))); err != nil {
+			return err
+		}
+	}
+	_, err = conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS working_records (
 		id TEXT PRIMARY KEY, scope TEXT NOT NULL, entity TEXT NOT NULL,
 		revision TEXT NOT NULL, kind TEXT NOT NULL, step INTEGER NOT NULL,
 		body TEXT NOT NULL, failed INTEGER NOT NULL, digest TEXT NOT NULL DEFAULT '',
@@ -87,39 +137,74 @@ func OpenWorkingStore(workspace, scope string) (*WorkingStore, error) {
 		handle TEXT NOT NULL DEFAULT '');
 		CREATE INDEX IF NOT EXISTS working_entity ON working_records(scope,entity,step DESC);`)
 	if err != nil {
-		_ = db.Close()
-		return nil, err
+		return fmt.Errorf("create working record schema: %w", err)
 	}
 	// Archives opened before handles existed have the table and not the
 	// column. CREATE TABLE IF NOT EXISTS does not add it.
-	if err := ensureWorkingHandles(db); err != nil {
-		_ = db.Close()
-		return nil, err
+	if err := ensureWorkingHandles(ctx, conn); err != nil {
+		return fmt.Errorf("initialize working handles: %w", err)
 	}
-	return &WorkingStore{db: db, scope: scope}, nil
+	if _, bounded := ctx.Deadline(); bounded {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d", profileBusyMS)); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 // ensureWorkingHandles adds the short-handle column to an archive that
 // predates it, fills empty handles in step order, then enforces one handle
 // per scope. The unique index is created after the backfill: every legacy
 // row starts as the empty string, and that value would collide with itself.
-func ensureWorkingHandles(db *sql.DB) error {
-	has, err := workingColumn(db, "handle")
+func ensureWorkingHandles(ctx context.Context, conn *sql.Conn) error {
+	has, err := workingColumn(ctx, conn, "handle")
+	if err != nil {
+		return err
+	}
+	if has {
+		var missing bool
+		if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM working_records WHERE handle = '')`).Scan(&missing); err != nil {
+			return err
+		}
+		if !missing {
+			return createWorkingHandleIndexes(ctx, conn)
+		}
+	}
+	return migrateWorkingHandles(ctx, conn)
+}
+
+func createWorkingHandleIndexes(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS working_handle ON working_records(scope, handle);`+workingOrdinalIndex)
+	return err
+}
+
+func migrateWorkingHandles(ctx context.Context, conn *sql.Conn) (err error) {
+	// Both first openers may see the old schema. Acquire the file's writer
+	// lock and check it again before changing any columns or handles.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		}
+	}()
+	has, err := workingColumn(ctx, conn, "handle")
 	if err != nil {
 		return err
 	}
 	if !has {
-		if _, err := db.Exec(`ALTER TABLE working_records ADD COLUMN handle TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE working_records ADD COLUMN handle TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
-	if err := backfillWorkingHandles(db); err != nil {
+	if err := backfillWorkingHandles(ctx, conn); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS working_handle ON working_records(scope, handle)`); err != nil {
+	if err := createWorkingHandleIndexes(ctx, conn); err != nil {
 		return err
 	}
-	_, err = db.Exec(workingOrdinalIndex)
+	_, err = conn.ExecContext(ctx, "COMMIT")
 	return err
 }
 
@@ -139,8 +224,8 @@ const (
 	nextWorkingHandle   = `SELECT COALESCE(MAX(CAST(handle AS INTEGER)), 0) + 1 FROM working_records WHERE scope=?`
 )
 
-func workingColumn(db *sql.DB, name string) (bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(working_records)`)
+func workingColumn(ctx context.Context, conn *sql.Conn, name string) (bool, error) {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(working_records)`)
 	if err != nil {
 		return false, err
 	}
@@ -159,8 +244,8 @@ func workingColumn(db *sql.DB, name string) (bool, error) {
 	return false, rows.Err()
 }
 
-func backfillWorkingHandles(db *sql.DB) error {
-	rows, err := db.Query(`SELECT DISTINCT scope FROM working_records WHERE handle = ''`)
+func backfillWorkingHandles(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `SELECT DISTINCT scope FROM working_records WHERE handle = ''`)
 	if err != nil {
 		return err
 	}
@@ -179,24 +264,19 @@ func backfillWorkingHandles(db *sql.DB) error {
 	}
 	rows.Close()
 	for _, scope := range scopes {
-		if err := backfillWorkingHandleScope(db, scope); err != nil {
+		if err := backfillWorkingHandleScope(ctx, conn, scope); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func backfillWorkingHandleScope(db *sql.DB, scope string) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+func backfillWorkingHandleScope(ctx context.Context, conn *sql.Conn, scope string) error {
 	var next int64
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(CAST(handle AS INTEGER)), 0) FROM working_records WHERE scope = ? AND handle != ''`, scope).Scan(&next); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(CAST(handle AS INTEGER)), 0) FROM working_records WHERE scope = ? AND handle != ''`, scope).Scan(&next); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT id FROM working_records WHERE scope = ? AND handle = '' ORDER BY step ASC, id ASC`, scope)
+	rows, err := conn.QueryContext(ctx, `SELECT id FROM working_records WHERE scope = ? AND handle = '' ORDER BY step ASC, id ASC`, scope)
 	if err != nil {
 		return err
 	}
@@ -216,11 +296,11 @@ func backfillWorkingHandleScope(db *sql.DB, scope string) error {
 	rows.Close()
 	for _, id := range ids {
 		next++
-		if _, err := tx.Exec(`UPDATE working_records SET handle = ? WHERE id = ?`, strconv.FormatInt(next, 10), id); err != nil {
+		if _, err := conn.ExecContext(ctx, `UPDATE working_records SET handle = ? WHERE id = ?`, strconv.FormatInt(next, 10), id); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *WorkingStore) Close() error { return s.db.Close() }
