@@ -39,10 +39,17 @@ func (v *VirtualStore) getQueryGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
 	}
 	qType := constStringValue(qTypeTerm)
 
-	// 2. Extract Params
-	// Mangle's Map type is complex; for simplicity we extract the string representation.
-	params := make(map[string]any)
-	params["arg"] = constStringValue(query.Args[1])
+	// Direct kernel reads bypass Mangle's mode check. Do not turn a free
+	// variable (including one inside a structured term) into lookup data.
+	paramTerm := query.Args[1]
+	if _, constant := paramTerm.(ast.Constant); !constant {
+		vars := make(map[ast.Variable]bool)
+		ast.AddVars(paramTerm, vars)
+		if len(vars) > 0 {
+			return nil, fmt.Errorf("query_graph: Params must be bound")
+		}
+	}
+	params := map[string]any{"arg": constStringValue(paramTerm)}
 
 	// 3. Execute Query
 	result, err := gq.QueryGraph(qType, params)

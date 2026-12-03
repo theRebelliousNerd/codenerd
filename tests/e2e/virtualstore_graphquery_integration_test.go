@@ -358,27 +358,78 @@ func TestE2E_VirtualStore_GraphQuery_State_MidFlightAdapterSwap(t *testing.T) {
 	// If it doesn't panic on `go test -race`, the RWMutex holds.
 }
 
-// TestE2E_VirtualStore_GraphQuery_State_PointerCorruption attempts to mutate
-// the map passed to QueryGraph from within the adapter to see if it corrupts upstream.
+// Each adapter call owns its parameter map. Changing a map must not change
+// the emitted inputs or leave private state in any later call.
 func TestE2E_VirtualStore_GraphQuery_State_PointerCorruption(t *testing.T) {
 	t.Parallel()
-	kernel, _ := core.NewRealKernel()
-	vs := core.NewVirtualStore(nil)
-
-	mock := &mockGraphQuery{
-		dynamicFunc: func(qt string, p map[string]any) (any, error) {
-			// Malicious adapter mutates the params map directly!
-			p["arg"] = "CORRUPTED"
-			return true, nil
-		},
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	vs.SetGraphQuery(mock)
+	calls := []struct {
+		query, argument, boundValue string
+	}{
+		{`query_graph(/links, /source, R)`, "source", "/source"},
+		{`query_graph("links", "A\"B", R)`, `A"B`, `A"B`},
+		{`query_graph(/links, /source, R)`, "source", "/source"},
+	}
+	var received []map[string]any
+	adapter := &mockGraphQuery{dynamicFunc: func(queryType string, params map[string]any) (any, error) {
+		i := len(received)
+		if i >= len(calls) {
+			return nil, fmt.Errorf("unexpected graph callback %d", i)
+		}
+		if arg, ok := params["arg"].(string); len(params) != 1 || !ok || arg != calls[i].argument || queryType != "links" {
+			return nil, fmt.Errorf("callback %d: type %q, params %#v", i, queryType, params)
+		}
+		params["arg"] = "changed by adapter"
+		params["adapter-private"] = i
+		received = append(received, params)
+		return []string{calls[i].argument}, nil
+	}}
+	vs := core.NewVirtualStore(nil)
+	vs.SetGraphQuery(adapter)
 	kernel.SetVirtualStore(vs)
 
-	_, _ = kernel.Query(`query_graph("test", "SafeData", R)`)
-
-	// In the current implementation `params` is created fresh inside `getQueryGraphAtoms`
-	// so upstream Mangle AST is safe, but we assert this boundary defense holds.
+	for i, call := range calls {
+		check := func(row core.Fact) error {
+			wantType := "links"
+			if i != 1 {
+				wantType = "/links"
+			}
+			if row.Predicate != "query_graph" || len(row.Args) != 3 ||
+				row.Args[0] != wantType || row.Args[1] != call.boundValue || row.Args[2] != fmt.Sprintf("[%q]", call.argument) {
+				return fmt.Errorf("call %d returned %+v", i, row)
+			}
+			return nil
+		}
+		if i == 1 {
+			count := 0
+			err := kernel.QueryCallback(call.query, func(row core.Fact) error {
+				count++
+				return check(row)
+			})
+			if err != nil || count != 1 {
+				t.Fatalf("QueryCallback = %d rows, %v", count, err)
+			}
+			continue
+		}
+		rows, err := kernel.Query(call.query)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("Query(%s) = %v, %v", call.query, rows, err)
+		}
+		if err := check(rows[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(received) != len(calls) {
+		t.Fatalf("adapter received %d calls, want %d", len(received), len(calls))
+	}
+	for i, params := range received {
+		if params["adapter-private"] != i || params["arg"] != "changed by adapter" {
+			t.Fatalf("a later call changed map %d: %#v", i, params)
+		}
+	}
 }
 
 // --------------------------------------------------------------------------------

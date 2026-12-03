@@ -94,6 +94,7 @@ func (v *virtualExternalPredicate) ExecuteQuery(inputs []ast.Constant, filters [
 //	query_session/3:         mode('+', '-', '-')               — SessionID required
 //	recall_similar/3:        mode('+', '-', '-')               — Query required
 //	query_knowledge_graph/3: mode('+', '-', '-')               — Entity required
+//	query_graph/3:           mode('+', '+', '-')               — QueryType and Params required
 //	query_strategic/3:       mode('-', '-', '-')               — Category optional
 //	query_activations/2:     mode('-', '-')                    — no inputs
 //	has_learned/1:           mode('-')                         — Predicate optional
@@ -130,7 +131,7 @@ func (v *VirtualStore) BuildExternalPredicates() map[ast.PredicateSym]engine.Ext
 	sym, cb = mkPred("query_knowledge_graph", 3, v.getQueryKnowledgeGraphAtoms, in, out, out)
 	callbacks[sym] = cb
 
-	sym, cb = mkPred("query_graph", 3, v.getQueryGraphAtoms, in, out, out)
+	sym, cb = mkPred("query_graph", 3, v.getQueryGraphAtoms, in, in, out)
 	callbacks[sym] = cb
 
 	sym, cb = mkPred("query_strategic", 3, v.getQueryStrategicAtoms, out, out, out)
