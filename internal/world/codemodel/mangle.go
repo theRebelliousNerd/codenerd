@@ -22,98 +22,151 @@ type MangleStatement struct {
 // parser rejects, which is exactly the file somebody needs to repair.
 func SplitMangleStatements(content string) []MangleStatement {
 	var out []MangleStatement
-
-	parenDepth, bracketDepth, braceDepth := 0, 0, 0
-	inString, escape, inComment := false, false, false
-	line := 1
-	stmtStartIdx, stmtStartLine := -1, 1
-	lookingForStart := true
+	var lex mangleLexState
+	var depth mangleDepth
+	line, start, startLine := 1, -1, 1
+	directive := false
 
 	for i := 0; i < len(content); i++ {
 		b := content[i]
 		if b == '\n' {
 			line++
-			inComment = false
-			escape = false
 		}
-		if inComment {
+		if start < 0 && !lex.comment && !isMangleWhitespace(b) && b != '#' {
+			start, startLine = i, line
+			directive = mangleKeyword(content[i:], "Package") || mangleKeyword(content[i:], "Use")
+		}
+		if lex.hidden(b) || start < 0 {
 			continue
 		}
-		if lookingForStart && !isMangleWhitespace(b) && b != '#' {
-			stmtStartIdx = i
-			stmtStartLine = line
-			lookingForStart = false
-		}
-		if inString {
-			if escape {
-				escape = false
-				continue
-			}
-			if b == '\\' {
-				escape = true
-				continue
-			}
-			if b == '"' {
-				inString = false
-			}
+		// NAME and CONSTANT can contain dots. Scan each token only once,
+		// so a long chain of qualified segments remains linear.
+		if end := mangleWordEnd(content, i); end > i {
+			i = end - 1
 			continue
 		}
-		switch b {
-		case '#':
-			inComment = true
+		depth.scan(b)
+		if !depth.top() {
 			continue
-		case '"':
-			inString = true
-			continue
-		case '(':
-			parenDepth++
-		case ')':
-			if parenDepth > 0 {
-				parenDepth--
-			}
-		case '[':
-			bracketDepth++
-		case ']':
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		case '{':
-			braceDepth++
-		case '}':
-			if braceDepth > 0 {
-				braceDepth--
-			}
-		case '.':
-			if lookingForStart || parenDepth != 0 || bracketDepth != 0 || braceDepth != 0 {
-				continue
-			}
-			// A decimal point in 3.14 does not end a statement.
-			if i > 0 && isMangleDigit(content[i-1]) && i+1 < len(content) && isMangleDigit(content[i+1]) {
-				continue
-			}
-			end := i + 1
-			if stmt := content[stmtStartIdx:end]; strings.TrimSpace(stmt) != "" {
-				out = append(out, MangleStatement{
-					Text: stmt, StartLine: stmtStartLine, EndLine: line,
-					Start: stmtStartIdx, End: end,
-				})
-			}
-			lookingForStart = true
-			stmtStartIdx = -1
 		}
+		if directive && b == '!' {
+			// Package and Use introduce the file but are not fact spans.
+			start = -1
+			continue
+		}
+		if b != '.' || (i+1 < len(content) && (isMangleDigit(content[i+1]) || mangleUpper(content[i+1]))) {
+			continue
+		}
+		end := i + 1
+		out = append(out, MangleStatement{Text: content[start:end], StartLine: startLine, EndLine: line, Start: start, End: end})
+		start = -1
 	}
 	return out
 }
 
+// mangleLexState identifies bytes in the lexer grammar's STRING, BYTESTRING
+// or COMMENT. A byte string's b prefix does not change its quote handling.
+type mangleLexState struct {
+	quote           byte
+	escape, comment bool
+}
+
+func (s *mangleLexState) hidden(b byte) bool {
+	if s.comment {
+		if b == '\n' {
+			s.comment = false
+		}
+		return true
+	}
+	if s.quote != 0 {
+		switch {
+		case s.escape:
+			s.escape = false
+		case b == '\\':
+			s.escape = true
+		case b == s.quote:
+			s.quote = 0
+		}
+		return true
+	}
+	switch b {
+	case '#':
+		s.comment = true
+	case '"', '\'', '`':
+		s.quote = b
+	default:
+		return false
+	}
+	return true
+}
+
+type mangleDepth struct{ paren, bracket, brace int }
+
+func (d *mangleDepth) scan(b byte) {
+	switch b {
+	case '(':
+		d.paren++
+	case ')':
+		d.paren = max(d.paren-1, 0)
+	case '[':
+		d.bracket++
+	case ']':
+		d.bracket = max(d.bracket-1, 0)
+	case '{':
+		d.brace++
+	case '}':
+		d.brace = max(d.brace-1, 0)
+	}
+}
+
+func (d mangleDepth) top() bool { return d == (mangleDepth{}) }
+
 func isMangleWhitespace(b byte) bool {
 	switch b {
-	case ' ', '\t', '\n', '\r':
+	case ' ', '\t', '\n', '\r', '\f':
 		return true
 	}
 	return false
 }
 
+func mangleKeyword(s, key string) bool {
+	return strings.HasPrefix(s, key) && (len(s) == len(key) || isMangleWhitespace(s[len(key)]))
+}
+
 func isMangleDigit(b byte) bool { return b >= '0' && b <= '9' }
+func mangleUpper(b byte) bool   { return b >= 'A' && b <= 'Z' }
+func mangleLower(b byte) bool   { return b >= 'a' && b <= 'z' }
+
+func mangleWordEnd(s string, start int) int {
+	i := start
+	if s[i] == '/' {
+		// CONSTANT permits dots even at the end of a slash-separated part.
+		for i++; i < len(s); i++ {
+			b := s[i]
+			if !isMangleIdentByte(b) && b != '.' && b != '-' && b != '~' && b != '%' && b != '/' {
+				break
+			}
+		}
+		return i
+	}
+	if s[i] == ':' && i+1 < len(s) && mangleLower(s[i+1]) {
+		i++
+	}
+	if !mangleLower(s[i]) {
+		return start
+	}
+	for i++; i < len(s); i++ {
+		if mangleNameChar(s[i]) {
+			continue
+		}
+		if s[i] != '.' || i+1 == len(s) || !mangleNameChar(s[i+1]) {
+			break
+		}
+	}
+	return i
+}
+
+func mangleNameChar(b byte) bool { return isMangleIdentByte(b) || b == ':' }
 
 // MangleHead returns a statement's head (the text before a top-level ":-")
 // and whether the statement is a rule.
@@ -122,58 +175,15 @@ func MangleHead(statement string) (head string, isRule bool) {
 	if before, ok := strings.CutSuffix(stmt, "."); ok {
 		stmt = strings.TrimSpace(before)
 	}
-	inString, escape, inComment := false, false, false
-	parenDepth, bracketDepth, braceDepth := 0, 0, 0
-	for i := 0; i < len(stmt)-1; i++ {
+	var lex mangleLexState
+	var depth mangleDepth
+	for i := 0; i < len(stmt); i++ {
 		b := stmt[i]
-		if b == '\n' {
-			inComment = false
-			escape = false
-		}
-		if inComment {
+		if lex.hidden(b) {
 			continue
 		}
-		if inString {
-			if escape {
-				escape = false
-				continue
-			}
-			if b == '\\' {
-				escape = true
-				continue
-			}
-			if b == '"' {
-				inString = false
-			}
-			continue
-		}
-		switch b {
-		case '#':
-			inComment = true
-			continue
-		case '"':
-			inString = true
-			continue
-		case '(':
-			parenDepth++
-		case ')':
-			if parenDepth > 0 {
-				parenDepth--
-			}
-		case '[':
-			bracketDepth++
-		case ']':
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		case '{':
-			braceDepth++
-		case '}':
-			if braceDepth > 0 {
-				braceDepth--
-			}
-		}
-		if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && stmt[i] == ':' && stmt[i+1] == '-' {
+		depth.scan(b)
+		if depth.top() && (strings.HasPrefix(stmt[i:], ":-") || strings.HasPrefix(stmt[i:], "⟸")) {
 			return strings.TrimSpace(stmt[:i]), true
 		}
 	}
@@ -190,8 +200,8 @@ func ManglePredicate(head string) (pred string, arity int) {
 	if after, ok := strings.CutPrefix(h, "?"); ok {
 		h = strings.TrimSpace(after)
 	}
-	if after, ok := strings.CutPrefix(h, "Decl"); ok {
-		h = strings.TrimSpace(after)
+	if mangleKeyword(h, "Decl") {
+		h = strings.TrimSpace(h[len("Decl"):])
 	}
 	nameEnd := 0
 	for nameEnd < len(h) && h[nameEnd] != '(' && !isMangleWhitespace(h[nameEnd]) {
@@ -209,26 +219,14 @@ func ManglePredicate(head string) (pred string, arity int) {
 }
 
 func mangleArgs(rest string) string {
-	inString, escape, depth := false, false, 0
+	var lex mangleLexState
+	depth := 0
 	for i := 0; i < len(rest); i++ {
 		b := rest[i]
-		if inString {
-			if escape {
-				escape = false
-				continue
-			}
-			if b == '\\' {
-				escape = true
-				continue
-			}
-			if b == '"' {
-				inString = false
-			}
+		if lex.hidden(b) {
 			continue
 		}
 		switch b {
-		case '"':
-			inString = true
 		case '(':
 			depth++
 		case ')':
@@ -247,26 +245,13 @@ func mangleArity(args string) int {
 	}
 	arity := 1
 	angle, paren, bracket, brace := 0, 0, 0, 0
-	inString, escape := false, false
+	var lex mangleLexState
 	for i := 0; i < len(args); i++ {
 		b := args[i]
-		if inString {
-			if escape {
-				escape = false
-				continue
-			}
-			if b == '\\' {
-				escape = true
-				continue
-			}
-			if b == '"' {
-				inString = false
-			}
+		if lex.hidden(b) {
 			continue
 		}
 		switch b {
-		case '"':
-			inString = true
 		case '<':
 			angle++
 		case '>':
@@ -304,58 +289,37 @@ func mangleArity(args string) int {
 // each once. Built-in function calls (fn:..., :string:...) are not
 // predicates and are left out.
 func MangleBodyPredicates(statement string) []string {
-	_, body, ok := strings.Cut(statement, ":-")
-	if !ok {
+	head, rule := MangleHead(statement)
+	if !rule {
 		return nil
+	}
+	body := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(statement), head))
+	if after, ok := strings.CutPrefix(body, ":-"); ok {
+		body = after
+	} else {
+		body = strings.TrimPrefix(body, "⟸")
 	}
 	seen := make(map[string]bool)
 	var out []string
-	inString, inComment := false, false
+	var lex mangleLexState
 	for i := 0; i < len(body); i++ {
-		b := body[i]
-		if b == '\n' {
-			inComment = false
-		}
-		if inComment {
+		if lex.hidden(body[i]) {
 			continue
 		}
-		if inString {
-			if b == '\\' {
-				i++
-				continue
-			}
-			if b == '"' {
-				inString = false
-			}
+		end := mangleWordEnd(body, i)
+		if end == i {
 			continue
 		}
-		if b == '"' {
-			inString = true
+		name := body[i:end]
+		i = end - 1
+		for end < len(body) && isMangleWhitespace(body[end]) {
+			end++
+		}
+		if end == len(body) || body[end] != '(' || !mangleLower(name[0]) || strings.Contains(name, ":") || seen[name] {
 			continue
 		}
-		if b == '#' {
-			inComment = true
-			continue
-		}
-		if b != '(' {
-			continue
-		}
-		j := i
-		for j > 0 && isMangleIdentByte(body[j-1]) {
-			j--
-		}
-		name := body[j:i]
-		// fn:count( and :string:contains( are built-ins, not predicates.
-		if name == "" || (j > 0 && body[j-1] == ':') {
-			continue
-		}
-		if c := name[0]; (c < 'a' || c > 'z') && c != '_' {
-			continue
-		}
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
+		seen[name] = true
+		out = append(out, name)
 	}
 	return out
 }
