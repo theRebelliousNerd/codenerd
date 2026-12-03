@@ -4,9 +4,11 @@
 package types
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -144,13 +146,19 @@ func hasFileExtension(v string) bool {
 	return false
 }
 
-// String returns the Datalog string representation of the fact.
-//
-// It is called for every fact of every scoring, logging and keying pass, so it
-// writes straight into one buffer: the earlier form formatted each argument
-// with fmt.Sprintf into a slice and joined it, about a dozen allocations a
-// fact. The text is byte-for-byte the same (TestFactString_MatchesSprintfForm).
+// String renders a fact with the historical quoted form for temporal
+// arguments. Use MangleSource when a program must reload native temporal types.
 func (f Fact) String() string {
+	return f.renderMangle(false)
+}
+
+// MangleSource renders a fact for reload by the Mangle evaluator. Native
+// temporal arguments use the engine's built-in constructors.
+func (f Fact) MangleSource() string {
+	return f.renderMangle(true)
+}
+
+func (f Fact) renderMangle(nativeTemporal bool) string {
 	buf := make([]byte, 0, len(f.Predicate)+2+24*len(f.Args))
 	buf = append(buf, f.Predicate...)
 	buf = append(buf, '(')
@@ -177,18 +185,22 @@ func (f Fact) String() string {
 		case int64:
 			buf = strconv.AppendInt(buf, v, 10)
 		case float64:
-			// Six decimals, as %f: mangle-go prints Float64(2.0) as "2", which
-			// re-parses as an int64. Keeping the decimal point is what makes a
-			// whole float survive a round trip through a .mg file.
-			buf = strconv.AppendFloat(buf, v, 'f', 6, 64)
+			buf = appendMangleFloat(buf, v)
 		case float32:
-			buf = strconv.AppendFloat(buf, float64(v), 'f', 6, 64)
+			// ToAtom widens float32, so preserve the entire widened value.
+			buf = appendMangleFloat(buf, float64(v))
 		case time.Time:
-			// Quoted RFC3339Nano matches what ExtractString produces when the
-			// same argument is read back, so writer and reader agree.
-			buf = strconv.AppendQuote(buf, v.Format(time.RFC3339Nano))
+			if nativeTemporal {
+				buf = append(buf, ast.Time(v.UnixNano()).String()...)
+			} else {
+				buf = strconv.AppendQuote(buf, v.Format(time.RFC3339Nano))
+			}
 		case time.Duration:
-			buf = strconv.AppendQuote(buf, v.String())
+			if nativeTemporal {
+				buf = append(buf, ast.Duration(int64(v)).String()...)
+			} else {
+				buf = strconv.AppendQuote(buf, v.String())
+			}
 		case bool:
 			if v {
 				buf = append(buf, "/true"...)
@@ -214,6 +226,21 @@ func (f Fact) String() string {
 	}
 	buf = append(buf, ")."...)
 	return string(buf)
+}
+
+// appendMangleFloat retains the existing six decimal places where that is
+// enough to recover the value. The decimal point keeps whole floats distinct
+// from integers. Finite fractions need shortest round-trip fixed-point text
+// because the Mangle float grammar requires a point even with an exponent.
+func appendMangleFloat(buf []byte, v float64) []byte {
+	if math.Trunc(v) == v || math.IsNaN(v) {
+		return strconv.AppendFloat(buf, v, 'f', 6, 64)
+	}
+	start := len(buf)
+	buf = strconv.AppendFloat(buf, v, 'f', -1, 64)
+	decimal := bytes.IndexByte(buf[start:], '.')
+	places := len(buf) - start - decimal - 1
+	return append(buf, "000000"[:max(6-places, 0)]...)
 }
 
 // quoteJSON renders a container as a quoted JSON string constant, matching what

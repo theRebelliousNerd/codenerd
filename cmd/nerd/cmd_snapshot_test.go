@@ -1,12 +1,16 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"codenerd/internal/mangle"
 	"codenerd/internal/persist/snapshot"
+	"codenerd/internal/types"
 )
 
 // Snapshot commands report to the operator on stdout, so asserting on that
@@ -197,6 +201,56 @@ func TestHumanBytes_WhenScaling_ShouldPickUnit(t *testing.T) {
 	for in, want := range cases {
 		if got := humanBytes(in); got != want {
 			t.Fatalf("humanBytes(%d) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+func TestSnapshotMangleWriterReloadsExactScalarTypes(t *testing.T) {
+	when := time.Date(2026, time.November, 12, 19, 6, 5, 123456789, time.FixedZone("fixture", 5*3600+30*60))
+	duration := -1530000004 * time.Nanosecond
+	facts := []types.Fact{
+		{Predicate: "scalar", Args: []any{"tiny", 1e-9}},
+		{Predicate: "scalar", Args: []any{"whole", float64(2)}},
+		{Predicate: "scalar", Args: []any{"integer", int64(2)}},
+		{Predicate: "scalar", Args: []any{"negative zero", math.Copysign(0, -1)}},
+		{Predicate: "scalar", Args: []any{"timestamp", when}},
+		{Predicate: "scalar", Args: []any{"duration", duration}},
+		{Predicate: "scalar", Args: []any{"duration text", duration.String()}},
+	}
+	path := filepath.Join(t.TempDir(), "imported.mg")
+	if err := writeFactsAsMangle(path, "fixture.snapshot", facts); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := mangle.NewEngine(mangle.DefaultConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.LoadSchema(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Evaluate(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := engine.GetFacts("scalar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]any, len(rows))
+	for _, row := range rows {
+		got[row.Args[0].(string)] = row.Args[1]
+	}
+	want := map[string]any{
+		"tiny": 1e-9, "whole": float64(2), "integer": int64(2), "negative zero": math.Copysign(0, -1),
+		"timestamp": when.UTC(), "duration": duration, "duration text": duration.String(),
+	}
+	for name, expected := range want {
+		value := got[name]
+		if f, ok := expected.(float64); ok {
+			if actual, ok := value.(float64); !ok || math.Float64bits(actual) != math.Float64bits(f) {
+				t.Errorf("%s = %v (%T), want %v with exact Float64Type bits", name, value, value, f)
+			}
+		} else if value != expected {
+			t.Errorf("%s = %v (%T), want %v (%T)", name, value, value, expected, expected)
 		}
 	}
 }

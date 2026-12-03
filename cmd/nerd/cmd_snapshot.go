@@ -253,7 +253,7 @@ func runSnapshotList(cmd *cobra.Command, args []string) error {
 func writeFactsAsMangle(dest, source string, facts []types.Fact) error {
 	lines := make([]string, 0, len(facts))
 	for _, f := range facts {
-		lines = append(lines, f.String())
+		lines = append(lines, f.MangleSource())
 	}
 	sort.Strings(lines)
 

@@ -9,6 +9,7 @@ package types_test
 // it; types_test can.
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -57,19 +58,21 @@ func TestFactString_WhenContainerArg_ShouldRenderQuotedJSON(t *testing.T) {
 	}
 }
 
-// TestFactString_WhenWholeFloat_ShouldRoundTripAsFloat64 pins the %f verb in
-// Fact.String against the obvious "simplification" to %v or to
-// ast.Constant.String().
-//
-// mangle-go renders Float64(2.0) as the text "2", and re-parsing "2" yields a
-// NumberType (int64) constant — a whole-valued float silently becomes an int on
-// any string round trip. Facts DO make that trip: northstar.RenderVisionMangle
-// writes Fact.String() into a .mg file that the kernel loads at boot. %f keeps
-// the decimal point ("2.000000"), so the value comes back as a float.
-func TestFactString_WhenWholeFloat_ShouldRoundTripAsFloat64(t *testing.T) {
+// Whole-valued floats need a decimal point to remain floats. Very small
+// and high-precision fractions also need more than six decimal places.
+func TestFactString_WhenFiniteFloat_ShouldRoundTripAsFloat64(t *testing.T) {
 	t.Parallel()
-	for _, v := range []float64{2, 0, -3, 2.5} {
+	for _, v := range []any{2.0, 0.0, -3.0, 2.5, math.Copysign(0, -1), 1e-9,
+		math.SmallestNonzeroFloat64, math.MaxFloat64, 0.12345678901234568, float32(0.1)} {
 		fact := types.Fact{Predicate: "p", Args: []any{v}}
+		original, err := fact.ToAtom()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := original.Args[0].(ast.Constant).Float64Value()
+		if err != nil {
+			t.Fatal(err)
+		}
 		unit, err := mangle.ParseUnit(strings.NewReader(fact.String()))
 		if err != nil {
 			t.Fatalf("Fact.String() %q does not parse: %v", fact.String(), err)
@@ -84,8 +87,8 @@ func TestFactString_WhenWholeFloat_ShouldRoundTripAsFloat64(t *testing.T) {
 				"(whole floats must not decay to int64 on a string round trip)", fact.String(), c.Type)
 		}
 		got, err := c.Float64Value()
-		if err != nil || got != v {
-			t.Fatalf("round trip changed the value: got %v (err %v), want %v", got, err, v)
+		if err != nil || math.Float64bits(got) != math.Float64bits(want) {
+			t.Fatalf("round trip changed the value: got %v (err %v), want %v", got, err, want)
 		}
 	}
 }
@@ -98,7 +101,7 @@ func TestMangleAST_WhenWholeFloatRendered_ShouldLoseItsFloatness(t *testing.T) {
 	t.Parallel()
 	rendered := ast.Float64(2).String()
 	if rendered != "2" {
-		t.Skipf("mangle-go now renders Float64(2) as %q; re-evaluate Fact.String's %%f verb", rendered)
+		t.Skipf("mangle-go now renders Float64(2) as %q; re-evaluate Fact.String's float formatter", rendered)
 	}
 	unit, err := mangle.ParseUnit(strings.NewReader("p(" + rendered + ")."))
 	if err != nil {

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// referenceFactString is Fact.String as it was: Sprintf per argument, joined.
+// referenceFactString is the historical display format used by lossless controls.
 func referenceFactString(f Fact) string {
 	var args []string
 	for _, arg := range f.Args {
@@ -71,14 +71,14 @@ func referenceFactString(f Fact) string {
 
 type unknownArg struct{ A int }
 
-func TestFactString_MatchesSprintfForm(t *testing.T) {
+func TestFactString_PreservesHistoricalFormatWhenLossless(t *testing.T) {
 	when := time.Date(2026, 11, 12, 19, 6, 5, 123456789, time.UTC)
 	facts := []Fact{
 		{Predicate: "session_active"},
 		{Predicate: "modified", Args: []any{"internal/core/kernel.go"}},
 		{Predicate: "p", Args: []any{"/name", "/not a name", "//comment", "/", "", `quote " and \\ backslash`, "tab\there", "unicode é 世界 \u2028", "\x00\x7f"}},
 		{Predicate: "p", Args: []any{MangleAtom("/fix"), MangleString("a \"string\""), MangleString("/looks/like/a/name")}},
-		{Predicate: "n", Args: []any{0, -7, int64(1) << 62, int64(math.MinInt64), 2.0, -0.5, 1e21, 1e-9, math.Inf(1), math.Inf(-1), math.NaN(), math.Copysign(0, -1), float32(1.5)}},
+		{Predicate: "n", Args: []any{0, -7, int64(1) << 62, int64(math.MinInt64), 2.0, -0.5, 1e21, 1e-5, math.Copysign(0, -1), float32(1.5)}},
 		{Predicate: "t", Args: []any{when, 90 * time.Second, time.Duration(0), true, false}},
 		{Predicate: "c", Args: []any{map[string]any{"a": 1, "b": []any{"x"}}, []any{1, "two"}, []string{"a", "b"}, []int{1, 2}, []int64{3}, []float64{1.5}, []string(nil)}},
 		{Predicate: "u", Args: []any{unknownArg{3}, &unknownArg{4}, nil, struct{}{}, uint8(9), []byte("raw")}},
