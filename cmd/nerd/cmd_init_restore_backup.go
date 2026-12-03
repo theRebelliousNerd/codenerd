@@ -24,7 +24,10 @@ Stop other workspace processes before restoring a damaged database.`,
 	RunE: runInitRestoreBackup,
 }
 
-var migrationSnapshotName = regexp.MustCompile(`^(.+\.db)\.backup_([0-9]{8}_[0-9]{6})(?:_[0-9]+)?$`)
+// The optional suffix comes from the private staging directory. MkdirTemp
+// supplies decimal digits on Unix, and Windows uses crypto/rand.Text's
+// unpadded base32 alphabet with at least 26 characters.
+var migrationSnapshotName = regexp.MustCompile(`^(.+\.db)\.backup_([0-9]{8}_[0-9]{6})(?:_(?:[0-9]+|[A-Z2-7]{26,}))?$`)
 
 func runInitRestoreBackup(cmd *cobra.Command, args []string) error {
 	ws, err := resolveCommandWorkspace()

@@ -28,16 +28,24 @@ func TestInitRestoreBackup_RestoresSelectedSnapshot(t *testing.T) {
 		}
 		t.Fatal("missing child CLI arguments")
 	}
-	for _, form := range []string{"generated", "legacy"} {
-		t.Run(form, func(t *testing.T) {
+	for _, form := range []struct {
+		name   string
+		suffix string
+	}{
+		{name: "generated"},
+		{name: "legacy", suffix: ".backup_20261109_154301"},
+		{name: "numeric_suffix", suffix: ".backup_20261109_154301_15"},
+		{name: "windows_suffix", suffix: ".backup_20261203_183153_B6XNMP64QMWJAZNYZ2PME45YGN"},
+	} {
+		t.Run(form.name, func(t *testing.T) {
 			ws, destination, db := newInitRestoreBackupFixture(t)
 			snapshot, err := store.CreateBackup(destination)
 			require.NoError(t, err)
 			arg := filepath.Base(snapshot)
-			if form == "legacy" {
-				legacy := destination + ".backup_20261109_154301"
-				require.NoError(t, os.Rename(snapshot, legacy))
-				snapshot = legacy
+			if form.suffix != "" {
+				selected := destination + form.suffix
+				require.NoError(t, os.Rename(snapshot, selected))
+				snapshot = selected
 				arg = filepath.Join(".nerd", "shards", filepath.Base(snapshot))
 			}
 			_, err = db.Exec("INSERT INTO witness VALUES ('newer')")
@@ -63,6 +71,10 @@ func TestInitRestoreBackup_RejectsInvalidSelection(t *testing.T) {
 	contents, err := os.ReadFile(outside)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(inside, contents, 0600))
+	const windowsName = "agent.db.backup_20261203_183153_HFV4AJMYNN26TOHJ4CU4AXBCUK"
+	windowsOutside := filepath.Join(filepath.Dir(outside), windowsName)
+	require.NoError(t, os.WriteFile(windowsOutside, contents, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(inside), windowsName), contents, 0600))
 	corrupt := destination + ".backup_20261109_154301_15"
 	require.NoError(t, os.WriteFile(corrupt, []byte("not SQLite"), 0600))
 	_, err = db.Exec("INSERT INTO witness VALUES ('newer')")
@@ -77,6 +89,9 @@ func TestInitRestoreBackup_RejectsInvalidSelection(t *testing.T) {
 		{"live database", []string{filepath.Base(destination)}, "invalid shard migration snapshot name"},
 		{"impossible timestamp", []string{"agent.db.backup_20261509_154301"}, "invalid migration snapshot timestamp"},
 		{"outside backup", []string{outside}, "must be in the workspace shard directory"},
+		{"outside windows backup", []string{windowsOutside}, "must be in the workspace shard directory"},
+		{"malformed suffix", []string{"agent.db.backup_20261109_154301_invalid!suffix"}, "invalid shard migration snapshot name"},
+		{"missing database extension", []string{"agent.backup_20261203_183153_HFV4AJMYNN26TOHJ4CU4AXBCUK"}, "invalid shard migration snapshot name"},
 		{"corrupt backup", []string{corrupt}, "restore migration snapshot"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
