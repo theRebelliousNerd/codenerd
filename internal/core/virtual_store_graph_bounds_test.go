@@ -152,24 +152,48 @@ func TestCandidateBounds_CheckedCustomGraphForwarding(t *testing.T) {
 			if err := kernel.Evaluate(); err != nil {
 				t.Fatal(err)
 			}
-			rule := "Decl custom_graph_result(Result) bound [" + tc.bound + "].\n" +
-				`custom_graph_result(R) :- query_graph ("custom", "fixture", R)`
-			if tc.bound != "/string" {
-				// Custom adapters don't declare the result of a particular
-				// operation. Narrow the scalar before forwarding it.
-				rule += ", R = " + tc.literal
-			}
-			rule += "."
-			if err := kernel.HotLoadRule(rule); err != nil {
-				t.Errorf("custom adapter candidate rejected: %v", err)
+			const domain = "fn:Union(fn:List(/string), fn:Singleton(/true), fn:Singleton(/false), /string, /number, /float64)"
+			rules := `Decl custom_graph_union(Result) bound [` + domain + `].
+				custom_graph_union(R) :- query_graph("custom", "fixture", R).`
+			rules += "\nDecl custom_graph_result(Result) bound [" + tc.bound + "].\n" +
+				`custom_graph_result(R) :- query_graph("custom", "fixture", R), R = ` + tc.literal + "."
+			if err := kernel.HotLoadRule(rules); err != nil {
+				t.Errorf("custom adapter candidates rejected: %v", err)
 			}
 			if len(witness.inputs) != 0 {
 				t.Errorf("candidate validation read the adapter: %v", witness.inputs)
 			}
-			kernel.AppendPolicy(rule)
-			if rows := diffAssertSameSet(t, kernel, "custom_graph_result("+tc.literal+")"); len(rows) != 1 {
-				t.Fatalf("real custom result = %v; want one witness", rows)
+			kernel.AppendPolicy(rules)
+			for _, pred := range []string{"custom_graph_union", "custom_graph_result"} {
+				if rows := diffAssertSameSet(t, kernel, pred+"("+tc.literal+")"); len(rows) != 1 {
+					t.Errorf("%s = %v; want the adapter's typed value", pred, rows)
+				}
 			}
 		})
+	}
+}
+
+func TestCandidateBounds_RejectsUnprovenCustomGraphString(t *testing.T) {
+	kernel := setupMockKernel(t)
+	virtual := NewVirtualStore(nil)
+	witness := &graphArgumentWitness{backend: &mockGraphQuery{result: 42}}
+	virtual.SetGraphQuery(witness)
+	kernel.SetVirtualStore(virtual)
+	if err := kernel.Evaluate(); err != nil {
+		t.Fatal(err)
+	}
+	const rule = `Decl text_only(X) bound [/string].
+		text_only(X) :- query_graph("custom", "fixture", X).`
+	err := kernel.HotLoadRule(rule)
+	if len(witness.inputs) != 0 {
+		t.Errorf("candidate validation read the adapter: %v", witness.inputs)
+	}
+	if err == nil {
+		kernel.AppendPolicy(rule)
+		rows, queryErr := kernel.Query("text_only")
+		t.Fatalf("accepted an unguarded string-only rule, then materialized %v, %v", rows, queryErr)
+	}
+	if !strings.Contains(err.Error(), "type bounds") {
+		t.Errorf("want rejection for unproven output type, got %v", err)
 	}
 }

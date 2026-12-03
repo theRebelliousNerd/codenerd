@@ -6,7 +6,6 @@ import (
 
 	"codenerd/internal/logging"
 	"codenerd/internal/store"
-	"codenerd/internal/types"
 
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
@@ -95,7 +94,7 @@ func (k *RealKernel) checkCandidateBoundsAgainstProgram(rule string) error {
 		return nil
 	}
 	err := checkCandidateBounds(rule, info.Decls)
-	if err == nil || !strings.Contains(rule, "query_graph") {
+	if err == nil || !strings.Contains(rule, "query_graph") || !k.hasLocalStoreGraphAdapter() {
 		return err
 	}
 	graph := ast.PredicateSym{Symbol: "query_graph", Arity: 3}
@@ -104,21 +103,12 @@ func (k *RealKernel) checkCandidateBoundsAgainstProgram(rule string) error {
 		return err
 	}
 
-	// Retry with the result domain known for the attached adapter. The
-	// LocalStore implementation returns string lists and boolean names.
-	// Untyped custom adapters retain the original string check.
-	var results []ast.Term
-	switch k.graphAdapter().(type) {
-	case nil:
-		return err
-	case *store.LocalStoreGraphAdapter:
-		results = []ast.Term{
-			symbols.NewListType(ast.StringBound),
-			symbols.NewSingletonType(ast.TrueConstant),
-			symbols.NewSingletonType(ast.FalseConstant),
-		}
-	default:
-		results = []ast.Term{ast.StringBound}
+	// LocalStore supplies a smaller result domain than the extension
+	// interface. Unknown adapters must use the full declaration.
+	results := []ast.Term{
+		symbols.NewListType(ast.StringBound),
+		symbols.NewSingletonType(ast.TrueConstant),
+		symbols.NewSingletonType(ast.FalseConstant),
 	}
 	narrowed := *decl
 	narrowed.Bounds = make([]ast.BoundDecl, 0, len(results))
@@ -144,15 +134,15 @@ func (k *RealKernel) checkCandidateBoundsAgainstProgram(rule string) error {
 	return err
 }
 
-func (k *RealKernel) graphAdapter() types.GraphQuery {
+func (k *RealKernel) hasLocalStoreGraphAdapter() bool {
 	k.mu.RLock()
 	virtual := k.virtualStore
 	k.mu.RUnlock()
 	if virtual == nil {
-		return nil
+		return false
 	}
 	virtual.mu.RLock()
-	adapter := virtual.graphQuery
+	adapter, ok := virtual.graphQuery.(*store.LocalStoreGraphAdapter)
 	virtual.mu.RUnlock()
-	return adapter
+	return ok && adapter != nil
 }
