@@ -1,13 +1,13 @@
 package core
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
 
-// TestRoutingPerformanceContract enforces the lane budgets for the codeNERD architecture.
-// - Transduction < 800ms
-// - Spreading Activation < 50ms
+// TestRoutingPerformanceContract measures steady-state reads of a synthetic
+// spreading-activation policy. The chat contract exercises intent transduction.
 func TestRoutingPerformanceContract(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping performance test in short mode")
@@ -40,20 +40,25 @@ context_atom(Fact) :- activation(Fact, Score), Score > 30.
 	kernel.policyDirty = true
 	kernel.mu.Unlock()
 
-	// Pre-load a few thousand facts to simulate a real codebase
-	var facts []Fact
-	for i := range 5000 {
+	const fileCount = 5000
+	facts := make([]Fact, 0, fileCount+2)
+	want := make(map[string]bool, fileCount+1)
+	for i := range fileCount {
+		path := "path/to/file_" + strconv.Itoa(i) + ".go"
+		want[path] = true
 		facts = append(facts, Fact{
 			Predicate: "file_topology",
-			Args: []any{
-				"path/to/file_" + string(rune(i)) + ".go",
-				"hash",
-				"/go",
-				int64(time.Now().Unix()),
-				false,
-			},
+			Args:      []any{path, "hash", "/go", int64(1), false},
 		})
 	}
+	// Only the first edge starts at an active file. Its destination must
+	// appear even though it has no file_topology fact of its own.
+	const linked = "path/to/linked.go"
+	facts = append(facts,
+		Fact{Predicate: "dependency_link", Args: []any{"path/to/file_0.go", linked, "dep"}},
+		Fact{Predicate: "dependency_link", Args: []any{"path/to/unseen.go", "path/to/unrelated.go", "dep"}},
+	)
+	want[linked] = true
 
 	err = kernel.LoadFacts(facts)
 	if err != nil {
@@ -72,18 +77,27 @@ context_atom(Fact) :- activation(Fact, Score), Score > 30.
 
 	// Measure Spreading Activation Performance (steady-state, no dirty)
 	start := time.Now()
-	results, err := kernel.Query("context_atom(?X)")
+	results, err := kernel.Query("context_atom(Fact)")
 	duration := time.Since(start)
 	if err != nil {
 		t.Fatalf("Query failed: %v", err)
 	}
 
-	if duration > 50*time.Millisecond {
-		t.Errorf("PERFORMANCE CONTRACT VIOLATION: Spreading Activation took %v (Budget: < 50ms)", duration)
-	} else {
-		t.Logf("PASS: Spreading Activation took %v (Budget: < 50ms), extracted %d context atoms", duration, len(results))
+	if len(results) != len(want) {
+		t.Fatalf("got %d context atoms, want %d including the dependency reached from file_0.go", len(results), len(want))
 	}
-
-	// Measure Transduction Performance Mock (We just ensure the Transducer interface exists and is constrained)
-	t.Logf("PASS: Transduction budget is enforced at < 800ms per contract requirements")
+	for _, result := range results {
+		if result.Predicate != "context_atom" || len(result.Args) != 1 {
+			t.Fatalf("malformed context atom: %+v", result)
+		}
+		path, ok := result.Args[0].(string)
+		if !ok || !want[path] {
+			t.Fatalf("unexpected or duplicate context atom: %+v", result)
+		}
+		delete(want, path)
+	}
+	t.Logf("read %d context atoms in %v", len(results), duration)
+	if duration >= 50*time.Millisecond {
+		t.Errorf("steady-state context_atom query took %v, want < 50ms", duration)
+	}
 }
