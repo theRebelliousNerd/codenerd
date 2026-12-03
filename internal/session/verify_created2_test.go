@@ -273,10 +273,10 @@ func TestVerify_MangleStringType(t *testing.T) {
 // empty turn_created_source fact would be noise.
 func TestVerify_CreatedFileExists_EmptyPrunes(t *testing.T) {
 	e := newObligationExec(t)
-	if e.createdFileExists("") {
+	if e.createdFilePresence("") != createdFileAbsent {
 		t.Fatal("empty canonical path must not exist")
 	}
-	if e.createdFileExists("   ") {
+	if e.createdFilePresence("   ") != createdFileAbsent {
 		t.Fatal("whitespace-only canonical path must not exist")
 	}
 }
@@ -287,19 +287,65 @@ func TestVerify_CreatedFileExists_EmptyPrunes(t *testing.T) {
 func TestVerify_CreatedFileExists_UnresolvableWorkspaceKeeps(t *testing.T) {
 	e := newObligationExec(t)
 	e.config.WorkspaceRoot = string([]byte{0})
-	if !e.createdFileExists("pkg/foo.go") {
+	if e.createdFilePresence("pkg/foo.go") != createdFileUnknown {
 		t.Fatal("relative path with unresolvable workspace must be kept")
 	}
 }
 
-// A stat failure other than NotExist keeps the file. A path under a regular
-// file fails with ENOTDIR, which IsNotExist reports as false, so the
-// obligation is conservatively retained rather than pruned on an error.
+// A regular file blocking an ancestor is ambiguous, including on systems
+// that report the path error as NotExist.
 func TestVerify_CreatedFileExists_StatErrorKeeps(t *testing.T) {
 	e := newObligationExec(t)
 	writeObligationFile(e, "blocker", "not a dir\n")
-	if !e.createdFileExists("blocker/sub/file.go") {
-		t.Fatal("ENOTDIR stat error must keep the file")
+	if e.createdFilePresence("blocker/sub/file.go") != createdFileUnknown {
+		t.Fatal("a non-directory ancestor must leave presence unknown")
+	}
+}
+
+func TestVerify_BlockedSourceAncestorRetainsObligation(t *testing.T) {
+	e := newObligationExec(t)
+	recordCreatedSource(e, "pkg/sub/foo.go")
+	removeWorkspaceFile(e, "pkg/sub/foo.go")
+	removeWorkspaceFile(e, "pkg/sub")
+	removeWorkspaceFile(e, "pkg")
+	writeObligationFile(e, "pkg", "regular file\n")
+
+	if err := e.checkHollowSuccess(mutationResult()); err == nil || !isHollowSuccessError(err) || !strings.Contains(err.Error(), "foo.go") {
+		t.Fatalf("expected the recorded source obligation to survive an ambiguous stat, got %v", err)
+	}
+}
+
+func TestVerify_UnconfirmedTestDoesNotCoverSource(t *testing.T) {
+	for _, replacement := range []string{"directory", "dangling alias", "live alias"} {
+		t.Run(replacement, func(t *testing.T) {
+			e := newObligationExec(t)
+			writeObligationFile(e, "pkg/foo.go", "package foo\n")
+			writeObligationFile(e, "pkg/foo_test.go", "package foo\n")
+			e.recordGoFileCreations(map[string]bool{"pkg/foo.go": false, "pkg/foo_test.go": false}, nil)
+			removeWorkspaceFile(e, "pkg/foo_test.go")
+			path := filepath.Join(e.config.WorkspaceRoot, "pkg", "foo_test.go")
+			if replacement == "directory" {
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if replacement == "live alias" {
+					writeObligationFile(e, "pkg/test-marker", "package foo\n")
+				}
+				if err := os.Symlink(filepath.Join(filepath.Dir(path), "test-marker"), path); err != nil {
+					t.Skipf("cannot create fixture symlink: %v", err)
+				}
+			}
+
+			err := e.checkHollowSuccess(mutationResult())
+			if replacement == "live alias" {
+				if err != nil {
+					t.Fatalf("test resolving to a regular file must cover the source, got %v", err)
+				}
+			} else if err == nil || !isHollowSuccessError(err) || !strings.Contains(err.Error(), "foo.go") {
+				t.Fatalf("unconfirmed test must leave the recorded source uncovered, got %v", err)
+			}
+		})
 	}
 }
 

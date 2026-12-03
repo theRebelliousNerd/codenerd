@@ -2997,50 +2997,73 @@ func (e *Executor) assertTurnEvidence(turn types.MangleAtom, verb string, result
 func (e *Executor) retainExistingCreatedFiles(sources []string) []string {
 	kept := make([]string, 0, len(sources))
 	for _, s := range sources {
-		if e.createdFileExists(s) {
+		if e.createdFilePresence(s) != createdFileAbsent {
 			kept = append(kept, s)
 		}
 	}
 	return kept
 }
 
-// retainExistingCreatedTests drops covering tests that no longer exist at
-// verdict time, so a deleted test cannot discharge a surviving source. A test
-// that still exists is kept unchanged.
+// retainExistingCreatedTests requires a confirmed file at verdict time.
+// Missing or unresolvable tests cannot discharge a surviving source.
 func (e *Executor) retainExistingCreatedTests(tests [][2]string) [][2]string {
 	kept := make([][2]string, 0, len(tests))
 	for _, p := range tests {
-		if e.createdFileExists(p[0]) {
+		if e.createdFilePresence(p[0]) == createdFilePresent {
 			kept = append(kept, p)
 		}
 	}
 	return kept
 }
 
-// createdFileExists reports whether the canonical workspace-relative path (or
-// an absolute path outside the workspace) exists on disk. An unresolvable
-// workspace or a non-NotExist stat error keeps the file, so only a definite
-// deletion prunes the obligation.
-func (e *Executor) createdFileExists(canonical string) bool {
+type createdFileStatus uint8
+
+const (
+	createdFileUnknown createdFileStatus = iota
+	createdFileAbsent
+	createdFilePresent
+)
+
+// createdFilePresence distinguishes a regular file from confirmed absence.
+// Ambiguous paths retain recorded source obligations but cannot provide test coverage.
+func (e *Executor) createdFilePresence(canonical string) createdFileStatus {
 	canonical = strings.TrimSpace(canonical)
 	if canonical == "" {
-		return false
+		return createdFileAbsent
 	}
-	var phys string
-	if filepath.IsAbs(canonical) {
-		phys = filepath.FromSlash(canonical)
-	} else {
+	phys := filepath.FromSlash(canonical)
+	if !filepath.IsAbs(phys) {
 		ws := e.workspaceForVerification()
 		if strings.TrimSpace(ws) == "" {
-			return true
+			return createdFileUnknown
 		}
-		phys = filepath.Join(ws, filepath.FromSlash(canonical))
+		phys = filepath.Join(ws, phys)
 	}
-	if _, err := os.Stat(phys); os.IsNotExist(err) {
-		return false
-	} else {
-		return true
+	info, err := os.Stat(phys)
+	if err == nil {
+		if info.Mode().IsRegular() {
+			return createdFilePresent
+		}
+		return createdFileUnknown
 	}
+	// Windows can classify a path below a regular file as NotExist.
+	// Confirm the missing suffix begins under a reachable directory.
+	for os.IsNotExist(err) {
+		if _, err := os.Lstat(phys); !os.IsNotExist(err) {
+			// A dangling alias or a path that changed while we checked.
+			return createdFileUnknown
+		}
+		parent := filepath.Dir(phys)
+		if parent == phys {
+			break
+		}
+		phys = parent
+		info, err = os.Stat(phys)
+		if err == nil && info.IsDir() {
+			return createdFileAbsent
+		}
+	}
+	return createdFileUnknown
 }
 
 // recordBuildState asserts this turn's mechanical measurements as the facts
