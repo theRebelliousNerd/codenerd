@@ -11,7 +11,9 @@ import (
 	"unicode"
 
 	"codenerd/internal/core"
+	"codenerd/internal/tools"
 	"codenerd/internal/types"
+	"codenerd/internal/workspace"
 	"codenerd/internal/world"
 	"codenerd/internal/world/codemodel"
 )
@@ -325,23 +327,68 @@ func outlineRow(sym world.StructSymbol) string {
 	return row
 }
 
-// elementSource is an element's source, line-numbered the way get_element
-// numbers it, read from the file the index located it in.
-func elementSource(workspace string, sym world.StructSymbol) (string, error) {
-	data, err := os.ReadFile(resolveWorkspacePath(workspace, sym.File))
+// One brief uses one observation of each file, including a failed read.
+type preloadFile struct {
+	model *codemodel.File
+	err   error
+}
+
+type preloadSources map[string]preloadFile
+
+func readPreloadModel(ctx context.Context, root, path string) (*codemodel.File, error) {
+	members, err := workspace.For(root)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	model, ok := codemodel.Parse(sym.File, string(data))
+	resolved, err := tools.ResolveWorkspacePath(ctx, members.Root(), path)
+	if err != nil {
+		return nil, err
+	}
+	relative, err := filepath.Rel(members.Root(), resolved)
+	if err != nil {
+		return nil, err
+	}
+	if tools.IsSecretPath(path) || tools.IsSecretPath(filepath.ToSlash(relative)) {
+		return nil, fmt.Errorf("source is excluded from observation")
+	}
+	if !members.Includes(path) || (relative != filepath.FromSlash(path) && !members.Includes(filepath.ToSlash(relative))) {
+		return nil, workspace.ErrNotMember
+	}
+	dir, err := os.OpenRoot(members.Root())
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	data, err := dir.ReadFile(relative)
+	if err != nil {
+		return nil, err
+	}
+	model, ok := codemodel.Parse(path, string(data))
 	if !ok {
-		return "", fmt.Errorf("%s is not a file the structure index parses", sym.File)
+		return nil, fmt.Errorf("%s has no declaration model", path)
 	}
-	return model.NumberedLines(sym.StartLine, sym.EndLine), nil
+	return model, nil
+}
+
+func (files preloadSources) element(ctx context.Context, root string, sym world.StructSymbol) (*codemodel.File, *codemodel.Element, error) {
+	entry, ok := files[sym.File]
+	if !ok {
+		entry.model, entry.err = readPreloadModel(ctx, root, sym.File)
+		files[sym.File] = entry
+	}
+	if entry.err != nil {
+		return nil, nil, entry.err
+	}
+	elem := entry.model.Element(sym.Key)
+	if elem == nil || sym.Revision == "" || elem.Revision != sym.Revision {
+		return nil, nil, fmt.Errorf("the measured revision of %s is no longer present", sym.Ref)
+	}
+	return entry.model, elem, nil
 }
 
 // renderPreload writes the preload section: outlines, then elements, then the
 // targets named by count or signature; each group in path or ref order.
-func renderPreload(forms map[string]string, pm preloadMeasure, workspace string) (string, map[string]int) {
+func renderPreload(ctx context.Context, forms map[string]string, pm preloadMeasure, workspace string) (string, map[string]int) {
 	counts := map[string]int{}
 	if len(forms) == 0 {
 		return "", counts
@@ -358,11 +405,11 @@ func renderPreload(forms map[string]string, pm preloadMeasure, workspace string)
 		}
 		return a < b
 	})
+	files := make(preloadSources)
 	var sb strings.Builder
 	sb.WriteString("## Code this task names (structure index; rev is the revision argument for element tools like edit_element/replace_element — line tools like edit_lines/insert_lines use a read_file obs:fr:... precondition)\n")
 	for _, t := range targets {
 		form := forms[t]
-		counts[form]++
 		switch form {
 		case preloadOutline:
 			fmt.Fprintf(&sb, "\n### declarations in %s:\n", t)
@@ -374,17 +421,18 @@ func renderPreload(forms map[string]string, pm preloadMeasure, workspace string)
 			fmt.Fprintf(&sb, "\n### %s: %d declarations (package_outline path=%s pages them)\n", t, len(pm.outlines[t]), t)
 		case preloadElement:
 			sym := pm.elements[t]
-			fmt.Fprintf(&sb, "\n### %s  %s  %s:%d-%d  rev %s\n", sym.Ref, sym.Kind, sym.File, sym.StartLine, sym.EndLine, preloadRevision(sym))
-			src, err := elementSource(workspace, sym)
+			model, elem, err := files.element(ctx, workspace, sym)
 			if err != nil {
-				fmt.Fprintf(&sb, "(source unavailable: %v)\n", err)
+				fmt.Fprintf(&sb, "\n### %s\n(source unavailable: %v)\n", t, err)
 				continue
 			}
-			sb.WriteString(src)
+			fmt.Fprintf(&sb, "\n### %s  %s  %s:%d-%d  rev %s\n", sym.Ref, sym.Kind, sym.File, elem.StartLine, elem.EndLine, elem.Revision)
+			sb.WriteString(model.NumberedElement(elem))
 		case preloadSignature:
 			sym := pm.elements[t]
 			fmt.Fprintf(&sb, "\n### %s (%d lines: get_element ref=%s pages it)\n", outlineRow(sym), sym.EndLine-sym.StartLine+1, sym.Ref)
 		}
+		counts[form]++
 	}
 	return sb.String(), counts
 }

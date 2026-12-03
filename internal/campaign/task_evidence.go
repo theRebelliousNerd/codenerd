@@ -462,7 +462,7 @@ func (o *Orchestrator) taskContextSection(ctx context.Context, task *Task) (stri
 			return "", err
 		}
 		var pc map[string]int
-		preload, pc = renderPreload(forms, *m.preload, m.workspace)
+		preload, pc = renderPreload(ctx, forms, *m.preload, m.workspace)
 		logging.Campaign("task %s: preloaded %d outlines, %d elements, %d by count, %d by signature (%d bytes)",
 			task.ID, pc[preloadOutline], pc[preloadElement], pc[preloadCount], pc[preloadSignature], len(preload))
 	}
