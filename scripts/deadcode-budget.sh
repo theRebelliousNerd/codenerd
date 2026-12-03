@@ -69,16 +69,31 @@ TOOL="golang.org/x/tools/cmd/deadcode@v0.50.0"
 ANALYSIS_GOOS="${DEADCODE_GOOS:-linux}"
 ANALYSIS_GOARCH="${DEADCODE_GOARCH:-amd64}"
 
-TOOLBIN=""
-ensure_tool() {
-    [[ -n "$TOOLBIN" ]] && return
-    local dir
-    dir="$(mktemp -d)"
+WORK_DIR=""
+UPDATE_DIR=""
+cleanup() {
+    local dirs=()
+    if [[ -n "$WORK_DIR" ]]; then
+        dirs+=("$WORK_DIR")
+    fi
+    if [[ -n "$UPDATE_DIR" ]]; then
+        dirs+=("$UPDATE_DIR")
+    fi
+    if ((${#dirs[@]})); then
+        rm -rf -- "${dirs[@]}"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+install_tool() {
     # Built for the host: GOOS/GOARCH here decide what binary we get, so they
     # must stay native even though the analysis below targets another platform.
-    GOBIN="$dir" go install "$TOOL" >&2
-    TOOLBIN="$dir/deadcode"
-    [[ -x "$TOOLBIN" ]] || TOOLBIN="$dir/deadcode.exe"
+    GOBIN="$WORK_DIR" go install "$TOOL" >&2
+    TOOLBIN="$WORK_DIR/deadcode"
+    [[ -x "$TOOLBIN" ]] || TOOLBIN="$WORK_DIR/deadcode.exe"
 }
 
 report() {
@@ -86,9 +101,7 @@ report() {
     # normalise separators and line endings: CI runs on Windows, where the tool
     # emits backslash paths and the shell may add CR. Without both, every entry
     # in a Linux-generated baseline reads as new.
-    ensure_tool
-    local raw err
-    err="$(mktemp)"
+    local raw err="$WORK_DIR/analysis.stderr"
     # Report analysis failure instead of dying silently. set -e plus pipefail
     # turns a failed analysis into a bare exit 1 with no output, which is the
     # worst thing a gate can do: it looks identical to a real finding and
@@ -103,10 +116,8 @@ report() {
             echo "baseline for your platform with DEADCODE_GOOS=$(go env GOOS) $0 --update -- but" >&2
             echo "note the committed baseline is Linux's and the two are not interchangeable." >&2
         fi
-        rm -f "$err"
         return 1
     fi
-    rm -f "$err"
     printf '%s\n' "$raw" \
         | tr -d '\r' \
         | tr '\\' '/' \
@@ -114,23 +125,34 @@ report() {
         | sort -u
 }
 
-mkdir -p "$(dirname "$BASELINE")"
-
-if [[ "${1:-}" == "--update" ]]; then
-    report > "$BASELINE"
-    echo "Wrote $BASELINE ($(wc -l < "$BASELINE") entries)."
-    exit 0
-fi
-
-if [[ ! -f "$BASELINE" ]]; then
+if [[ "${1:-}" != "--update" && ! -f "$BASELINE" ]]; then
     echo "No baseline at $BASELINE. Create it with: $0 --update" >&2
     exit 2
 fi
 
-CURRENT="$(mktemp)"
-KNOWN="$(mktemp)"
-trap 'rm -f "$CURRENT" "$KNOWN"' EXIT
+WORK_DIR="$(mktemp -d)"
+install_tool
+CURRENT="$WORK_DIR/current"
 report > "$CURRENT"
+
+if [[ "${1:-}" == "--update" ]]; then
+    BASELINE_DIR="$(dirname "$BASELINE")"
+    mkdir -p "$BASELINE_DIR"
+    UPDATE_DIR="$(mktemp -d "$BASELINE_DIR/.deadcode-update.XXXXXX")"
+    pending="$UPDATE_DIR/${BASELINE##*/}"
+    # Preserve the existing file mode. A first baseline uses the caller's umask.
+    if [[ -e "$BASELINE" ]]; then
+        cp -p -- "$BASELINE" "$pending"
+    fi
+    cat "$CURRENT" > "$pending"
+    # The staged file is on the same filesystem. Readers see the complete old
+    # or new report, even if they already have the baseline open.
+    mv -f -- "$pending" "$BASELINE"
+    echo "Wrote $BASELINE ($(wc -l < "$CURRENT") entries)."
+    exit 0
+fi
+
+KNOWN="$WORK_DIR/known"
 # Normalise the checked-in baseline the same way, so a CRLF checkout compares.
 tr -d '\r' < "$BASELINE" | sort -u > "$KNOWN"
 
