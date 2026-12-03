@@ -75,3 +75,16 @@ func TestPHPDeclarationModelRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed the source: %v, %v", file, err)
 	}
 }
+
+func TestBashDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "prepare() { :; }\n"
+	ctx, path := writeElementFixture(t, "tasks.bash", source)
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": path + ":prepare", "source": "prepare() { true; }"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for bash") {
+		t.Fatalf("expected read-only Bash declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed the source: %v, %v", file, err)
+	}
+}

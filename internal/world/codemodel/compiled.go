@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	sitter "github.com/smacker/go-tree-sitter"
+	"github.com/smacker/go-tree-sitter/bash"
 	cgrammar "github.com/smacker/go-tree-sitter/c"
 	"github.com/smacker/go-tree-sitter/cpp"
 	"github.com/smacker/go-tree-sitter/csharp"
@@ -60,6 +61,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return swift.GetLanguage(), swiftDeclarations
 	case LangKotlin:
 		return kotlin.GetLanguage(), kotlinDeclarations
+	case LangBash:
+		return bash.GetLanguage(), bashDeclarations
 	}
 	return nil, nil
 }
