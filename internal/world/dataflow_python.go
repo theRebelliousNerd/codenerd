@@ -3,6 +3,7 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/world/codemodel"
 	"context"
 	"fmt"
 	"os"
@@ -69,11 +70,14 @@ func (ctx *pythonExtractionCtx) emit(fact core.Fact) {
 }
 
 func (ctx *pythonExtractionCtx) walk(n *sitter.Node) {
-	if n == nil {
+	if n == nil || n.IsError() || n.IsMissing() {
 		return
 	}
 
 	nodeType := n.Type()
+	if (nodeType == "function_definition" || nodeType == "class_definition") && !codemodel.PythonDeclarationHeaderValid(n) {
+		return
+	}
 
 	switch nodeType {
 	case "function_definition":

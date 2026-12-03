@@ -680,7 +680,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			if isTest {
 				cache.markTestSymbols(path)
 			}
-			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || lang == "typescript" {
+			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || lang == "typescript" || lang == "python" {
 				cache.markCompiledSymbols(path, version)
 			}
 
@@ -731,7 +731,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	if deepErr != nil {
 		return nil, deepErr
 	}
-	retired, stale, corruptDeep, err := staleCompiledDepths(db, root, prevEntries, changed, deleted, updates)
+	retired, stale, corruptDeep, err := staleVersionedDepths(db, root, prevEntries, changed, deleted, updates)
 	if err != nil {
 		return nil, err
 	}

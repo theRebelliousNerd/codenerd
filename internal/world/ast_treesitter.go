@@ -373,10 +373,16 @@ func (p *TreeSitterParser) extractPythonSymbols(node *sitter.Node, path, content
 
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
+		if n == nil || n.IsError() || n.IsMissing() {
+			return
+		}
 		nodeType := n.Type()
 
 		switch nodeType {
 		case "class_definition":
+			if !codemodel.PythonDeclarationHeaderValid(n) {
+				return
+			}
 			nameNode := n.ChildByFieldName("name")
 			if nameNode != nil {
 				name := getText(nameNode)
@@ -400,6 +406,9 @@ func (p *TreeSitterParser) extractPythonSymbols(node *sitter.Node, path, content
 				})
 			}
 		case "function_definition":
+			if !codemodel.PythonDeclarationHeaderValid(n) {
+				return
+			}
 			nameNode := n.ChildByFieldName("name")
 			if nameNode != nil {
 				name := getText(nameNode)

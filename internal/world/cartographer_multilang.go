@@ -226,10 +226,17 @@ func (m *deepMapper) walk(n *sitter.Node, enclosing string) {
 	switch m.lang {
 	case "python":
 		switch n.Type() {
-		case "function_definition":
-			current = m.define(m.text(n.ChildByFieldName("name")), "/function", n)
-		case "class_definition":
-			current = m.define(m.text(n.ChildByFieldName("name")), "/class", n)
+		case "ERROR":
+			return
+		case "function_definition", "class_definition":
+			if !codemodel.PythonDeclarationHeaderValid(n) {
+				return
+			}
+			kind := "/function"
+			if n.Type() == "class_definition" {
+				kind = "/class"
+			}
+			current = m.define(m.text(n.ChildByFieldName("name")), kind, n)
 		case "call":
 			m.call(enclosing, m.calleeName(n.ChildByFieldName("function")))
 		}

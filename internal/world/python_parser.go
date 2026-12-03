@@ -3,6 +3,7 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/world/codemodel"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -91,6 +92,8 @@ func (p *PythonCodeParser) walkNode(
 		nodeType := child.Type()
 
 		switch nodeType {
+		case "ERROR":
+			continue
 		case "class_definition":
 			elem := p.parseClassDef(child, absPath, relPath, content, lines, actions)
 			if elem != nil {
@@ -151,6 +154,9 @@ func (p *PythonCodeParser) parseClassDef(
 	lines []string,
 	actions []ActionType,
 ) *CodeElement {
+	if !codemodel.PythonDeclarationHeaderValid(node) {
+		return nil
+	}
 	nameNode := node.ChildByFieldName("name")
 	if nameNode == nil {
 		return nil
@@ -192,6 +198,9 @@ func (p *PythonCodeParser) parseFuncDef(
 	actions []ActionType,
 	getText func(*sitter.Node) string,
 ) *CodeElement {
+	if !codemodel.PythonDeclarationHeaderValid(node) {
+		return nil
+	}
 	nameNode := node.ChildByFieldName("name")
 	if nameNode == nil {
 		return nil

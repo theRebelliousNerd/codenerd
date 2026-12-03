@@ -1,8 +1,10 @@
 package codemodel
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -822,7 +824,7 @@ func (s *scrape) finish(f *File, root *sitter.Node) *File {
 		}
 		e := Element{
 			Kind: KindSyntaxError, Name: "syntax_error",
-			Start: sp[0], End: sp[1], Err: "syntax error",
+			Start: sp[0], End: sp[1], Err: s.errors[i].Msg,
 		}
 		s.place(&e, nil)
 		elems = append(elems, e)
@@ -837,6 +839,11 @@ func (s *scrape) finish(f *File, root *sitter.Node) *File {
 	f.uses = s.useBuf
 	f.binds = s.binds
 	f.Calls = s.callsFromPending()
+	if s.lang == LangPython {
+		slices.SortStableFunc(s.errors, func(a, b SyntaxError) int {
+			return cmp.Or(cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
+		})
+	}
 	f.Errors = s.errors
 	if root != nil && root.HasError() {
 		f.Parsed = false
@@ -1006,13 +1013,13 @@ func (s *scrape) collectErrors(n *sitter.Node) {
 	if !nodeOK(n) {
 		return
 	}
+	if s.lang == LangPython && n.IsMissing() {
+		offset := int(n.StartByte())
+		s.addSyntaxError(offset, offset, true, "missing "+n.Type())
+		return
+	}
 	if n.Type() == "ERROR" || n.IsError() {
-		sp := [2]int{int(n.StartByte()), int(n.EndByte())}
-		s.errSpans = append(s.errSpans, sp)
-		s.errTop = append(s.errTop, parentIsRoot(n))
-		s.errors = append(s.errors, SyntaxError{
-			Line: s.lineOf(sp[0]), Column: s.colOf(sp[0]), Msg: "syntax error",
-		})
+		s.addSyntaxError(int(n.StartByte()), int(n.EndByte()), parentIsRoot(n), "syntax error")
 		return
 	}
 	if !n.HasError() {
@@ -1021,6 +1028,12 @@ func (s *scrape) collectErrors(n *sitter.Node) {
 	for i := 0; i < int(n.ChildCount()); i++ {
 		s.collectErrors(n.Child(i))
 	}
+}
+
+func (s *scrape) addSyntaxError(start, end int, addressable bool, message string) {
+	s.errSpans = append(s.errSpans, [2]int{start, end})
+	s.errTop = append(s.errTop, addressable)
+	s.errors = append(s.errors, SyntaxError{Line: s.lineOf(start), Column: s.colOf(start), Msg: message})
 }
 
 func parentIsRoot(n *sitter.Node) bool {

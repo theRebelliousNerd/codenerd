@@ -7,7 +7,7 @@ import (
 )
 
 func (s *scrape) walkPy(n *sitter.Node) {
-	if !nodeOK(n) {
+	if !nodeOK(n) || n.IsError() || n.IsMissing() {
 		return
 	}
 	switch n.Type() {
@@ -78,7 +78,7 @@ func (s *scrape) pyDecorated(n *sitter.Node) {
 	}
 	switch {
 	case !nodeOK(def):
-		s.walkPy(n)
+		return
 	case def.Type() == "class_definition":
 		s.pyClass(def, n)
 	case def.Type() == "function_definition":
@@ -88,7 +88,53 @@ func (s *scrape) pyDecorated(n *sitter.Node) {
 	}
 }
 
+// PythonDeclarationHeaderValid reports whether the written name and header
+// establish a declaration. The body must start a real suite. Errors within
+// that suite do not invalidate an otherwise written header.
+func PythonDeclarationHeaderValid(n *sitter.Node) bool {
+	name, body := field(n, "name"), field(n, "body")
+	if !nodeOK(name) || name.Type() != "identifier" || name.StartByte() == name.EndByte() ||
+		!nodeOK(body) || body.IsMissing() || body.StartByte() == body.EndByte() {
+		return false
+	}
+	if n.HasError() {
+		for i := 0; i < int(n.ChildCount()); i++ {
+			child := n.Child(i)
+			if child.Equal(body) {
+				break
+			}
+			if child.HasError() {
+				return false
+			}
+		}
+	}
+	// A recovered decorator is part of the declaration's written header.
+	if parent := n.Parent(); nodeOK(parent) && parent.HasError() && parent.Type() == "decorated_definition" {
+		for i := 0; i < int(parent.ChildCount()); i++ {
+			child := parent.Child(i)
+			if child.Equal(n) {
+				break
+			}
+			if child.HasError() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *scrape) pyDeclarationHeaderValid(n *sitter.Node) bool {
+	if body := field(n, "body"); nodeOK(body) && !body.HasError() && body.StartByte() == body.EndByte() {
+		offset := int(body.StartByte())
+		s.addSyntaxError(offset, offset, true, "expected a Python suite")
+	}
+	return PythonDeclarationHeaderValid(n)
+}
+
 func (s *scrape) pyClass(n, spanNode *sitter.Node) {
+	if !s.pyDeclarationHeaderValid(n) {
+		return
+	}
 	nameNode := field(n, "name")
 	name := s.text(nameNode)
 	recv, _ := s.qualify(name)
@@ -155,6 +201,9 @@ func (s *scrape) pyClass(n, spanNode *sitter.Node) {
 }
 
 func (s *scrape) pyFunc(n, spanNode *sitter.Node) {
+	if !s.pyDeclarationHeaderValid(n) {
+		return
+	}
 	nameNode := field(n, "name")
 	name := s.text(nameNode)
 	isMethod := s.cur != nil && s.cur.kind == scopeClass

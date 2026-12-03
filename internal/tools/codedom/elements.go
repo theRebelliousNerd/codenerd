@@ -476,9 +476,12 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	for _, r := range rows {
 		sb.WriteString(r + "\n")
 	}
-	if model.Language == codemodel.LangSQL && !model.Parsed {
+	switch {
+	case model.Language == codemodel.LangSQL && !model.Parsed:
 		fmt.Fprintf(&sb, "-- %d rows, partial SQL declaration evidence\n", len(rows))
-	} else if len(rows) > 0 {
+	case model.Language == codemodel.LangPython && !model.Parsed:
+		fmt.Fprintf(&sb, "-- %d rows, partial Python declaration evidence\n", len(rows))
+	case len(rows) > 0:
 		fmt.Fprintf(&sb, "-- %d rows, complete\n", len(rows))
 	}
 	if !model.Parsed {

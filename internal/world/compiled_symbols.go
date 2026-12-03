@@ -20,7 +20,10 @@ var cppSymbolStamp = "codemodel" + strconv.Itoa(cppSymbolVersion) + "|"
 
 // Fast manifest versions and deep fingerprint prefixes describe the same
 // projection. Bump only the language whose emitted facts changed.
-func compiledSymbolProjection(lang string) (int, string) {
+func versionedSymbolProjection(lang string) (int, string) {
+	if lang == codemodel.LangPython {
+		return pythonRecoveryFastVersion, pythonRecoveryDeepProjectionStamp
+	}
 	if lang == codemodel.LangCPP {
 		return cppSymbolVersion, cppSymbolStamp
 	}
@@ -96,15 +99,15 @@ func hashObservedBytes(content []byte) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// staleCompiledDepths retires prior deep ranges on byte changes or removal.
-// Fast refresh does not claim that the replacement was examined deeply.
-func staleCompiledDepths(db *store.LocalStore, root string, prior map[string]CacheEntry, changed, deleted []string, updates []store.FileUpdates) ([]string, []core.Fact, bool, error) {
+// staleVersionedDepths retires prior deep ranges on declaration projection
+// changes, byte changes, or removal. Fast refresh measures the fast projection.
+func staleVersionedDepths(db *store.LocalStore, root string, prior map[string]CacheEntry, changed, deleted []string, updates []store.FileUpdates) ([]string, []core.Fact, bool, error) {
 	if db == nil || (len(changed) == 0 && len(deleted) == 0) {
 		return nil, nil, false, nil
 	}
 	hashes := make(map[string]string)
 	for _, update := range updates {
-		if compiledWorldLanguage(update.Meta.Path) {
+		if version, _ := versionedSymbolProjection(codemodel.LanguageOf(update.Meta.Path)); version != 0 {
 			hashes[update.Meta.Path] = update.Meta.Hash
 		}
 	}
@@ -112,7 +115,7 @@ func staleCompiledDepths(db *store.LocalStore, root string, prior map[string]Cac
 	var facts []core.Fact
 	corrupt := false
 	for _, path := range append(append([]string(nil), changed...), deleted...) {
-		version, stamp := compiledSymbolProjection(codemodel.LanguageOf(path))
+		version, stamp := versionedSymbolProjection(codemodel.LanguageOf(path))
 		if version == 0 {
 			continue
 		}

@@ -21,11 +21,20 @@ const scriptAliasFastVersion = 1
 const typeScriptSignatureFastVersion = 2
 const typeScriptDeepProjectionStamp = "ts-signatures1|"
 
+// Python's second stamp retires symbols inferred from recovered headers.
+const pythonRecoveryFastVersion = 2
+const pythonRecoveryDeepProjectionStamp = "python-recovery1|"
+
 func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
 	lang := codemodel.LanguageOf(path)
 	tooLarge := s.config.MaxASTFileBytes > 0 && size > s.config.MaxASTFileBytes
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".pyi", ".mjs", ".cjs":
+	case ".pyi":
+		if tooLarge {
+			return scriptAliasFastVersion
+		}
+		return pythonRecoveryFastVersion
+	case ".mjs", ".cjs":
 		return scriptAliasFastVersion
 	case ".mts", ".cts":
 		if tooLarge {
@@ -42,7 +51,7 @@ func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
 	if lang == codemodel.LangMangle {
 		return mangleFastSymbolVersion
 	}
-	version, _ := compiledSymbolProjection(lang)
+	version, _ := versionedSymbolProjection(lang)
 	return version
 }
 

@@ -539,7 +539,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			if isTest {
 				cache.markTestSymbols(path)
 			}
-			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || lang == "typescript" {
+			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || lang == "typescript" || lang == "python" {
 				cache.markCompiledSymbols(path, version)
 			}
 			shadow.record(decision, info.Size(), !cacheHit, bodyReads)
