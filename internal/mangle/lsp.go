@@ -23,7 +23,7 @@ import (
 type LSPServer struct {
 	mu                sync.RWMutex
 	engine            *Engine
-	documents         map[string]*Document    // Open documents by URI
+	documents         map[string]*Document    // Indexed documents by canonical URI
 	definitions       map[string][]Definition // Definitions by symbol name
 	references        map[string][]Reference  // References by symbol name
 	diagnostics       map[string][]Diagnostic // Diagnostics by file URI
@@ -32,11 +32,12 @@ type LSPServer struct {
 
 // Document represents an open Mangle file.
 type Document struct {
-	URI     string
-	Version int
-	Content string
-	Lines   []string
-	symbols map[int][]lspOccurrence
+	URI        string
+	Version    int
+	Content    string
+	Lines      []string
+	editorOpen bool
+	symbols    map[int][]lspOccurrence
 }
 
 // Definition represents where a symbol is defined.
@@ -117,35 +118,6 @@ func NewLSPServer(engine *Engine) *LSPServer {
 // Document Management
 // ============================================================================
 
-// OpenDocument opens or updates a document.
-func (s *LSPServer) OpenDocument(uri string, content string, version int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.documents[uri] != nil {
-		s.clearFileEntriesLocked(uriToPath(uri))
-	}
-	doc := &Document{
-		URI:     uri,
-		Version: version,
-		Content: content,
-		Lines:   strings.Split(content, "\n"),
-		symbols: make(map[int][]lspOccurrence),
-	}
-
-	// Re-index on document open/change
-	s.documents[uri] = doc
-	s.indexDocumentLocked(doc)
-}
-
-// CloseDocument removes a document from the server.
-func (s *LSPServer) CloseDocument(uri string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.documents, uri)
-	s.clearFileEntriesLocked(uriToPath(uri))
-}
-
 // ============================================================================
 // Indexing
 // ============================================================================
@@ -219,7 +191,7 @@ func (s *LSPServer) addReference(symbol, filePath string, line, col, arity int, 
 func (s *LSPServer) GetDiagnostics(uri string) []Diagnostic {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]Diagnostic(nil), s.diagnostics[uri]...)
+	return append([]Diagnostic(nil), s.diagnostics[canonicalDocumentURI(uri)]...)
 }
 
 // ============================================================================
@@ -231,7 +203,7 @@ func (s *LSPServer) GoToDefinition(uri string, line, col int) []Definition {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[uri]
+	doc, ok := s.documents[canonicalDocumentURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -253,7 +225,7 @@ func (s *LSPServer) FindReferences(uri string, line, col int, includeDeclaration
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[uri]
+	doc, ok := s.documents[canonicalDocumentURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -312,7 +284,7 @@ func (s *LSPServer) GetHover(uri string, line, col int) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[uri]
+	doc, ok := s.documents[canonicalDocumentURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return ""
 	}
@@ -387,7 +359,7 @@ func (s *LSPServer) GetCompletions(uri string, line, col int) []CompletionItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[uri]
+	doc, ok := s.documents[canonicalDocumentURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -520,7 +492,7 @@ func (s *LSPServer) IndexWorkspace(ctx context.Context, rootPath string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s.OpenDocument(pathToURI(path), string(content), 1)
+		s.indexWorkspaceDocument(pathToURI(path), string(content))
 		return nil
 	})
 	if err != nil {
@@ -631,47 +603,8 @@ func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 			},
 		}
 
-	case "textDocument/didOpen":
-		var params struct {
-			TextDocument struct {
-				URI     string `json:"uri"`
-				Text    string `json:"text"`
-				Version int    `json:"version"`
-			} `json:"textDocument"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return nil // Notification: no response expected
-		}
-		s.OpenDocument(params.TextDocument.URI, params.TextDocument.Text, params.TextDocument.Version)
-		return nil
-
-	case "textDocument/didChange":
-		var params struct {
-			TextDocument struct {
-				URI     string `json:"uri"`
-				Version int    `json:"version"`
-			} `json:"textDocument"`
-			ContentChanges []struct {
-				Text string `json:"text"`
-			} `json:"contentChanges"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return &LSPResponse{JSONRPC: "2.0", ID: req.ID, Error: &LSPError{Code: -32602, Message: fmt.Sprintf("invalid params: %v", err)}}
-		}
-		if len(params.ContentChanges) > 0 {
-			s.OpenDocument(params.TextDocument.URI, params.ContentChanges[0].Text, params.TextDocument.Version)
-		}
-		return nil
-
-	case "textDocument/didClose":
-		var params struct {
-			TextDocument struct {
-				URI string `json:"uri"`
-			} `json:"textDocument"`
-		}
-		if err := json.Unmarshal(req.Params, &params); err == nil {
-			s.CloseDocument(params.TextDocument.URI)
-		}
+	case "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose":
+		s.handleDocumentNotification(req)
 		return nil
 
 	case "textDocument/references":
@@ -802,27 +735,6 @@ func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 // ============================================================================
 // Helper Functions
 // ============================================================================
-
-func uriToPath(uri string) string {
-	if after, ok := strings.CutPrefix(uri, "file://"); ok {
-		path := after
-		// Handle Windows paths
-		if len(path) > 2 && path[0] == '/' && path[2] == ':' {
-			path = path[1:] // Remove leading slash for Windows
-		}
-		return filepath.FromSlash(path)
-	}
-	return uri
-}
-
-func pathToURI(path string) string {
-	path = filepath.ToSlash(path)
-	if !strings.HasPrefix(path, "/") && len(path) > 1 && path[1] == ':' {
-		// Windows path
-		path = "/" + path
-	}
-	return "file://" + path
-}
 
 func getWordPrefixAtPosition(line string, col int) string {
 	if col < 0 || col > len(line) {

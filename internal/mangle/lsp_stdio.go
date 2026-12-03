@@ -71,13 +71,18 @@ func (s *LSPServer) serveFrames(ctx context.Context, input io.Reader, output io.
 			}
 			continue
 		}
+		if isDocumentNotification(req.Method) {
+			if s.handleDocumentNotification(req) {
+				for _, note := range s.notificationsFor(req) {
+					if err := writeLSPFrame(output, note); err != nil {
+						return err
+					}
+				}
+			}
+			continue
+		}
 		if response := s.handleRequest(req); response != nil {
 			if err := writeLSPFrame(output, response); err != nil {
-				return err
-			}
-		}
-		for _, note := range s.notificationsFor(req) {
-			if err := writeLSPFrame(output, note); err != nil {
 				return err
 			}
 		}
