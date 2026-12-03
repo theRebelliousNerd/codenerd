@@ -88,7 +88,7 @@ func DeriveImports(old, nf *File, res Resolver) (string, ImportReport, error) {
 		return nf.Source, rep, nil
 	}
 
-	src, err := rewriteImports(nf.Source, remove, add, res.ModulePath())
+	src, err := rewriteImports(nf, remove, add, res.ModulePath())
 	if err != nil {
 		return nf.Source, ImportReport{Notes: append(rep.Notes, "imports were left as they were: "+err.Error())}, nil
 	}
@@ -123,14 +123,14 @@ func qualifierUses(src string) (map[string]int, error) {
 
 // rewriteImports removes and adds import specs by line, then gofmts the
 // header so the added specs land sorted within their group.
-func rewriteImports(src string, remove []Import, add []string, module string) (string, error) {
+func rewriteImports(f *File, remove []Import, add []string, module string) (string, error) {
+	src := f.Source
 	fset := token.NewFileSet()
 	node, err := parser.ParseFile(fset, "imports.go", src, parser.ImportsOnly|parser.ParseComments)
 	if err != nil {
 		return "", err
 	}
 	tf := fset.File(node.Pos())
-	f := &File{Source: src}
 	off := tf.Offset
 
 	type span struct{ start, end int }
