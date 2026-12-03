@@ -102,3 +102,17 @@ func TestLuaDeclarationModelRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
 	}
 }
+
+func TestScalaDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "package demo\nobject Service { def read(): Int = 1 }\n"
+	ctx, path := writeElementFixture(t, "service.scala", source)
+	ref := path + ":demo.Service#object.read"
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": ref, "source": "def read(): Int = 2"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for scala") {
+		t.Fatalf("expected read-only Scala declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
+	}
+}

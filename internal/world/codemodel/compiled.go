@@ -17,6 +17,7 @@ import (
 	"github.com/smacker/go-tree-sitter/php"
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
+	"github.com/smacker/go-tree-sitter/scala"
 	"github.com/smacker/go-tree-sitter/swift"
 	lua "github.com/tree-sitter-grammars/tree-sitter-lua/bindings/go"
 )
@@ -67,6 +68,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return bash.GetLanguage(), bashDeclarations
 	case LangLua:
 		return sitter.NewLanguage(lua.Language()), luaDeclarations
+	case LangScala:
+		return scala.GetLanguage(), scalaDeclarations
 	}
 	return nil, nil
 }
@@ -259,6 +262,15 @@ func (s *compiledScan) walkChildren(n *sitter.Node, owner string) {
 	for i := 0; i < int(n.NamedChildCount()); i++ {
 		child := n.NamedChild(i)
 		s.walk(child, owner)
+		// Consecutive unbraced Scala package clauses nest subsequent declarations.
+		if s.file.Language == LangScala && child.Type() == "package_clause" && child.ChildByFieldName("body") == nil {
+			pkg := scalaPackageName(child, s.source)
+			if pkg == "" {
+				// The remaining siblings' qualified identities are unknown.
+				return
+			}
+			owner = compiledOwner(owner, pkg)
+		}
 		// A semicolon PHP namespace, like C#'s file-scoped form, owns
 		// subsequent siblings until a new namespace. Braced namespaces
 		// own only their explicit body and never change sibling scope.

@@ -617,8 +617,6 @@ func detectLanguage(ext, path string) string {
 	ext = strings.ToLower(ext)
 
 	switch ext {
-	case ".scala":
-		return "scala"
 	case ".clj":
 		return "clojure"
 	case ".ex", ".exs":
