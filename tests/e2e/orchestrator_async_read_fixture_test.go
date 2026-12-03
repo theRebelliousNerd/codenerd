@@ -154,6 +154,7 @@ func (m *asyncReadModel) CompleteWithSystem(ctx context.Context, _, _ string) (s
 
 type asyncReadFixture struct {
 	root, path, marker, body string
+	kernel                   *core.RealKernel
 	executor                 *session.Executor
 	spawner                  *session.Spawner
 	jit                      *session.JITExecutor
@@ -179,6 +180,7 @@ func newAsyncReadFixture(t *testing.T, delay time.Duration) *asyncReadFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.kernel = kernel
 	vcfg := core.DefaultVirtualStoreConfig()
 	vcfg.WorkingDir, vcfg.WorkspaceRoot = f.root, f.root
 	vstore := core.NewVirtualStoreWithConfig(nil, vcfg)

@@ -4,10 +4,14 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -495,23 +499,6 @@ func TestE2E_CampaignSession_StateCorruption_DataRaceInConversationHistory(t *te
 	}
 }
 
-// TestE2E_CampaignSession_StateCorruption_GhostFacts (P1)
-// Tests if the shared Kernel asserts facts without task isolation leading to rules triggering incorrectly.
-func TestE2E_CampaignSession_StateCorruption_GhostFacts(t *testing.T) {
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_ghost_facts")
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
 // TestE2E_CampaignSession_StateCorruption_SharedResourceOverwrite (P1)
 // Tests if VirtualStore modifies the wrong file due to corrupted context.
 // TODO: TestE2E_CampaignSession_StateCorruption_SharedResourceOverwrite needs a behavioral witness; removed its log-only placeholder.
@@ -699,304 +686,121 @@ func TestE2E_CampaignSession_Cascading_SpawnerExhaustionCausesReplan(t *testing.
 	_ = orch.Run(ctx)
 }
 
-// =============================================================================
-// 7. RECOVERY TESTS
-// =============================================================================
+// Each run crosses the real campaign scheduler, Session JIT executor and
+// read-only tool registry. Observations come from a temporary file.
+func TestE2E_CampaignSession_ReadOnlyRunOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		wantStatus campaign.CampaignStatus
+	}{
+		{"completed_read", campaign.StatusCompleted},
+		{"failed_read", campaign.StatusFailed},
+		{"canceled_during_read", campaign.StatusPaused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAsyncReadFixture(t, 0)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			var canceledRead atomic.Bool
+			if tc.wantStatus == campaign.StatusFailed {
+				f.model.path = filepath.Join(f.root, "absent.txt")
+			}
+			if tc.wantStatus == campaign.StatusPaused {
+				read := f.registry.Get("read_file")
+				read.Execute = func(readCtx context.Context, _ map[string]any) (string, error) {
+					canceledRead.Store(true)
+					cancel()
+					<-readCtx.Done()
+					return "", readCtx.Err()
+				}
+			}
+			noReplan := false
+			orch, err := campaign.NewOrchestrator(campaign.OrchestratorConfig{
+				Workspace: f.root, Kernel: f.kernel, LLMClient: f.model, PlanningLLMClient: f.model,
+				Executor: tactile.NewDirectExecutor(), VirtualStore: &core.VirtualStore{},
+				ShardManager: coreshards.NewShardManager(), TaskExecutor: f.jit,
+				Campaign: nerdconfig.CampaignConfig{MaxParallelTasks: 1, MaxTaskAttempts: 1, ReplanAtAttemptCap: &noReplan},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			registerCampaignFixtureCleanup(t, orch)
 
-// TestE2E_CampaignSession_Recovery_ReplanTriggeredByCheckpointFailure (P2)
-func TestE2E_CampaignSession_Recovery_ReplanTriggeredByCheckpointFailure(t *testing.T) {
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
+			plan := createDummyCampaign("/readonly_" + tc.name)
+			plan.Type = campaign.CampaignTypeCustom
+			plan.TotalTasks, plan.TotalPhases = 1, 1
+			task := &plan.Phases[0].Tasks[0]
+			task.Description = "Read the requested observation and summarize it."
+			task.Type = campaign.TaskTypeResearch
+			if err := orch.SetCampaign(plan); err != nil {
+				t.Fatal(err)
+			}
+			runErr := orch.Run(ctx)
+			switch tc.wantStatus {
+			case campaign.StatusCompleted:
+				if runErr != nil || f.reads.Load() != 1 {
+					t.Fatalf("completed read: error=%v, reads=%d", runErr, f.reads.Load())
+				}
+			case campaign.StatusFailed:
+				if runErr == nil || ctx.Err() != nil || f.reads.Load() != 1 {
+					t.Fatalf("failed read: error=%v, context=%v, reads=%d", runErr, ctx.Err(), f.reads.Load())
+				}
+			case campaign.StatusPaused:
+				if !errors.Is(runErr, context.Canceled) || !canceledRead.Load() {
+					t.Fatalf("canceled read: error=%v, reached tool=%t", runErr, canceledRead.Load())
+				}
+			}
+			progress := orch.GetProgress()
+			if progress.CampaignStatus != string(tc.wantStatus) {
+				t.Fatalf("live progress: got %s, want %s; run=%v", progress.CampaignStatus, tc.wantStatus, runErr)
+			}
 
-	camp := createDummyCampaign("/campaign_checkpoint_replan")
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
+			receipt, err := campaign.VerifyCampaignJournal(f.root, plan.ID)
+			if err != nil || !receipt.SnapshotMatches || receipt.UncommittedWrites != 0 || len(receipt.Problems) != 0 {
+				t.Fatalf("campaign publication: %+v, %v", receipt, err)
+			}
+			data, err := os.ReadFile(receipt.SnapshotPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted campaign.Campaign
+			if err := json.Unmarshal(data, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if persisted.Status != tc.wantStatus || len(persisted.Phases) != 1 || len(persisted.Phases[0].Tasks) != 1 {
+				t.Fatalf("unexpected persisted transition: %+v", persisted)
+			}
+			recorded := persisted.Phases[0].Tasks[0]
+			switch tc.wantStatus {
+			case campaign.StatusCompleted:
+				if progress.CompletedTasks != 1 || persisted.CompletedTasks != 1 || recorded.Status != campaign.TaskCompleted ||
+					persisted.Phases[0].Status != campaign.PhaseCompleted || recorded.LastError != "" {
+					t.Fatalf("successful read was not recorded: progress=%+v, phase=%s, task=%+v", progress, persisted.Phases[0].Status, recorded)
+				}
+				if len(recorded.Artifacts) != 1 {
+					t.Fatalf("expected one durable read report: %+v", recorded.Artifacts)
+				}
+				report, err := os.ReadFile(filepath.Join(f.root, recorded.Artifacts[0].Path))
+				if err != nil || !strings.Contains(string(report), f.marker) {
+					t.Fatalf("durable report lacks actual source observation: %q, %v", report, err)
+				}
+			case campaign.StatusFailed:
+				if progress.CompletedTasks != 0 || persisted.CompletedTasks != 0 || recorded.Status != campaign.TaskFailed ||
+					len(recorded.Attempts) != 1 || recorded.Attempts[0].Outcome != "/failure" ||
+					!strings.Contains(recorded.Attempts[0].Error, "absent.txt") {
+					t.Fatalf("read failure was not recorded: %+v", recorded)
+				}
+			case campaign.StatusPaused:
+				if progress.CompletedTasks != 0 || persisted.CompletedTasks != 0 || recorded.Status != campaign.TaskPending ||
+					len(recorded.Attempts) != 0 || len(recorded.Artifacts) != 0 {
+					t.Fatalf("interrupted work did not remain available for resume: %+v", recorded)
+				}
+			}
+
+			source, err := os.ReadFile(f.path)
+			if err != nil || string(source) != f.body {
+				t.Fatalf("source changed during read-only campaign: %q, %v", source, err)
+			}
+		})
 	}
-
-	// This validates the recovery logic in runPhase where a replan is requested
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = orch.Run(ctx)
-}
-
-// TestE2E_CampaignSession_Recovery_ContextPagingLimitsExceeded (P2)
-func TestE2E_CampaignSession_Recovery_ContextPagingLimitsExceeded(t *testing.T) {
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_paging_limits")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// Padding to hit 600 lines
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// E2E Tests require robust validation of the contract between Session and Campaign Orchestrator.
-// 35. TestE2E_CampaignSession_StateCorruption_GhostFacts_Variant2
-func TestE2E_CampaignSession_StateCorruption_GhostFacts_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 36. TestE2E_CampaignSession_StateCorruption_SharedResourceOverwrite_Variant2
-func TestE2E_CampaignSession_StateCorruption_SharedResourceOverwrite_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 37. TestE2E_CampaignSession_ResourceExhaustion_TaskSpamLimits_Variant2
-func TestE2E_CampaignSession_ResourceExhaustion_TaskSpamLimits_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 38. TestE2E_CampaignSession_ResourceExhaustion_MassiveTaskResultPayload_Variant2
-func TestE2E_CampaignSession_ResourceExhaustion_MassiveTaskResultPayload_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 39. TestE2E_CampaignSession_Temporal_TaskRetryLogicOnTimeout_Variant2
-func TestE2E_CampaignSession_Temporal_TaskRetryLogicOnTimeout_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 40. TestE2E_CampaignSession_Temporal_HeartbeatMaintainedDuringHeavyLLMLoad_Variant2
-func TestE2E_CampaignSession_Temporal_HeartbeatMaintainedDuringHeavyLLMLoad_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 41. TestE2E_CampaignSession_Temporal_ContextCancellationLeaksGoroutines_Variant2
-func TestE2E_CampaignSession_Temporal_ContextCancellationLeaksGoroutines_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 42. TestE2E_CampaignSession_Cascading_ContextBleedCausesWrongFileEdit_Variant2
-func TestE2E_CampaignSession_Cascading_ContextBleedCausesWrongFileEdit_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 43. TestE2E_CampaignSession_Cascading_SpawnerExhaustionCausesReplan_Variant2
-func TestE2E_CampaignSession_Cascading_SpawnerExhaustionCausesReplan_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 44. TestE2E_CampaignSession_Recovery_ReplanTriggeredByCheckpointFailure_Variant2
-func TestE2E_CampaignSession_Recovery_ReplanTriggeredByCheckpointFailure_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 45. TestE2E_CampaignSession_Recovery_ContextPagingLimitsExceeded_Variant2
-func TestE2E_CampaignSession_Recovery_ContextPagingLimitsExceeded_Variant2(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 46. TestE2E_CampaignSession_EndToEndDataIntegrity_Variant3
-func TestE2E_CampaignSession_EndToEndDataIntegrity_Variant3(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
-}
-
-// 47. TestE2E_CampaignSession_MultiTurnAccumulation_Variant3
-func TestE2E_CampaignSession_MultiTurnAccumulation_Variant3(t *testing.T) {
-	// E2E validation
-	orch, _, _, _, _ := setupCampaignEnvironment(t)
-
-	camp := createDummyCampaign("/campaign_padding")
-
-	err := orch.SetCampaign(camp)
-	if err != nil {
-		t.Fatalf("Failed to set campaign: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_ = orch.Run(ctx)
 }
