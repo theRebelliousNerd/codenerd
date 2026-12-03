@@ -91,6 +91,25 @@ func OpenWorkingStoreWithContext(ctx context.Context, workspace, scope string) (
 }
 
 func connectWorkingArchive(ctx context.Context, path string) (*sql.DB, *sql.Conn, error) {
+	return connectWorkingArchiveWithRetry(ctx, func(waitMS int) (*sql.DB, error) {
+		return openWorkingArchivePool(path, waitMS)
+	})
+}
+
+func openWorkingArchivePool(path string, waitMS int) (*sql.DB, error) {
+	dsn, err := sqlitepath.URI(path, "_busy_timeout="+strconv.Itoa(waitMS))
+	if err != nil {
+		return nil, err
+	}
+	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
+	if err != nil {
+		return nil, fmt.Errorf("configure SQLite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+func connectWorkingArchiveWithRetry(ctx context.Context, openPool func(int) (*sql.DB, error)) (*sql.DB, *sql.Conn, error) {
 	deadline, bounded := ctx.Deadline()
 	var busyError error
 	for {
@@ -100,23 +119,27 @@ func connectWorkingArchive(ctx context.Context, path string) (*sql.DB, *sql.Conn
 		// ProfileHot applies WAL after the driver opens. Bound the driver's
 		// own wait again on each attempt; it can return SQLITE_BUSY before
 		// the context deadline while another connection opens the archive.
-		dsn, err := sqlitepath.URI(path, "_busy_timeout="+strconv.Itoa(workingOpenBusyMS(ctx, 5000)))
+		db, err := openPool(workingOpenBusyMS(ctx, 5000))
 		if err != nil {
 			return nil, nil, err
 		}
-		db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
-		if err != nil {
-			return nil, nil, fmt.Errorf("configure SQLite: %w", err)
-		}
-		db.SetMaxOpenConns(1)
 		conn, err := db.Conn(ctx)
 		if err == nil {
+			// A native connector may finish opening after the context ends.
+			if err := ctx.Err(); err != nil {
+				_ = conn.Close()
+				_ = db.Close()
+				return nil, nil, errors.Join(err, busyError)
+			}
 			return db, conn, nil
 		}
 		_ = db.Close()
 		connectError := fmt.Errorf("connect to SQLite: %w", err)
 		var sqliteError sqlite3.Error
 		if !errors.As(err, &sqliteError) || sqliteError.Code != sqlite3.ErrBusy {
+			if busyError != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, nil, errors.Join(connectError, busyError)
+			}
 			return nil, nil, connectError
 		}
 		if err := ctx.Err(); err != nil {
