@@ -282,7 +282,7 @@ func (fl *FeedbackLoop) GenerateAndValidate(
 		}
 
 		// Phase 4: Schema validation (ensure all predicates are declared)
-		schemaErr := validator.ValidateLearnedRule(trimLeadingRuleComments(sanitizedRule))
+		schemaErr := validator.ValidateLearnedRule(sanitizedRule)
 		if schemaErr != nil {
 			// Rule uses undeclared predicates - add to errors for feedback
 			schemaError := ValidationError{
@@ -363,7 +363,7 @@ func (fl *FeedbackLoop) ValidateOnly(rule string, validator RuleValidator) *Vali
 	}
 
 	// Schema validation (predicate declarations)
-	if schemaErr := validator.ValidateLearnedRule(trimLeadingRuleComments(sanitized)); schemaErr != nil {
+	if schemaErr := validator.ValidateLearnedRule(sanitized); schemaErr != nil {
 		schemaError := ValidationError{
 			Category:   CategoryUndeclaredPredicate,
 			Message:    schemaErr.Error(),

@@ -62,13 +62,3 @@ func maskRuleData(source string) string {
 	}
 	return string(masked)
 }
-
-// The learned-rule validator treats a leading comment as a comment-only
-// record. Give that check executable source and retain the original for callers.
-func trimLeadingRuleComments(source string) string {
-	source = strings.TrimSpace(source)
-	for strings.HasPrefix(source, "#") {
-		source = strings.TrimSpace(source[ruleDataEnd(source, 0):])
-	}
-	return source
-}
