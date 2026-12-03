@@ -57,6 +57,11 @@ func (s *telemetryLiveSink) retractedSnapshot() []mangle.Fact {
 
 func TestBrowserEventTelemetry_LiveCDPProvenanceAndCleanup(t *testing.T) {
 	cfg := liveBrowserConfig(t)
+	navigationBudget := cfg.NavigationTimeout()
+	// The shared live fixture shortens navigation to 15 seconds. Chrome's
+	// launcher uses the same setting, but this test measures telemetry once
+	// the browser is ready. Give startup the normal production allowance.
+	cfg.NavigationTimeoutMs = DefaultConfig().NavigationTimeoutMs
 	cfg.EnableDOMIngestion = false
 	cfg.EnableHeaderIngestion = false
 	cfg.HeaderIngestionMode = HeaderIngestionOff
@@ -131,15 +136,26 @@ setTimeout(() => { window.__dialogResult = confirm('access_token=dialog-secret-m
 	sink := &telemetryLiveSink{}
 	manager := NewSessionManagerWithSink(cfg, sink)
 	manager.SetFactRetractor(sink)
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
 	t.Cleanup(func() {
 		if err := manager.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown browser manager: %v", err)
 		}
 	})
 
-	session, err := manager.CreateTab(ctx, "", server.URL+"/start", false)
+	started := time.Now()
+	startupCtx, cancelStartup := context.WithTimeout(t.Context(), 45*time.Second)
+	err := manager.Start(startupCtx)
+	cancelStartup()
+	if err != nil {
+		t.Fatalf("start Chrome after %s: %v", time.Since(started), err)
+	}
+	t.Logf("Chrome ready after %s", time.Since(started))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	navigationCtx, cancelNavigation := context.WithTimeout(ctx, navigationBudget)
+	session, err := manager.CreateTab(navigationCtx, "", server.URL+"/start", false)
+	cancelNavigation()
 	if err != nil {
 		t.Fatalf("CreateTab: %v", err)
 	}
