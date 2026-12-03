@@ -482,14 +482,12 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		hasPriorEntryPoint := false
 		if db != nil {
 			oldInputs, _, err := db.LoadWorldFactsForFile(canonical, "fast")
-			if errors.Is(err, store.ErrCorruptWorldCache) {
-				return nil, err
+			if err != nil {
+				return nil, fmt.Errorf("load prior fast facts for %s: %w", canonical, err)
 			}
-			if err == nil {
-				for _, in := range oldInputs {
-					retractFacts = append(retractFacts, core.Fact{Predicate: in.Predicate, Args: in.Args})
-					hasPriorEntryPoint = hasPriorEntryPoint || in.Predicate == "entry_point"
-				}
+			for _, in := range oldInputs {
+				retractFacts = append(retractFacts, core.Fact{Predicate: in.Predicate, Args: in.Args})
+				hasPriorEntryPoint = hasPriorEntryPoint || in.Predicate == "entry_point"
 			}
 		}
 		// The old delta scanner could assert an entry point without writing
