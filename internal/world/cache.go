@@ -17,7 +17,8 @@ type CacheEntry struct {
 	// TestSymbols records the scanner's test-symbol coverage. Legacy manifests
 	// lack it; their unchanged tests need one delta parse after ingestor retirement.
 	TestSymbols bool `json:"test_symbols,omitempty"`
-	// CompiledSymbolVersion records which CodeDOM declaration projection ran.
+	// CompiledSymbolVersion records the fast symbol projection version for
+	// this file's language. The JSON name is shared with older manifests.
 	CompiledSymbolVersion int    `json:"compiled_symbol_version,omitempty"`
 	Hash                  string `json:"hash"`
 	ModTime               int64  `json:"mod_time"`

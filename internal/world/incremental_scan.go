@@ -316,11 +316,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			newFiles = append(newFiles, path)
 			continue
 		}
-		wantCompiled := 0
-		if compiledWorldLanguage(path) && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes) {
-			wantCompiled = compiledSymbolVersion
-		}
-		if wantCompiled != prev.CompiledSymbolVersion {
+		if s.fastSymbolProjectionVersion(path, info.Size()) != prev.CompiledSymbolVersion {
 			cache.misses.Add(1)
 			changed = append(changed, path)
 			continue
@@ -684,8 +680,8 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			if isTest {
 				cache.markTestSymbols(path)
 			}
-			if compiled {
-				cache.markCompiledSymbols(path, compiledSymbolVersion)
+			if compiled || lang == "mangle" {
+				cache.markCompiledSymbols(path, s.fastSymbolProjectionVersion(path, info.Size()))
 			}
 
 			mu.Lock()

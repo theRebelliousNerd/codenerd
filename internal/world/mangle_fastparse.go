@@ -6,6 +6,24 @@ import (
 	"fmt"
 )
 
+// mangleFastSymbolVersion versions the Mangle symbol_graph projection
+// independently of declaration-only languages and their deep cache.
+const mangleFastSymbolVersion = 1
+
+func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
+	if s.config.MaxASTFileBytes > 0 && size > s.config.MaxASTFileBytes {
+		return 0
+	}
+	lang := codemodel.LanguageOf(path)
+	if lang == codemodel.LangMangle {
+		return mangleFastSymbolVersion
+	}
+	if codemodel.IsDeclarationOnlyLang(lang) {
+		return compiledSymbolVersion
+	}
+	return 0
+}
+
 func extractMangleSymbolFacts(path string, content string) []core.Fact {
 	statements := codemodel.SplitMangleStatements(content)
 	seen := make(map[string]struct{}, len(statements))
