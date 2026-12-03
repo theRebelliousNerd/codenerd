@@ -105,7 +105,7 @@ func (c *CortexKernel) IsProvenanceEnabled() bool {
 // AssertString parses one fact and asserts it through the Cortex, so it lands
 // in the shard that owns its predicate (or every shard, when shared).
 func (c *CortexKernel) AssertString(factStr string) error {
-	fact, err := ParseFactString(factStr)
+	fact, err := ParseGroundFactString(factStr)
 	if err != nil {
 		return fmt.Errorf("AssertString: failed to parse %q: %w", factStr, err)
 	}

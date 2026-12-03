@@ -894,7 +894,7 @@ func (k *RealKernel) AssertBatch(facts []Fact) (err error) {
 //   - Strings: "quoted text"
 //   - Numbers: 42, 3.14
 func (k *RealKernel) AssertString(factStr string) error {
-	fact, err := ParseFactString(factStr)
+	fact, err := ParseGroundFactString(factStr)
 	if err != nil {
 		return fmt.Errorf("AssertString: failed to parse %q: %w", factStr, err)
 	}

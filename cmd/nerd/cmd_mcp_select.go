@@ -235,7 +235,7 @@ func (k *cliMCPKernel) Assert(fact string) error {
 }
 
 func (k *cliMCPKernel) Retract(fact string) error {
-	parsed, err := core.ParseFactString(strings.TrimSuffix(strings.TrimSpace(fact), "."))
+	parsed, err := core.ParseGroundFactString(strings.TrimSuffix(strings.TrimSpace(fact), "."))
 	if err != nil {
 		return err
 	}

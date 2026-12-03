@@ -3,14 +3,17 @@ package core
 import (
 	"context"
 	"fmt"
+	"math"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 
 	"codenerd/internal/logging"
 	"codenerd/internal/mangle"
+	"codenerd/internal/types"
 
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
@@ -629,19 +632,13 @@ func (k *RealKernel) GetDerivedFacts() (map[string][]Fact, error) {
 // PARSING HELPERS
 // =============================================================================
 
-// ParseSingleFact parses a single fact string safely.
+// ParseSingleFact parses one ground fact from period-terminated Mangle source.
 func ParseSingleFact(content string) (Fact, error) {
-	facts, err := ParseFactsFromString(content)
+	atom, err := parseSingleFactAtom(content)
 	if err != nil {
 		return Fact{}, err
 	}
-	if len(facts) == 0 {
-		return Fact{}, fmt.Errorf("no facts found")
-	}
-	if len(facts) > 1 {
-		return Fact{}, fmt.Errorf("multiple facts found")
-	}
-	return facts[0], nil
+	return groundSourceFact(atom)
 }
 
 // atomToFact converts a Mangle AST Atom back to our Fact type.
@@ -690,53 +687,169 @@ func baseTermToValue(term ast.BaseTerm) any {
 	}
 }
 
-// ParseFactString parses a Mangle fact string into a Fact.
-// Format: predicate(arg1, arg2, ...) where args can be:
-//   - Name constants: /foo, /bar
-//   - Strings: "quoted text"
-//   - Numbers: 42, 3.14
+// ParseFactString parses one undotted Mangle atom or query pattern. A top-level
+// variable is represented as "?Name" for callers that map query bindings.
 func ParseFactString(factStr string) (Fact, error) {
-	// Wrap in a minimal program to allow parsing
-	if strings.TrimSpace(factStr) == "" || strings.TrimSpace(factStr) == "." {
-		return Fact{}, fmt.Errorf("cannot parse empty fact string")
-	}
-	programStr := factStr + "."
-	parsed, err := parseUnit(strings.NewReader(programStr))
+	atom, err := parseSingleFactAtom(factStr + ".")
 	if err != nil {
-		return Fact{}, fmt.Errorf("failed to parse fact string: %w", err)
+		return Fact{}, err
 	}
-
-	if len(parsed.Clauses) == 0 {
-		return Fact{}, fmt.Errorf("no clauses found in fact string")
+	fact := atomToFact(atom)
+	for i, term := range atom.Args {
+		if c, ok := term.(ast.Constant); ok && c.Type == ast.StringType && strings.HasPrefix(c.Symbol, "?") {
+			fact.Args[i] = types.MangleString(c.Symbol)
+		}
 	}
-
-	// Extract the first clause's head atom
-	clause := parsed.Clauses[0]
-	// In Mangle AST, Head is an ast.Atom struct, not a pointer
-	atom := clause.Head
-
-	return atomToFact(atom), nil
+	return fact, nil
 }
 
-// ParseFactsFromString parses multiple facts from a string (one per line or separated by '.').
+// ParseGroundFactString parses one undotted Mangle fact for assertion or exact
+// retraction. Use ParseSingleFact for source that includes its final period.
+func ParseGroundFactString(factStr string) (Fact, error) {
+	return ParseSingleFact(factStr + ".")
+}
+
+func parseSingleFactAtom(content string) (ast.Atom, error) {
+	if strings.TrimSpace(content) == "" || strings.TrimSpace(content) == "." {
+		return ast.Atom{}, fmt.Errorf("cannot parse empty fact string")
+	}
+	parsed, err := parseUnit(strings.NewReader(content))
+	if err != nil {
+		return ast.Atom{}, fmt.Errorf("failed to parse fact string: %w", err)
+	}
+	if !onlyImplicitPackageDecl(parsed.Decls) || len(parsed.Clauses) != 1 {
+		return ast.Atom{}, fmt.Errorf("expected one fact without declarations")
+	}
+	clause := parsed.Clauses[0]
+	if clause.Premises != nil || clause.Transform != nil || clause.HeadTime != nil {
+		return ast.Atom{}, fmt.Errorf("expected one fact without a rule body or temporal annotation")
+	}
+	return clause.Head, nil
+}
+
+// The pinned parser emits an unnamed Package declaration even for bare rows.
+func onlyImplicitPackageDecl(decls []ast.Decl) bool {
+	return len(decls) == 1 && decls[0].DeclaredAtom.Predicate == symbols.Package &&
+		len(decls[0].Descr) == 1 && decls[0].Descr[0].Equals(ast.NewAtom("name", ast.String("")))
+}
+
+// ParseFactsFromString extracts ground facts from a Mangle unit in source
+// order. Rules are left to the program loader. A malformed or unrepresentable
+// fact aborts the whole read.
 func ParseFactsFromString(content string) ([]Fact, error) {
-	// Parse as a Mangle program
+	return parseGroundSourceFacts(content, true)
+}
+
+func parseGroundSourceFacts(content string, skipRules bool) ([]Fact, error) {
 	parsed, err := parseUnit(strings.NewReader(content))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse facts: %w", err)
 	}
-
+	if !skipRules && !onlyImplicitPackageDecl(parsed.Decls) {
+		return nil, fmt.Errorf("expected rows without declarations")
+	}
 	facts := make([]Fact, 0, len(parsed.Clauses))
 	for _, clause := range parsed.Clauses {
-		// Only extract facts from clauses with no body (ground facts)
-		if len(clause.Premises) > 0 {
-			continue // Skip rules
+		if clause.Premises != nil || clause.Transform != nil {
+			if skipRules {
+				continue
+			}
+			return nil, fmt.Errorf("%s: expected a ground fact without a rule body", clause.Head.Predicate.Symbol)
 		}
-
-		// In Mangle AST, Head is an ast.Atom struct, not a pointer
-		atom := clause.Head
-		facts = append(facts, atomToFact(atom))
+		if clause.HeadTime != nil {
+			return nil, fmt.Errorf("%s: Fact cannot represent a temporal annotation", clause.Head.Predicate.Symbol)
+		}
+		fact, err := groundSourceFact(clause.Head)
+		if err != nil {
+			return nil, err
+		}
+		facts = append(facts, fact)
 	}
-
 	return facts, nil
+}
+
+func groundSourceFact(atom ast.Atom) (Fact, error) {
+	if !types.IsFactPredicateName(atom.Predicate.Symbol) {
+		return Fact{}, fmt.Errorf("invalid Fact predicate %q", atom.Predicate.Symbol)
+	}
+	fact := Fact{Predicate: atom.Predicate.Symbol, Args: make([]any, len(atom.Args))}
+	for i, term := range atom.Args {
+		c, err := groundSourceConstant(term)
+		if err == nil {
+			fact.Args[i], err = groundSourceValue(c)
+		}
+		if err != nil {
+			return Fact{}, fmt.Errorf("%s argument %d: %w", fact.Predicate, i+1, err)
+		}
+	}
+	return fact, nil
+}
+
+func groundSourceConstant(term ast.BaseTerm) (ast.Constant, error) {
+	switch term := term.(type) {
+	case ast.Constant:
+		return term, nil
+	case ast.ApplyFn:
+		// Resolve arguments explicitly so nested expressions apply the same
+		// groundness and timestamp-range checks before the evaluator sees them.
+		args := make([]ast.BaseTerm, len(term.Args))
+		for i, arg := range term.Args {
+			value, err := groundSourceConstant(arg)
+			if err != nil {
+				return ast.Constant{}, err
+			}
+			args[i] = value
+		}
+		term.Args = args
+		switch term.Function.Symbol {
+		case symbols.TimeNow.Symbol, symbols.TimeParseCivil.Symbol:
+			return ast.Constant{}, fmt.Errorf("unsupported ground source function %s", term.Function.Symbol)
+		case symbols.TimeParseRFC3339.Symbol:
+			if len(args) != 1 {
+				return ast.Constant{}, fmt.Errorf("%s requires one argument", term.Function.Symbol)
+			}
+			text, err := args[0].(ast.Constant).StringValue()
+			if err != nil {
+				return ast.Constant{}, err
+			}
+			value, err := time.Parse(time.RFC3339, text)
+			if err != nil {
+				return ast.Constant{}, err
+			}
+			nanos := value.UnixNano()
+			if !time.Unix(0, nanos).Equal(value) {
+				return ast.Constant{}, fmt.Errorf("timestamp is outside the signed Unix nanosecond range")
+			}
+			return ast.Time(nanos), nil
+		}
+		return functional.EvalApplyFn(term, nil)
+	default:
+		return ast.Constant{}, fmt.Errorf("expected a ground Mangle value, got %v", term)
+	}
+}
+
+func groundSourceValue(c ast.Constant) (any, error) {
+	switch c.Type {
+	case ast.NameType:
+		return types.MangleAtom(c.Symbol), nil
+	case ast.StringType:
+		if types.MangleConstantFromString(c.Symbol).Type == ast.NameType {
+			return types.MangleString(c.Symbol), nil
+		}
+		return c.Symbol, nil
+	case ast.NumberType:
+		return c.NumValue, nil
+	case ast.Float64Type:
+		value, _ := c.Float64Value()
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return nil, fmt.Errorf("nonfinite Mangle float %v", value)
+		}
+		return value, nil
+	case ast.TimeType:
+		return time.Unix(0, c.NumValue).UTC(), nil
+	case ast.DurationType:
+		return time.Duration(c.NumValue), nil
+	default:
+		return nil, fmt.Errorf("Fact cannot represent Mangle constant type %v", c.Type)
+	}
 }

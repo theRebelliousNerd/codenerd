@@ -92,10 +92,10 @@ func (a *initJITKernelAdapter) AssertBatch(facts []any) error {
 			if input == "" || input == "." {
 				continue
 			}
-			// core.ParseFactString appends its own trailing ".", so strip
+			// core.ParseGroundFactString appends its own trailing ".", so strip
 			// any caller-supplied dot first to avoid a doubled "..".
 			input = strings.TrimSuffix(input, ".")
-			parsed, err := core.ParseFactString(input)
+			parsed, err := core.ParseGroundFactString(input)
 			if err != nil {
 				return fmt.Errorf("init JIT adapter: failed to parse fact %q: %w", v, err)
 			}

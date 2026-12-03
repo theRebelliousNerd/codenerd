@@ -87,7 +87,7 @@ func (a *northstarJITKernelAdapter) AssertBatch(facts []any) error {
 				continue
 			}
 			input = strings.TrimSuffix(input, ".")
-			parsed, err := core.ParseFactString(input)
+			parsed, err := core.ParseGroundFactString(input)
 			if err != nil {
 				return fmt.Errorf("northstar JIT adapter: failed to parse fact %q: %w", v, err)
 			}

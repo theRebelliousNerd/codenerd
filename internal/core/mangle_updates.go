@@ -131,7 +131,7 @@ func FilterMangleUpdates(kernel Kernel, updates []string, policy MangleUpdatePol
 		}
 
 		factText := strings.TrimSuffix(trimmed, ".")
-		fact, err := ParseFactString(factText)
+		fact, err := ParseGroundFactString(factText)
 		if err != nil {
 			blocked = append(blocked, MangleUpdateBlock{
 				Index:  i,

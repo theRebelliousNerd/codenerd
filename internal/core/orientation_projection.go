@@ -128,15 +128,25 @@ func parseProjectionText(path string, body []byte) (string, []Fact, error) {
 			rowCount++
 		}
 	}
-	if rowCount == 0 {
-		return decls.String(), nil, nil
+	declarations := decls.String()
+	if declarations != "" {
+		unit, err := parseUnit(strings.NewReader(declarations))
+		if err != nil {
+			return "", nil, fmt.Errorf("orientation projection %s declarations: %w", path, err)
+		}
+		if len(unit.Clauses) != 0 {
+			return "", nil, fmt.Errorf("orientation projection %s: declarations contain clauses", path)
+		}
 	}
-	facts, err := ParseFactsFromString(rows.String())
+	if rowCount == 0 {
+		return declarations, nil, nil
+	}
+	facts, err := parseGroundSourceFacts(rows.String(), false)
 	if err != nil {
 		return "", nil, fmt.Errorf("orientation projection %s: %w", path, err)
 	}
 	if len(facts) != rowCount {
 		return "", nil, fmt.Errorf("orientation projection %s: %d of %d rows are ground facts; the projection carries rows only", path, len(facts), rowCount)
 	}
-	return decls.String(), facts, nil
+	return declarations, facts, nil
 }

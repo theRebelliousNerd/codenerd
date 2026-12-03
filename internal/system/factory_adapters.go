@@ -4,7 +4,6 @@ import (
 	"codenerd/internal/broker"
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
-	manglepkg "codenerd/internal/mangle"
 	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
 	"codenerd/internal/session"
@@ -20,7 +19,6 @@ import (
 	"os"
 	"time"
 
-	"codeberg.org/TauCeti/mangle-go/ast"
 	_ "github.com/mattn/go-sqlite3" // SQLite driver for project corpus
 )
 
@@ -162,79 +160,12 @@ func (ka *KernelAdapter) AssertBatch(facts []any) error {
 			// parser below would produce (string, int64, types.MangleAtom).
 			coreFacts = append(coreFacts, core.Fact{Predicate: v.Predicate, Args: v.Args})
 		case string:
-			// Parse string fact
-			// Mangle parser expects full clause syntax, typically ending with dot
-			input := v
-			if !strings.HasSuffix(input, ".") {
-				input += "."
-			}
-
-			parsed, err := manglepkg.ParseUnit(strings.NewReader(input))
+			input := strings.TrimSuffix(strings.TrimSpace(v), ".")
+			parsed, err := core.ParseGroundFactString(input)
 			if err != nil {
-				return fmt.Errorf("failed to parse fact string '%s': %w", v, err)
+				return fmt.Errorf("failed to parse fact string %q: %w", v, err)
 			}
-
-			if len(parsed.Clauses) != 1 {
-				return fmt.Errorf("expected 1 clause in fact string, got %d", len(parsed.Clauses))
-			}
-
-			atom := parsed.Clauses[0].Head
-			args := make([]any, len(atom.Args))
-			for i, arg := range atom.Args {
-				switch t := arg.(type) {
-
-				case ast.Constant:
-					// Handle different constant types based on the Type field
-					switch t.Type {
-					case ast.NameType:
-						// Mangle name constants (start with /)
-						args[i] = core.MangleAtom(t.Symbol)
-					case ast.StringType:
-						// String constants - Symbol contains the raw value (no quotes)
-						args[i] = t.Symbol
-					case ast.BytesType:
-						// Byte string constants
-						args[i] = t.Symbol
-					case ast.NumberType:
-						// Integer constants
-						args[i] = t.NumValue
-					case ast.Float64Type:
-						// Float constants.
-						//
-						// Float64Value is a METHOD on ast.Constant, not a field
-						// like NumValue beside it: func (c Constant)
-						// Float64Value() (float64, error). Writing it without
-						// parentheses compiles fine — Go produces a method
-						// value — and stores a func() (float64, error) in the
-						// fact argument. ToAtom then rejects the whole fact:
-						//
-						//   rejecting fact that fails ToAtom: vector_hit -
-						//   unsupported arg type func() (float64, error) at index 1
-						//
-						// Logged 1,209 times in one day. vector_hit(atomID,
-						// score) is the JIT compiler's semantic ranking signal,
-						// so every score was dropped and Mangle flesh selection
-						// ran blind, silently falling back to keyword matching.
-						f, ferr := t.Float64Value()
-						if ferr != nil {
-							return fmt.Errorf("fact string '%s': float constant at index %d: %w", v, i, ferr)
-						}
-						args[i] = f
-					default:
-						// DEFENSIVE: Unknown constant type - log and use Symbol as fallback
-						logging.Get(logging.CategoryContext).Warn("AssertBatch: unknown constant type %v, using Symbol fallback", t.Type)
-						args[i] = t.Symbol
-					}
-				default:
-					// Fallback for non-constant types (e.g., variables)
-					args[i] = fmt.Sprintf("%v", arg)
-				}
-			}
-
-			coreFacts = append(coreFacts, core.Fact{
-				Predicate: atom.Predicate.Symbol,
-				Args:      args,
-			})
+			coreFacts = append(coreFacts, parsed)
 		default:
 			return fmt.Errorf("unsupported fact type: %T", f)
 		}
@@ -288,54 +219,12 @@ func newMCPKernelAdapter(kernel core.Kernel) *mcpKernelAdapter {
 }
 
 func (a *mcpKernelAdapter) Assert(fact string) error {
-	// Parse string fact into core.Fact
-	input := fact
-	if !strings.HasSuffix(input, ".") {
-		input += "."
-	}
-
-	parsed, err := manglepkg.ParseUnit(strings.NewReader(input))
+	input := strings.TrimSuffix(strings.TrimSpace(fact), ".")
+	parsed, err := core.ParseGroundFactString(input)
 	if err != nil {
-		return fmt.Errorf("failed to parse fact '%s': %w", fact, err)
+		return fmt.Errorf("failed to parse fact %q: %w", fact, err)
 	}
-
-	if len(parsed.Clauses) != 1 {
-		return fmt.Errorf("expected 1 clause, got %d", len(parsed.Clauses))
-	}
-
-	atom := parsed.Clauses[0].Head
-	args := make([]any, len(atom.Args))
-	for i, arg := range atom.Args {
-		switch t := arg.(type) {
-		case ast.Constant:
-			switch t.Type {
-			case ast.NameType:
-				args[i] = core.MangleAtom(t.Symbol)
-			case ast.StringType, ast.BytesType:
-				args[i] = t.Symbol
-			case ast.NumberType:
-				args[i] = t.NumValue
-			case ast.Float64Type:
-				// Float64Value is a method, not a field — see the identical
-				// site above. Omitting the call stores a method value and the
-				// kernel rejects the fact.
-				f, ferr := t.Float64Value()
-				if ferr != nil {
-					return fmt.Errorf("float constant at index %d: %w", i, ferr)
-				}
-				args[i] = f
-			default:
-				args[i] = t.Symbol
-			}
-		default:
-			args[i] = fmt.Sprintf("%v", arg)
-		}
-	}
-
-	return a.kernel.LoadFacts([]core.Fact{{
-		Predicate: atom.Predicate.Symbol,
-		Args:      args,
-	}})
+	return a.kernel.LoadFacts([]core.Fact{parsed})
 }
 
 func (a *mcpKernelAdapter) Query(predicate string) ([]map[string]any, error) {
@@ -382,12 +271,9 @@ func (a *mcpKernelAdapter) Query(predicate string) ([]map[string]any, error) {
 }
 
 func (a *mcpKernelAdapter) Retract(fact string) error {
-	// Parse string fact into core.Fact. core.ParseFactString already appends the
-	// trailing "." that the Mangle parser requires, so the input must NOT carry
-	// one — otherwise the parser sees a doubled ".." and rejects the fact.
 	input := strings.TrimSuffix(strings.TrimSpace(fact), ".")
 
-	parsed, err := core.ParseFactString(input)
+	parsed, err := core.ParseGroundFactString(input)
 	if err != nil {
 		return fmt.Errorf("failed to parse fact '%s': %w", fact, err)
 	}

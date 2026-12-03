@@ -55,3 +55,41 @@ func TestMCPKernelAdapter_AssertInvalidFact(t *testing.T) {
 		t.Error("expected a parse error for a malformed fact string")
 	}
 }
+
+func TestMCPKernelAdapterGroundSourceIdentity(t *testing.T) {
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel.SetSchemas("Decl adapter_source_value(Value).")
+	kernel.SetPolicy("")
+	adapter := newMCPKernelAdapter(kernel)
+	for _, source := range []string{
+		`adapter_source_value(/example)`,
+		`adapter_source_value("/example")`,
+		`adapter_source_value("?literal")`,
+	} {
+		if err := adapter.Assert(source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := adapter.Retract(`adapter_source_value("/example").`); err != nil {
+		t.Fatal(err)
+	}
+	assertRows := func(query string, count int) []map[string]any {
+		t.Helper()
+		rows, err := adapter.Query(query)
+		if err != nil || len(rows) != count {
+			t.Fatalf("%s matched %v, want %d rows, err = %v", query, rows, count, err)
+		}
+		return rows
+	}
+	assertRows(`adapter_source_value(/example)`, 1)
+	assertRows(`adapter_source_value("/example")`, 0)
+	if rows := assertRows(`adapter_source_value("?literal")`, 1); len(rows[0]) != 0 {
+		t.Fatalf("quoted literal contributed a variable binding: %v", rows)
+	}
+	if rows := assertRows(`adapter_source_value(Value)`, 2); rows[0]["Value"] == nil || rows[1]["Value"] == nil {
+		t.Fatalf("query pattern lost variable bindings: %v", rows)
+	}
+}
