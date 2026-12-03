@@ -227,9 +227,10 @@ func TestVerifyWithRetry_AReportedDefectIsUnverifiableAndDoesNotTrainQualityStat
 	write := changedFile(t, dir, "parser.go", "package parser\n\nfunc Parse(input string) string { return input }\n")
 	exec := &stubTaskExecutor{outcome: "/done", result: "The parser is a stub.", workspace: dir, writes: []observation.FileWrite{write}}
 	v := newDelegationVerifier(t, client, db, exec)
-	v.SetSessionContext("reported-only-defect", 1)
 
-	_, verdict, err := v.VerifyWithRetry(context.Background(), delegation("return parser input", 3))
+	d := delegation("return parser input", 3)
+	d.SessionID, d.TurnNumber = "reported-only-defect", 1
+	_, verdict, err := v.VerifyWithRetry(context.Background(), d)
 	if !errors.Is(err, ErrVerificationUnavailable) || verdict == nil || verdict.Accepted || exec.calls != 1 {
 		t.Fatalf("verdict=%+v err=%v attempts=%d, want unverifiable in one attempt", verdict, err, exec.calls)
 	}

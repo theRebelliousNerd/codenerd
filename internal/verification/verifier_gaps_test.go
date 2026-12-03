@@ -33,24 +33,6 @@ func TestNewTaskVerifier_ShouldStoreFields(t *testing.T) {
 }
 
 // =============================================================================
-// SetSessionContext TESTS
-// =============================================================================
-
-func TestSetSessionContext_ShouldStoreValues(t *testing.T) {
-	v := NewTaskVerifier(nil, nil, nil, config.JITConfig{})
-	v.SetSessionContext("session123", 5)
-
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	if v.sessionID != "session123" {
-		t.Errorf("sessionID = %q, want 'session123'", v.sessionID)
-	}
-	if v.turnCount != 5 {
-		t.Errorf("turnCount = %d, want 5", v.turnCount)
-	}
-}
-
-// =============================================================================
 // retryTask TESTS
 // =============================================================================
 

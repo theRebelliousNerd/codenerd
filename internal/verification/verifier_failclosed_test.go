@@ -197,9 +197,10 @@ func TestVerifyWithRetry_WhenVerificationErrors_ShouldFailClosed(t *testing.T) {
 	}
 	exec := &stubTaskExecutor{outcome: "/done", result: "shard output here"}
 	v := newDelegationVerifier(t, client, db, exec)
-	v.SetSessionContext("failclosed-verify-error", 1)
 
-	result, verification, err := v.VerifyWithRetry(ctx, delegation("implement feature X", 3))
+	d := delegation("implement feature X", 3)
+	d.SessionID, d.TurnNumber = "failclosed-verify-error", 1
+	result, verification, err := v.VerifyWithRetry(ctx, d)
 	assertFailClosed(t, result, verification, err, exec)
 
 	// The outage must be persisted as a failure, never as a success.
@@ -217,9 +218,10 @@ func TestVerifyWithRetry_WhenNilClient_ShouldFailClosed(t *testing.T) {
 	db := newFailClosedTestStore(t)
 	exec := &stubTaskExecutor{outcome: "/done", result: "shard output here"}
 	v := newDelegationVerifier(t, nil, db, exec)
-	v.SetSessionContext("failclosed-nil-client", 1)
 
-	result, verification, err := v.VerifyWithRetry(ctx, delegation("implement feature X", 3))
+	d := delegation("implement feature X", 3)
+	d.SessionID, d.TurnNumber = "failclosed-nil-client", 1
+	result, verification, err := v.VerifyWithRetry(ctx, d)
 	assertFailClosed(t, result, verification, err, exec)
 
 	recs := storedVerifications(t, db, "failclosed-nil-client")
@@ -241,9 +243,10 @@ func TestVerifyWithRetry_WhenVerificationSucceeds_ShouldStoreSuccess(t *testing.
 	}
 	exec := &stubTaskExecutor{outcome: "/done", result: "func Add(a, b int) int { return a + b }"}
 	v := newDelegationVerifier(t, client, db, exec)
-	v.SetSessionContext("failclosed-success", 1)
 
-	result, verification, err := v.VerifyWithRetry(ctx, delegation("implement feature X", 3))
+	d := delegation("implement feature X", 3)
+	d.SessionID, d.TurnNumber = "failclosed-success", 1
+	result, verification, err := v.VerifyWithRetry(ctx, d)
 	if err != nil {
 		t.Fatalf("VerifyWithRetry error: %v", err)
 	}
@@ -281,9 +284,10 @@ func TestVerifyWithRetry_WhenVerificationKeepsFailing_ShouldExhaustRetries(t *te
 	write := changedFile(t, dir, "feature.go", "package feature\n\nfunc MockThing() {}\n")
 	exec := &stubTaskExecutor{outcome: "/done", workspace: dir, writes: []observation.FileWrite{write}}
 	v := newDelegationVerifier(t, client, db, exec)
-	v.SetSessionContext("failclosed-max-retries", 1)
 
-	_, verification, err := v.VerifyWithRetry(ctx, delegation("implement feature X", maxRetries))
+	d := delegation("implement feature X", maxRetries)
+	d.SessionID, d.TurnNumber = "failclosed-max-retries", 1
+	_, verification, err := v.VerifyWithRetry(ctx, d)
 	if !errors.Is(err, ErrMaxRetriesExceeded) {
 		t.Fatalf("VerifyWithRetry error = %v, want ErrMaxRetriesExceeded", err)
 	}

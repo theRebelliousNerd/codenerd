@@ -630,10 +630,9 @@ func (m Model) processInput(input string, request uint64) tea.Cmd {
 			// The verification loop (the persona's attempts, each judged) when
 			// the kernel derived route_verifies: a delegated mutation.
 			if route.Verify {
-				// Set session context for verification persistence
-				m.verifier.SetSessionContext(m.sessionID, m.turnCount)
-
 				result, verdict, verifyErr := m.verifier.VerifyWithRetry(ctx, verification.Delegation{
+					SessionID:   m.sessionID,
+					TurnNumber:  m.turnCount,
 					Task:        task,
 					Persona:     shardType,
 					Target:      intent.Target,

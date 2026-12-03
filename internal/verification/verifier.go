@@ -136,10 +136,6 @@ type TaskVerifier struct {
 	// prompt budget (the jit section of config.json).
 	compiler *prompt.JITPromptCompiler
 	jit      config.JITConfig
-
-	// Session context for persistence
-	sessionID string
-	turnCount int
 }
 
 // SetTaskExecutor sets the unified task executor for shard spawning.
@@ -194,16 +190,13 @@ func (v *TaskVerifier) judgeSystemPrompt(ctx context.Context, rubric string) (st
 	return compiled.Prompt, nil
 }
 
-// SetSessionContext sets the current session for persistence.
-func (v *TaskVerifier) SetSessionContext(sessionID string, turnCount int) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.sessionID = sessionID
-	v.turnCount = turnCount
-}
-
 // Delegation is one chat request handed to a persona.
 type Delegation struct {
+	// SessionID and TurnNumber identify the chat turn that owns every
+	// persisted attempt in this delegation.
+	SessionID  string
+	TurnNumber int
+
 	// Task is what the persona is asked to do.
 	Task string
 	// Persona is the shard persona ("coder", "reviewer", a specialist's
@@ -611,14 +604,10 @@ func (v *TaskVerifier) storeVerification(d Delegation, r *VerificationResult, at
 	if v.localDB == nil || r == nil {
 		return
 	}
-	v.mu.RLock()
-	sessionID, turnCount := v.sessionID, v.turnCount
-	v.mu.RUnlock()
-
 	taskHash := sha256.Sum256([]byte(d.Task))
 	rec := store.VerificationRecord{
-		SessionID:      sessionID,
-		TurnNumber:     turnCount,
+		SessionID:      d.SessionID,
+		TurnNumber:     d.TurnNumber,
 		Task:           d.Task,
 		ShardType:      d.Persona,
 		AttemptNumber:  int(attempt - 1),
