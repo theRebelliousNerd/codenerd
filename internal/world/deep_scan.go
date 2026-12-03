@@ -71,6 +71,20 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 	retractFacts := make([]core.Fact, 0)
 	parsed := 0
 	corruptPrior := false
+	var pending []store.FileUpdates
+	var cacheReadErrors []error
+	queueCacheWrite := func(path, fingerprint string, facts []core.Fact) {
+		inputs := make([]store.WorldFactInput, 0, len(facts))
+		for _, f := range facts {
+			inputs = append(inputs, store.WorldFactInput{Predicate: f.Predicate, Args: f.Args})
+		}
+		mu.Lock()
+		pending = append(pending, store.FileUpdates{
+			Meta:  store.WorldFileMeta{Path: path, Fingerprint: fingerprint},
+			Facts: inputs,
+		})
+		mu.Unlock()
+	}
 
 	for _, p := range paths {
 		if !deepMappableExt(filepath.Ext(p)) {
@@ -97,6 +111,11 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 					mu.Lock()
 					corruptPrior = true
 					mu.Unlock()
+				} else if loadErr != nil {
+					mu.Lock()
+					cacheReadErrors = append(cacheReadErrors, fmt.Errorf("load deep cache for %s: %w", canonical, loadErr))
+					mu.Unlock()
+					return
 				}
 				if loadErr == nil && len(oldInputs) > 0 {
 					cachedFp = oldFp
@@ -141,11 +160,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				// An equal hash reuses the parse; refresh trusted metadata if the
 				// observation still describes the bytes we just read.
 				if db != nil && fp != cachedFp {
-					inputs := make([]store.WorldFactInput, 0, len(cachedFacts))
-					for _, f := range cachedFacts {
-						inputs = append(inputs, store.WorldFactInput{Predicate: f.Predicate, Args: f.Args})
-					}
-					_ = db.ReplaceWorldFactsForFile(canonical, "deep", fp, inputs)
+					queueCacheWrite(canonical, fp, cachedFacts)
 				}
 				reloadPrior()
 				return
@@ -166,11 +181,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			parsed++
 			mu.Unlock()
 			if db != nil {
-				inputs := make([]store.WorldFactInput, 0, len(deepFacts))
-				for _, f := range deepFacts {
-					inputs = append(inputs, store.WorldFactInput{Predicate: f.Predicate, Args: f.Args})
-				}
-				_ = db.ReplaceWorldFactsForFile(canonical, "deep", fp, inputs)
+				queueCacheWrite(canonical, fp, deepFacts)
 			}
 
 			mu.Lock()
@@ -180,6 +191,14 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 	}
 
 	wg.Wait()
+	if err := errors.Join(cacheReadErrors...); err != nil {
+		return nil, err
+	}
+	if db != nil {
+		if err := db.ReplaceWorldFactsForFiles("deep", pending); err != nil {
+			return nil, fmt.Errorf("persist deep cache: %w", err)
+		}
+	}
 	logging.WorldDebug("Deep scan complete: parsed=%d facts=%d duration=%v", parsed, len(loadFacts), time.Since(start))
 
 	return &DeepResult{
@@ -277,7 +296,7 @@ func recoverDeepRetractions(kernel types.Kernel, db *store.LocalStore, result *D
 
 	cached, err := db.LoadAllWorldFacts("deep")
 	if err != nil {
-		logging.WorldWarn("deep scan recovery cannot verify remaining cached facts: %v", err)
+		return fmt.Errorf("deep scan recovery cannot verify remaining cached facts: %w", err)
 	}
 	supported := factstore.NewSimpleInMemoryStore()
 	for _, fact := range cached {

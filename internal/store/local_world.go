@@ -88,6 +88,19 @@ func (s *LocalStore) DeleteWorldFile(path string) error {
 
 // ReplaceWorldFactsForFile replaces cached facts for a file at a given depth.
 func (s *LocalStore) ReplaceWorldFactsForFile(path, depth, fingerprint string, facts []WorldFactInput) error {
+	return s.ReplaceWorldFactsForFiles(depth, []FileUpdates{{
+		Meta:  WorldFileMeta{Path: path, Fingerprint: fingerprint},
+		Facts: facts,
+	}})
+}
+
+// ReplaceWorldFactsForFiles replaces the requested fact sets in one SQLite
+// transaction. Only Path and Fingerprint from each update's metadata are
+// used. World file metadata and other depths remain untouched.
+func (s *LocalStore) ReplaceWorldFactsForFiles(depth string, updates []FileUpdates) error {
+	if len(updates) == 0 {
+		return nil
+	}
 	timer := logging.StartTimer(logging.CategoryStore, "ReplaceWorldFactsForFile")
 	defer timer.Stop()
 
@@ -104,10 +117,11 @@ func (s *LocalStore) ReplaceWorldFactsForFile(path, depth, fingerprint string, f
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec("DELETE FROM world_facts WHERE path = ? AND depth = ?", path, depth); err != nil {
+	del, err := tx.Prepare("DELETE FROM world_facts WHERE path = ? AND depth = ?")
+	if err != nil {
 		return err
 	}
-
+	defer del.Close()
 	stmt, err := tx.Prepare(
 		`INSERT OR REPLACE INTO world_facts (path, depth, fingerprint, predicate, args, updated_at)
 		 VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
@@ -117,12 +131,16 @@ func (s *LocalStore) ReplaceWorldFactsForFile(path, depth, fingerprint string, f
 	}
 	defer stmt.Close()
 
-	for _, f := range facts {
-		if _, err := stmt.Exec(path, depth, fingerprint, f.Predicate, EncodeFactArgsBinary(f.Args)); err != nil {
-			return err
+	for _, u := range updates {
+		if _, err := del.Exec(u.Meta.Path, depth); err != nil {
+			return fmt.Errorf("replace world facts for %s: %w", u.Meta.Path, err)
+		}
+		for _, f := range u.Facts {
+			if _, err := stmt.Exec(u.Meta.Path, depth, u.Meta.Fingerprint, f.Predicate, EncodeFactArgsBinary(f.Args)); err != nil {
+				return fmt.Errorf("replace world facts for %s: %w", u.Meta.Path, err)
+			}
 		}
 	}
-
 	return tx.Commit()
 }
 
