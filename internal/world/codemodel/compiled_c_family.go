@@ -69,7 +69,9 @@ func cFamilyTag(n *sitter.Node) compiledDecl {
 		kind = KindEnum
 	}
 	name := n.ChildByFieldName("name")
-	return compiledDecl{name: name, kind: kind, body: n.ChildByFieldName("body"), descend: name != nil}
+	body := n.ChildByFieldName("body")
+	return compiledDecl{name: name, kind: kind, body: body, descend: name != nil,
+		cppTypeOwner: body != nil && kind != KindEnum}
 }
 
 func cFamilyDeclarators(n *sitter.Node, src []byte, cpp bool) []compiledDecl {
@@ -91,7 +93,7 @@ func cFamilyDeclarators(n *sitter.Node, src []byte, cpp bool) []compiledDecl {
 			continue
 		}
 		declarator := n.Child(i)
-		name, qualifier, callable := cFamilyDeclaredName(declarator, src)
+		name, qualifier, function := cFamilyDeclaredName(declarator, src)
 		if name == nil || name.IsMissing() {
 			continue
 		}
@@ -111,9 +113,10 @@ func cFamilyDeclarators(n *sitter.Node, src []byte, cpp bool) []compiledDecl {
 			if declarator.Type() == "type_identifier" {
 				decl.body = anonymousBody
 			}
-		case callable:
+		case function != nil || name.Type() == "operator_cast":
 			decl.kind = KindFunction
-			if cpp && cFamilyInsideType(n) {
+			decl.cppQualifiedDefinition = cpp && qualifier != "" && n.Type() == "function_definition"
+			if cpp && (cFamilyInsideType(n) || decl.cppQualifiedDefinition && cppMemberDeclarator(name, function, src)) {
 				decl.kind = KindMethod
 			}
 			decl.body = n.ChildByFieldName("body")
@@ -133,9 +136,9 @@ func cFamilyDeclarators(n *sitter.Node, src []byte, cpp bool) []compiledDecl {
 // The declarator operator closest to the name distinguishes a function from
 // a variable holding a function pointer. For example f in (*f)(int) is
 // enclosed by a pointer first, while f in (*f(int))(double) is callable.
-func cFamilyDeclaredName(n *sitter.Node, src []byte) (*sitter.Node, string, bool) {
+func cFamilyDeclaredName(n *sitter.Node, src []byte) (*sitter.Node, string, *sitter.Node) {
 	var owner []string
-	var callable bool
+	var function *sitter.Node
 	var absolute bool
 	for n != nil {
 		switch n.Type() {
@@ -144,7 +147,7 @@ func cFamilyDeclaredName(n *sitter.Node, src []byte) (*sitter.Node, string, bool
 			if absolute {
 				qualifier = "::" + qualifier
 			}
-			return n, qualifier, callable || n.Type() == "operator_cast"
+			return n, qualifier, function
 		case "qualified_identifier":
 			if scope := n.ChildByFieldName("scope"); scope != nil && scope.EndByte() > scope.StartByte() {
 				owner = append(owner, scope.Content(src))
@@ -157,12 +160,12 @@ func cFamilyDeclaredName(n *sitter.Node, src []byte) (*sitter.Node, string, bool
 			n = n.ChildByFieldName("name")
 			continue
 		case "function_declarator":
-			callable = true
+			function = n
 		case "pointer_declarator", "reference_declarator", "array_declarator":
-			callable = false
+			function = nil
 		case "init_declarator", "parenthesized_declarator", "attributed_declarator":
 		default:
-			return nil, "", false
+			return nil, "", nil
 		}
 		cur := n
 		n = cur.ChildByFieldName("declarator")
@@ -181,7 +184,7 @@ func cFamilyDeclaredName(n *sitter.Node, src []byte) (*sitter.Node, string, bool
 			}
 		}
 	}
-	return nil, "", false
+	return nil, "", nil
 }
 
 // Relative spellings like C::f in namespace A::B keep that lexical owner.
@@ -225,6 +228,45 @@ func cFamilyInsideType(n *sitter.Node) bool {
 		case "template_declaration", "preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else":
 		default:
 			return false
+		}
+	}
+	return false
+}
+
+// A complete class at an unconditional source position is local evidence for
+// an ordinary qualified definition. A conditional definition cannot resolve
+// the owner on behalf of an unrelated preprocessor configuration.
+func cppConditionalDeclaration(n *sitter.Node) bool {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		switch p.Type() {
+		case "preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else":
+			return true
+		}
+	}
+	return false
+}
+
+// These forms require a class owner even when its definition is in a header.
+// Only qualifiers on the function declarator count; a cv-qualified return
+// type or parameter also occurs on an ordinary namespace function.
+func cppMemberDeclarator(name, function *sitter.Node, source []byte) bool {
+	switch name.Type() {
+	case "operator_cast", "destructor_name":
+		return true
+	}
+	if function == nil {
+		return false
+	}
+	for i := 0; i < int(function.NamedChildCount()); i++ {
+		child := function.NamedChild(i)
+		switch child.Type() {
+		case "ref_qualifier":
+			return true
+		case "type_qualifier":
+			switch child.Content(source) {
+			case "const", "volatile":
+				return true
+			}
 		}
 	}
 	return false

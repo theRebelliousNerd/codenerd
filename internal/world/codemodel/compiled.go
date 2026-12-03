@@ -23,17 +23,19 @@ import (
 // admits its member body as a new owner scope. An empty kind with Descend
 // admits a scope without claiming that the owner is a new declaration.
 type compiledDecl struct {
-	name          *sitter.Node
-	namePrefix    *sitter.Node
-	kind          Kind
-	body          *sitter.Node
-	span          *sitter.Node
-	qualifier     string
-	ownerSuffix   string
-	keySuffix     string
-	absoluteOwner bool
-	descend       bool
-	exported      bool
+	name                   *sitter.Node
+	namePrefix             *sitter.Node
+	kind                   Kind
+	body                   *sitter.Node
+	span                   *sitter.Node
+	qualifier              string
+	ownerSuffix            string
+	keySuffix              string
+	absoluteOwner          bool
+	descend                bool
+	exported               bool
+	cppTypeOwner           bool
+	cppQualifiedDefinition bool
 }
 
 type compiledClassifier func(*sitter.Node, []byte) []compiledDecl
@@ -152,6 +154,7 @@ type compiledScan struct {
 	classify        compiledClassifier
 	extensionScopes map[string]int
 	declarationEnds map[uint32]uint32
+	cppTypeOwners   map[string]struct{}
 }
 
 func compiledOwner(owner, name string) string {
@@ -218,6 +221,19 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 			key += "." + strconv.Itoa(s.extensionScopes[key])
 		}
 		if d.kind != "" && (s.file.Parsed || !n.HasError()) {
+			if s.file.Language == LangCPP {
+				if d.cppTypeOwner && !cppConditionalDeclaration(n) {
+					if s.cppTypeOwners == nil {
+						s.cppTypeOwners = make(map[string]struct{})
+					}
+					s.cppTypeOwners[key] = struct{}{}
+				}
+				if d.cppQualifiedDefinition && d.kind == KindFunction {
+					if _, knownType := s.cppTypeOwners[parent]; knownType {
+						d.kind = KindMethod
+					}
+				}
+			}
 			s.add(n, d, name, key, parent)
 		}
 		if d.descend && d.body != nil {

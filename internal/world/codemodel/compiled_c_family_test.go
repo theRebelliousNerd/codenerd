@@ -241,3 +241,54 @@ func TestNativeConversionNamesAndVisibility(t *testing.T) {
 		t.Errorf("private declaration was absent or advertised as public: %+v", e)
 	}
 }
+
+func TestCPPQualifiedDefinitionsRequireMemberEvidence(t *testing.T) {
+	const source = `namespace api::inner {
+class Outer {
+public:
+    struct Box {
+        int read(int value);
+        double read(double value) const;
+        explicit operator bool() const;
+    };
+};
+namespace utility { auto read() -> const int; }
+int Outer::Box::read(int value) { return value; }
+double Outer::Box::read(double value) const { return value; }
+Outer::Box::operator bool() const { return true; }
+auto utility::read() -> const int { return 1; }
+}
+int HeaderOwner::ordinary() { return 1; }
+int HeaderOwner::qualified() const { return 1; }
+HeaderOwner::operator bool() const { return true; }
+#if FROM_HEADER
+struct Conditional { int run(); };
+#endif
+int Conditional::run() { return 1; }
+`
+	model, ok := Parse("member.cpp", source)
+	if !ok || !model.Parsed {
+		t.Fatalf("fixtures must parse: %+v", model)
+	}
+	for _, tc := range []struct {
+		key, owner, name, text string
+		kind                   Kind
+	}{
+		{"api.inner.Outer.Box.read#1", "api.inner.Outer.Box", "read", "int read(int value);", KindMethod},
+		{"api.inner.Outer.Box.read#2", "api.inner.Outer.Box", "read", "double read(double value) const;", KindMethod},
+		{"api.inner.Outer.Box.read#3", "api.inner.Outer.Box", "read", "int Outer::Box::read(int value) { return value; }", KindMethod},
+		{"api.inner.Outer.Box.read#4", "api.inner.Outer.Box", "read", "double Outer::Box::read(double value) const { return value; }", KindMethod},
+		{"api.inner.Outer.Box.operator bool#2", "api.inner.Outer.Box", "operator bool", "Outer::Box::operator bool() const { return true; }", KindMethod},
+		{"api.inner.utility.read#2", "api.inner.utility", "read", "auto utility::read() -> const int { return 1; }", KindFunction},
+		{"HeaderOwner.ordinary", "HeaderOwner", "ordinary", "int HeaderOwner::ordinary() { return 1; }", KindFunction},
+		{"HeaderOwner.qualified", "HeaderOwner", "qualified", "int HeaderOwner::qualified() const { return 1; }", KindMethod},
+		{"HeaderOwner.operator bool", "HeaderOwner", "operator bool", "HeaderOwner::operator bool() const { return true; }", KindMethod},
+		{"Conditional.run#2", "Conditional", "run", "int Conditional::run() { return 1; }", KindFunction},
+	} {
+		e := model.Element(tc.key)
+		if e == nil || e.Kind != tc.kind || e.Receiver != tc.owner || model.Text(e) != tc.text ||
+			model.Source[e.NameStart:e.NameEnd] != tc.name || e.Revision != Revision(tc.text) || e.Exported {
+			t.Errorf("projection of %s = %+v, want %s with original owner and spans", tc.key, e, tc.kind)
+		}
+	}
+}

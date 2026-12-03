@@ -152,3 +152,18 @@ func TestPHPQualifiedReadsAndUnresolvedCallsThroughRegistry(t *testing.T) {
 		t.Fatalf("missing PHP call coverage deficit: %s", calls)
 	}
 }
+
+func TestCPPQualifiedMemberThroughRegisteredReaders(t *testing.T) {
+	const path = "src/device.cpp"
+	const source = "namespace api {\nclass Device { public: int run(); };\nint Device::run() { return 1; }\n}\n"
+	reg, _ := structWorkspace(t, map[string]string{path: source})
+	found := run(t, reg, "find_symbol", map[string]any{"name": "run"})
+	if !strings.Contains(found, path+":2-2  method  ") || !strings.Contains(found, path+":3-3  method  ") {
+		t.Fatalf("declaration and definition must be separate method candidates: %s", found)
+	}
+	read := run(t, reg, "get_element", map[string]any{"ref": path + ":api.Device.run#2"})
+	head, body, ok := strings.Cut(read, "\n")
+	if !ok || !strings.Contains(head, path+":3-3  rev ") || body != "3  int Device::run() { return 1; }\n" {
+		t.Fatalf("definition range or source changed: %s", read)
+	}
+}

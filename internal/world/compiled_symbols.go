@@ -12,7 +12,7 @@ import (
 	"codenerd/internal/world/codemodel"
 )
 
-const compiledSymbolVersion = 8
+const compiledSymbolVersion = 9
 
 var compiledSymbolStamp = "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
 
