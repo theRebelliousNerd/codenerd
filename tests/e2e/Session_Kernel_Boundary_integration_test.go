@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -13,31 +14,15 @@ import (
 	"time"
 
 	"codenerd/internal/core"
-	"codenerd/internal/jit/config"
 	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
 	"codenerd/internal/session"
+	toolscore "codenerd/internal/tools/core"
+	"codenerd/internal/types"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
+	"github.com/stretchr/testify/require"
 )
-
-// mockSiegeJITCompiler satisfies the JITCompiler interface.
-type mockSiegeJITCompiler struct{}
-
-func (m *mockSiegeJITCompiler) Compile(ctx context.Context, compCtx *prompt.CompilationContext) (*prompt.CompilationResult, error) {
-	return &prompt.CompilationResult{
-		Prompt: "Mock Prompt",
-	}, nil
-}
-
-// mockSiegeConfigFactory satisfies the ConfigFactory interface.
-type mockSiegeConfigFactory struct{}
-
-func (m *mockSiegeConfigFactory) Generate(ctx context.Context, result *prompt.CompilationResult, intents ...string) (*config.EffectiveAgentRuntimeConfig, error) {
-	return &config.EffectiveAgentRuntimeConfig{
-		AllowedTools: []string{"test_tool"},
-	}, nil
-}
 
 // -----------------------------------------------------------------------------
 // CATEGORY 1: SMOKE TESTS (2)
@@ -456,32 +441,27 @@ func TestE2E_Boundary_Session_Kernel_ContinuousAssertionLoop(t *testing.T) {
 // TestE2E_Boundary_Session_Kernel_ContextCancel_Process verifies Executor honors cancellation.
 func TestE2E_Boundary_Session_Kernel_ContextCancel_Process(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
+	executor, kernel := newBoundaryReadExecutor(t, nil, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-
-	_, err := executor.Process(ctx, "Test Input")
-	if err == nil {
-		t.Fatalf("Expected context cancellation error, got nil")
-	}
+	result, err := executor.Process(ctx, "Read documentation.")
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, result)
+	require.Empty(t, boundaryIntentRows(t, kernel, "user_intent"))
 }
 
 // TestE2E_Boundary_Session_Kernel_ContextCancel_WithIntent verifies explicit intent cancellation.
 func TestE2E_Boundary_Session_Kernel_ContextCancel_WithIntent(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
+	executor, kernel := newBoundaryReadExecutor(t, nil, nil)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-
-	intent := perception.Intent{Verb: "/test"}
-	_, err := executor.ProcessWithIntent(ctx, "Input", &intent)
-	if err == nil {
-		t.Fatalf("Expected context cancellation error, got nil")
-	}
+	result, err := executor.ProcessWithIntent(ctx, "Read documentation.", skvReadIntent(skvFixturePath))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, result)
+	require.Empty(t, boundaryIntentRows(t, kernel, "user_intent"))
 }
 
 // TestE2E_Boundary_Session_Kernel_QueryTimeout verifies Kernel handles timeouts.
@@ -523,53 +503,159 @@ func TestE2E_Boundary_Session_Kernel_AssertionTimeout(t *testing.T) {
 // CATEGORY 6: CASCADING FAILURE (3)
 // -----------------------------------------------------------------------------
 
-// TestE2E_Boundary_Session_Kernel_CascadingTransducerFailure verifies error propagation.
+func newBoundaryReadExecutor(t *testing.T, model types.LLMClient, compiler session.JITCompiler) (*session.Executor, *core.RealKernel) {
+	t.Helper()
+	root := t.TempDir()
+	kernel, err := core.NewRealKernelWithWorkspace(root)
+	require.NoError(t, err)
+	executor := session.NewExecutor(kernel, nil, model, compiler, nil, nil)
+	cfg := session.DefaultExecutorConfig()
+	cfg.WorkspaceRoot = root
+	executor.SetConfig(cfg)
+	return executor, kernel
+}
+
+type boundaryCompileProbe func(context.Context, *prompt.CompilationContext) (*prompt.CompilationResult, error)
+
+func (probe boundaryCompileProbe) Compile(ctx context.Context, input *prompt.CompilationContext) (*prompt.CompilationResult, error) {
+	return probe(ctx, input)
+}
+
+// TestE2E_Boundary_Session_Kernel_CascadingTransducerFailure verifies failed classification
+// ends an ordinary session turn before compilation or action.
 func TestE2E_Boundary_Session_Kernel_CascadingTransducerFailure(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
+	tr, kernel := newPipelineClassifier(t, `{"understanding":{"semantic_type":"state","action_type":17,"confidence":0.9}}`)
+	compileCalls := 0
+	compiler := boundaryIntentCompiler(func() error {
+		compileCalls++
+		return context.Canceled
+	})
+	executor := session.NewExecutor(kernel, nil, nil, compiler, nil, tr)
 
-	intent := perception.Intent{
-		Verb: "/unknown_verb_that_causes_nil",
-	}
-	_ = k.Assert(intent.ToFact())
-
-	ctx := context.Background()
-	_, err := executor.ProcessWithIntent(ctx, "Input", &intent)
-
-	if err != nil {
-		t.Logf("Executor safely handled cascading failure: %v", err)
-	} else {
-		t.Log("Executor recovered or fell back gracefully.")
-	}
+	result, err := executor.Process(t.Context(), "Explain the glossary entry without changes.")
+	require.Nil(t, result)
+	var stop *perception.ClassificationStop
+	require.ErrorAs(t, err, &stop)
+	require.Equal(t, perception.ClassificationInvalidResponse, stop.Outcome.Disposition)
+	require.Equal(t, "/retry", stop.Action)
+	require.NotEmpty(t, stop.Notice)
+	require.Zero(t, compileCalls)
+	require.Empty(t, executor.GetHistory())
+	require.Empty(t, boundaryIntentRows(t, kernel, "user_intent"))
+	requirePipelineFact(t, kernel, "classification_failed", "/current_intent")
 }
 
-// TestE2E_Boundary_Session_Kernel_CascadingJITFailure verifies JIT handles kernel garbage.
+type boundaryPromptModel struct {
+	*mockRealLLM
+	mu      sync.Mutex
+	systems []string
+}
+
+func (model *boundaryPromptModel) recordSystem(system string) {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	model.systems = append(model.systems, system)
+}
+
+func (model *boundaryPromptModel) CompleteWithTools(ctx context.Context, system, input string, defs []types.ToolDefinition) (*types.LLMToolResponse, error) {
+	model.recordSystem(system)
+	return model.mockRealLLM.CompleteWithTools(ctx, system, input, defs)
+}
+
+func (model *boundaryPromptModel) CompleteWithToolResults(ctx context.Context, system string, history []types.Message, defs []types.ToolDefinition) (*types.LLMToolResponse, error) {
+	model.recordSystem(system)
+	return model.mockRealLLM.CompleteWithToolResults(ctx, system, history, defs)
+}
+
+// TestE2E_Boundary_Session_Kernel_CascadingJITFailure verifies a failed compiler
+// feeds the embedded baseline to the model for a read-only turn.
 func TestE2E_Boundary_Session_Kernel_CascadingJITFailure(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
-
-	_ = k.Assert(core.Fact{Predicate: "user_intent", Args: []any{}})
-
-	_, err := executor.Process(context.Background(), "Input")
-	if err != nil {
-		t.Logf("Executor propagated error cleanly: %v", err)
-	}
+	const input = "Explain the purpose of this glossary without changes."
+	const reply = "The glossary documents the project vocabulary."
+	model := &boundaryPromptModel{mockRealLLM: &mockRealLLM{responses: []string{reply}}}
+	var baseline string
+	compileCalls := 0
+	compiler := boundaryCompileProbe(func(_ context.Context, cc *prompt.CompilationContext) (*prompt.CompilationResult, error) {
+		compileCalls++
+		require.Equal(t, "/explain", cc.IntentVerb)
+		require.Equal(t, input, cc.SemanticQuery)
+		var err error
+		baseline, err = prompt.AssembleEmbeddedBaselinePrompt(cc)
+		require.NoError(t, err)
+		require.NotEmpty(t, baseline)
+		return nil, errors.New("fixture JIT unavailable")
+	})
+	executor, kernel := newBoundaryReadExecutor(t, model, compiler)
+	result, err := executor.ProcessWithIntent(t.Context(), input, skvReadIntent(skvFixturePath))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.NoError(t, result.Error)
+	require.Equal(t, reply, result.Response)
+	require.Equal(t, 1, compileCalls)
+	require.NotEmpty(t, model.systems)
+	require.True(t, strings.Contains(model.systems[0], baseline), "model did not receive the embedded baseline")
+	require.Zero(t, result.ToolCallsExecuted)
+	skvRequireIntentCleaned(t, kernel, skvFixturePath)
 }
 
-// TestE2E_Boundary_Session_Kernel_VirtualStoreFailure verifies Executor isolates store panics.
+// TestE2E_Boundary_Session_Kernel_VirtualStoreFailure verifies that a failed
+// read action remains failed across VirtualStore, the kernel and the session.
 func TestE2E_Boundary_Session_Kernel_VirtualStoreFailure(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
-
-	intent := perception.Intent{Verb: "/test"}
-	_, err := executor.ProcessWithIntent(context.Background(), "Input", &intent)
-
-	if err != nil {
-		t.Logf("Safely caught potential VirtualStore downstream failure: %v", err)
+	const target = "docs/missing-boundary.txt"
+	const actionID = "boundary-store-read"
+	model := &mockRealLLM{}
+	skvScriptRead(model, map[string]any{"path": target})
+	read := toolscore.ReadFileTool()
+	var store *skvReadStore
+	var kernel *core.RealKernel
+	var action core.ActionResult
+	var routeErr error
+	read.Execute = func(ctx context.Context, args map[string]any) (string, error) {
+		path, _ := args["path"].(string)
+		pending := core.Fact{Predicate: "pending_action", Args: []any{actionID, core.MangleAtom("/read_file"), path, "{}", time.Now().Unix()}}
+		if err := kernel.Assert(pending); err != nil {
+			return "", err
+		}
+		defer func() { _ = kernel.RetractFact(pending) }()
+		action, routeErr = store.RouteActionResult(ctx, core.Fact{
+			Predicate: "next_action", Args: []any{actionID, "/read_file", path},
+		})
+		if routeErr != nil {
+			return action.Output, routeErr
+		}
+		if !action.Success {
+			return action.Output, fmt.Errorf("read action %s failed: %s", actionID, action.Error)
+		}
+		return action.Output, nil
 	}
+	executor, store, kernel := skvReadFixture(t, model, read)
+	store.DisableBootGuard()
+	result, err := executor.ProcessWithIntent(t.Context(), "Read the requested documentation.", skvReadIntent(target))
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.NoError(t, routeErr)
+	require.False(t, action.Success)
+	require.Contains(t, filepath.ToSlash(action.Error), target)
+	require.Equal(t, 1, result.ToolCallsExecuted)
+	require.Zero(t, result.SuccessfulToolCalls)
+	require.Zero(t, result.WriteToolEffects)
+	require.Len(t, result.ToolErrors, 1)
+	require.Contains(t, result.ToolErrors[0], "read action "+actionID+" failed")
+
+	rows := boundaryIntentRows(t, kernel, `execution_result("boundary-store-read", /read_file, "docs/missing-boundary.txt", _, _, _)`)
+	require.Len(t, rows, 1)
+	success, ok := types.ExtractBool(rows[0].Args[3])
+	require.True(t, ok)
+	require.False(t, success)
+	rows = boundaryIntentRows(t, kernel, "file_read_error")
+	require.Len(t, rows, 1)
+	require.True(t, strings.HasSuffix(filepath.ToSlash(types.ExtractString(rows[0].Args[0])), "/"+target))
+	require.Equal(t, action.Error, types.ExtractString(rows[0].Args[1]))
+	require.Empty(t, boundaryIntentRows(t, kernel, `pending_action("boundary-store-read", _, _, _, _)`))
+	skvRequireIntentCleaned(t, kernel, target)
 }
 
 // -----------------------------------------------------------------------------
@@ -683,45 +769,64 @@ func TestE2E_Boundary_Session_Kernel_IntentFidelity(t *testing.T) {
 	}
 }
 
-// TestE2E_Boundary_Session_Kernel_PartialFailure verifies upstream state is preserved.
+// TestE2E_Boundary_Session_Kernel_PartialFailure verifies a downstream
+// model fault removes only the session's owned intent.
 func TestE2E_Boundary_Session_Kernel_PartialFailure(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
+	modelFailure := errors.New("fixture model transport unavailable")
+	model := &mockRealLLM{}
+	model.scriptErrors(modelFailure)
+	var kernel *core.RealKernel
+	var compilerCalls int
+	compiler := boundaryCompileProbe(func(_ context.Context, cc *prompt.CompilationContext) (*prompt.CompilationResult, error) {
+		compilerCalls++
+		rows := boundaryIntentRows(t, kernel, `user_intent(ID, /query, /explain, "docs/notes.txt", _)`)
+		require.Len(t, rows, 1)
+		require.True(t, strings.HasPrefix(types.ExtractString(rows[0].Args[0]), "/task_intent_"))
+		baseline, err := prompt.AssembleEmbeddedBaselinePrompt(cc)
+		return &prompt.CompilationResult{Prompt: baseline, TotalTokens: prompt.EstimateTokens(baseline)}, err
+	})
+	executor, kernel := newBoundaryReadExecutor(t, model, compiler)
+	prior := skvReadIntent("docs/prior.txt").ToFact()
+	require.NoError(t, kernel.Assert(prior))
 
-	intent := perception.Intent{
-		Verb: "/crash_the_router",
-	}
-
-	_ = k.Assert(intent.ToFact())
-
-	_, err := executor.ProcessWithIntent(context.Background(), "Input", &intent)
-
-	facts, qErr := k.Query("user_intent(_, _, /crash_the_router, _, _)")
-	if qErr != nil || len(facts) == 0 {
-		t.Fatalf("Upstream state was corrupted by downstream failure.")
-	}
-
-	if err == nil {
-		t.Log("Expected an error from downstream processing, but it recovered.")
-	}
+	result, err := executor.ProcessWithIntent(t.Context(), "Explain the glossary.", skvReadIntent(skvFixturePath))
+	require.ErrorIs(t, err, modelFailure)
+	require.NotNil(t, result)
+	require.ErrorIs(t, result.Error, modelFailure)
+	require.Equal(t, 1, compilerCalls)
+	require.Zero(t, result.ToolCallsExecuted)
+	rows := boundaryIntentRows(t, kernel, "user_intent")
+	require.Len(t, rows, 1)
+	require.Equal(t, "docs/prior.txt", types.ExtractString(rows[0].Args[3]))
+	require.Equal(t, "/current_intent", types.ExtractString(rows[0].Args[0]))
+	require.Empty(t, executor.GetHistory())
 }
 
-// TestE2E_Boundary_Session_Kernel_MultiTurnAccumulation verifies history doesn't leak.
+// TestE2E_Boundary_Session_Kernel_MultiTurnAccumulation verifies ordered
+// successful history while each task-scoped intent is removed.
 func TestE2E_Boundary_Session_Kernel_MultiTurnAccumulation(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-	executor := session.NewExecutor(k, nil, nil, &mockSiegeJITCompiler{}, &mockSiegeConfigFactory{}, nil)
+	replies := []string{"One glossary term.", "A second glossary term.", "A final glossary term."}
+	model := &mockRealLLM{responses: replies}
+	executor, kernel := newBoundaryReadExecutor(t, model, nil)
 
-	for i := 0; i < 5; i++ {
-		intent := perception.Intent{Verb: fmt.Sprintf("/turn_%d", i)}
-		_, _ = executor.ProcessWithIntent(context.Background(), "Input", &intent)
-	}
-
-	if len(executor.GetHistory()) > 0 {
-		t.Log("Executor successfully retained multi-turn history.")
-	} else {
-		t.Log("Turn execution completed without history leak/panic.")
+	var wantHistory []perception.ConversationTurn
+	for i, reply := range replies {
+		input := fmt.Sprintf("Explain glossary entry %d without changes.", i+1)
+		target := fmt.Sprintf("docs/entry-%d.txt", i+1)
+		result, err := executor.ProcessWithIntent(t.Context(), input, skvReadIntent(target))
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.NoError(t, result.Error)
+		require.Equal(t, reply, result.Response)
+		require.Zero(t, result.ToolCallsExecuted)
+		wantHistory = append(wantHistory,
+			perception.ConversationTurn{Role: "user", Content: input},
+			perception.ConversationTurn{Role: "assistant", Content: reply},
+		)
+		require.Equal(t, wantHistory, executor.GetHistory())
+		require.Empty(t, boundaryIntentRows(t, kernel, "user_intent"))
 	}
 }
 
