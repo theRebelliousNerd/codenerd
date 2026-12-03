@@ -416,7 +416,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 				},
 			}
 
-			var additionalFacts []core.Fact
+			additionalFacts := conventionalEntryPointFacts(canonical)
 
 			// file_dir(Path, Dir): the file's package directory, emitted as a
 			// companion to file_topology so relational rules (notably mock_file)
@@ -486,7 +486,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 					parseStart := time.Now()
 					switch lang {
 					case "go":
-						if facts, parseErr := parser.ParseGo(canonical, content); parseErr == nil {
+						if facts, parseErr := parser.parseGo(canonical, content, !isTest); parseErr == nil {
 							additionalFacts = append(additionalFacts, facts...)
 							logging.WorldDebug("Parsed Go file: %s (%d symbols, %v)", filepath.Base(path), len(facts), time.Since(parseStart))
 						} else {
@@ -536,6 +536,9 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 				logging.WorldDebug("Skipping fast AST parse for large file: %s (%d bytes)", filepath.Base(path), info.Size())
 			}
 
+			if version := s.entryPointProjectionVersion(path, info.Size()); version != 0 {
+				cache.markEntryPointProjection(path, version)
+			}
 			if isTest {
 				cache.markTestSymbols(path)
 			}
@@ -585,19 +588,9 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 	// the incremental path) so `nerd scan` and chat rescan agree.
 	result.Facts = append(result.Facts, ResolveDependencyLinks(root, result.Facts)...)
 
-	// project_language and entry_point are derived from the whole snapshot, so
-	// they can only be computed once the walk has finished. They used to be
-	// added by the incremental scanner's first-run branch only, which meant
-	// `nerd scan` produced a world with no entry_point and no project_language
-	// at all — every rule keyed on them derived nothing.
-	if lang := detectProjectLanguage(result.Facts); lang != "" {
-		result.ProjectLanguage = lang
-		result.Facts = append(result.Facts, core.Fact{
-			Predicate: "project_language",
-			Args:      []any{core.MangleAtom("/" + lang)},
-		})
-	}
-	result.Facts = append(result.Facts, detectEntryPoints(result.Facts)...)
+	// The majority language is defined by the complete source census.
+	result.ProjectLanguage = detectProjectLanguage(result.Facts)
+	result.Facts = append(result.Facts, projectLanguageFact(result.ProjectLanguage)...)
 	result.Facts = append(result.Facts, shadow.coverageFacts()...)
 	result.TreatmentShadow = shadow.finish()
 

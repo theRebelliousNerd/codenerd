@@ -148,33 +148,3 @@ func TestDetectProjectLanguage(t *testing.T) {
 		t.Errorf("Expected go, got %s", lang)
 	}
 }
-
-func TestDetectEntryPoints(t *testing.T) {
-	facts := []core.Fact{
-		{Predicate: "file_topology", Args: []any{"/path/to/main.go"}},
-		{Predicate: "file_topology", Args: []any{"/path/to/lib.go"}},
-		{Predicate: "symbol_graph", Args: []any{"func:main", "function", "public", "/path/to/lib.go", ""}},
-	}
-	eps := detectEntryPoints(facts)
-
-	if len(eps) != 2 {
-		t.Errorf("Expected 2 entry points, got %d", len(eps))
-	}
-
-	foundMainGo := false
-	foundLibGo := false
-	for _, ep := range eps {
-		if path, ok := ep.Args[0].(string); ok {
-			if path == "/path/to/main.go" {
-				foundMainGo = true
-			}
-			if path == "/path/to/lib.go" {
-				foundLibGo = true
-			}
-		}
-	}
-
-	if !foundMainGo || !foundLibGo {
-		t.Errorf("Missing expected entry points")
-	}
-}

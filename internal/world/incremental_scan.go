@@ -284,9 +284,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			retireLegacyRows()
 		}
 
-		// project_language / entry_point are emitted by ScanDirectory itself
-		// now. They used to be appended here, which meant `nerd scan` (which
-		// calls ScanWorkspaceCtx directly) produced neither.
+		// The full scan already emits project_language and per-file entry points.
 		if db != nil {
 			// One persistence pass, root-aware. There used to be a second,
 			// near-identical loop above this one that stat'ed canonical paths
@@ -318,7 +316,8 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			newFiles = append(newFiles, path)
 			continue
 		}
-		if s.fastSymbolProjectionVersion(path, info.Size()) != prev.CompiledSymbolVersion {
+		if s.fastSymbolProjectionVersion(path, info.Size()) != prev.CompiledSymbolVersion ||
+			s.entryPointProjectionVersion(path, info.Size()) != prev.EntryPointVersion {
 			cache.misses.Add(1)
 			changed = append(changed, path)
 			continue
@@ -478,18 +477,26 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	retractPaths = append(retractPaths, deleted...)
 	retractPaths = append(retractPaths, callSiblings...)
 	retractPaths = append(retractPaths, importDependents...)
-	if db != nil {
-		for _, p := range retractPaths {
-			oldInputs, _, err := db.LoadWorldFactsForFile(canonicalScanPath(root, p), "fast")
+	for _, p := range retractPaths {
+		canonical := canonicalScanPath(root, p)
+		hasPriorEntryPoint := false
+		if db != nil {
+			oldInputs, _, err := db.LoadWorldFactsForFile(canonical, "fast")
 			if errors.Is(err, store.ErrCorruptWorldCache) {
 				return nil, err
 			}
-			if err != nil || len(oldInputs) == 0 {
-				continue
+			if err == nil {
+				for _, in := range oldInputs {
+					retractFacts = append(retractFacts, core.Fact{Predicate: in.Predicate, Args: in.Args})
+					hasPriorEntryPoint = hasPriorEntryPoint || in.Predicate == "entry_point"
+				}
 			}
-			for _, in := range oldInputs {
-				retractFacts = append(retractFacts, core.Fact{Predicate: in.Predicate, Args: in.Args})
-			}
+		}
+		// The old delta scanner could assert an entry point without writing
+		// it to the fast owner row. It is safe to retract that exact file key
+		// even when there is no cached row or no store.
+		if !hasPriorEntryPoint && (db == nil || prevEntries[p].EntryPointVersion == 0) && s.entryPointProjectionVersion(p, 0) != 0 {
+			retractFacts = append(retractFacts, entryPointFact(canonical))
 		}
 	}
 
@@ -573,7 +580,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 				},
 			}
 
-			additional := make([]core.Fact, 0)
+			additional := conventionalEntryPointFacts(canonical)
 
 			// file_dir companion fact (mirrors the full scan in fs.go): keyed to the
 			// same path as file_topology above so mock_file and other rules can join
@@ -635,7 +642,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 					// files derived nothing after an incremental scan.
 					switch lang {
 					case "go":
-						if facts, parseErr := parser.ParseGo(canonical, content); parseErr == nil {
+						if facts, parseErr := parser.parseGo(canonical, content, !isTest); parseErr == nil {
 							additional = append(additional, facts...)
 						}
 						if !isTest {
@@ -679,6 +686,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 
 			// Update file cache entry.
 			cache.Update(path, info, hash)
+			if version := s.entryPointProjectionVersion(path, info.Size()); version != 0 {
+				cache.markEntryPointProjection(path, version)
+			}
 			if isTest {
 				cache.markTestSymbols(path)
 			}
@@ -744,8 +754,8 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 
 	newFacts = append(newFacts, deepRows.fresh...)
 	retractFacts = append(retractFacts, deepRows.old...)
-	globals := s.deriveSnapshotGlobals(root, currentFiles, newFacts)
-	newFacts = append(newFacts, globals.facts...)
+	projectLanguage := snapshotLanguage(root, currentFiles)
+	newFacts = append(newFacts, projectLanguageFact(projectLanguage)...)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -758,7 +768,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		DeletedFiles:     deleted,
 		FileCount:        fileCount,
 		DirectoryCount:   dirCount,
-		ProjectLanguage:  globals.projectLanguage,
+		ProjectLanguage:  projectLanguage,
 		TreatmentFacts:   treatment.coverageFacts(),
 	}
 	if len(acknowledgeDeep) > 0 {
@@ -815,14 +825,6 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		cache.mu.Unlock()
 	}
 
-	// project_language and entry_point are whole-snapshot properties, so a delta
-	// scan that only re-emitted facts for changed files left them frozen at
-	// whatever the first full scan saw: a repo that migrated from Python to Go
-	// kept claiming /python until someone deleted the cache. Both are recomputed
-	// here from the CURRENT file set. project_language is single-valued, so
-	// ApplyIncrementalResult retracts it before loading (see
-	// SnapshotGlobalPredicates); entry_point is per-file and retracts with its
-	// file.
 	cache.LogStats("incremental")
 	res.Cache = cache.Stats()
 	logScanBreakdown(root, changed, newFiles, deleted, callSiblings, importDependents)
@@ -858,19 +860,9 @@ func refreshOrientationForScan(ctx context.Context, root string, res *Incrementa
 	return nil
 }
 
-// snapshotGlobals holds the whole-snapshot derivations that cannot be computed
-// from a single file: the majority language and the entry-point set.
-type snapshotGlobals struct {
-	projectLanguage string
-	facts           []core.Fact
-}
-
-// deriveSnapshotGlobals recomputes project_language and entry_point from the
-// current file set. Language detection is extension-based (no hashing, no
-// parsing) so this stays cheap on a delta scan; entry points combine the same
-// path heuristics the full scan uses with the AST evidence available for the
-// files this scan actually parsed.
-func (s *Scanner) deriveSnapshotGlobals(root string, currentFiles map[string]os.FileInfo, deltaFacts []core.Fact) snapshotGlobals {
+// snapshotLanguage derives the majority language from the current census,
+// including files whose contents did not need to be read in this delta.
+func snapshotLanguage(root string, currentFiles map[string]os.FileInfo) string {
 	topology := make([]core.Fact, 0, len(currentFiles))
 	for p := range currentFiles {
 		lang := detectLanguage(filepath.Ext(p), p)
@@ -879,19 +871,14 @@ func (s *Scanner) deriveSnapshotGlobals(root string, currentFiles map[string]os.
 			Args:      []any{canonicalScanPath(root, p), "", core.MangleAtom("/" + lang), int64(0), core.MangleAtom("/false")},
 		})
 	}
+	return detectProjectLanguage(topology)
+}
 
-	var out snapshotGlobals
-	if lang := detectProjectLanguage(topology); lang != "" {
-		out.projectLanguage = lang
-		out.facts = append(out.facts, core.Fact{
-			Predicate: "project_language",
-			Args:      []any{core.MangleAtom("/" + lang)},
-		})
+func projectLanguageFact(lang string) []core.Fact {
+	if lang == "" {
+		return nil
 	}
-	// AST-derived entry points (func main / package main) are only available
-	// for files this delta parsed; path heuristics cover the rest.
-	out.facts = append(out.facts, detectEntryPoints(append(topology, deltaFacts...))...)
-	return out
+	return []core.Fact{{Predicate: "project_language", Args: []any{core.MangleAtom("/" + lang)}}}
 }
 
 // goCallSiblings lists Go files in a touched directory whose call rows have to
@@ -1379,72 +1366,4 @@ func detectProjectLanguage(facts []core.Fact) string {
 		}
 	}
 	return bestLang
-}
-
-// detectEntryPoints uses heuristics to identify entry points based on file paths and content facts
-func detectEntryPoints(facts []core.Fact) []core.Fact {
-	entryPoints := make([]core.Fact, 0)
-	hasMainSymbol := make(map[string]bool)
-
-	// Pass 1: Collect AST-based entry point candidates
-	for _, f := range facts {
-		if f.Predicate == "symbol_graph" && len(f.Args) >= 4 {
-			// Args: [id, kind, visibility, path, signature]
-			id, _ := f.Args[0].(string)
-			kind, _ := f.Args[1].(string)
-			path, ok := f.Args[3].(string)
-
-			if ok {
-				// Go: package main
-				if (kind == "/package" || kind == "package") && id == "package:main" {
-					hasMainSymbol[path] = true
-				}
-				// Go: func main
-				if (kind == "/function" || kind == "function") && id == "func:main" {
-					hasMainSymbol[path] = true
-				}
-			}
-		}
-	}
-
-	// Pass 2: Identify files and apply heuristics
-	emitted := make(map[string]struct{})
-	for _, f := range facts {
-		if f.Predicate == "file_topology" && len(f.Args) > 0 {
-			path, ok := f.Args[0].(string)
-			if !ok {
-				continue
-			}
-			// The incremental path feeds this both a synthetic topology row per
-			// current file and the delta's real rows, so the same file appears
-			// twice; a duplicate entry_point is a duplicate EDB fact.
-			if _, dup := emitted[path]; dup {
-				continue
-			}
-
-			isEntry := false
-
-			// Simple Path Heuristics
-			if strings.HasSuffix(path, "main.go") ||
-				strings.HasSuffix(path, "__main__.py") ||
-				strings.HasSuffix(path, "index.js") ||
-				strings.HasSuffix(path, "index.ts") {
-				isEntry = true
-			}
-
-			// AST Heuristics
-			if !isEntry && hasMainSymbol[path] {
-				isEntry = true
-			}
-
-			if isEntry {
-				emitted[path] = struct{}{}
-				entryPoints = append(entryPoints, core.Fact{
-					Predicate: "entry_point",
-					Args:      []any{path},
-				})
-			}
-		}
-	}
-	return entryPoints
 }

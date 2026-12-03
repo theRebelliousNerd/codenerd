@@ -53,6 +53,10 @@ func (p *TreeSitterParser) Close() {
 
 // ParseGo parses Go code using tree-sitter
 func (p *TreeSitterParser) ParseGo(path string, content []byte) ([]Fact, error) {
+	return p.parseGo(path, content, false)
+}
+
+func (p *TreeSitterParser) parseGo(path string, content []byte, scanEntryPoint bool) ([]Fact, error) {
 	start := time.Now()
 	logging.WorldDebug("TreeSitter: parsing Go file: %s (%d bytes)", filepath.Base(path), len(content))
 
@@ -69,6 +73,9 @@ func (p *TreeSitterParser) ParseGo(path string, content []byte) ([]Fact, error) 
 
 	// Walk the tree and extract symbols
 	facts = append(facts, p.extractGoSymbols(root, path, string(content))...)
+	if scanEntryPoint && goEntryPoint(path, content, root) {
+		facts = append(facts, entryPointFact(path))
+	}
 
 	logging.WorldDebug("TreeSitter: Go parsed %s - %d facts in %v", filepath.Base(path), len(facts), time.Since(start))
 	return facts, nil

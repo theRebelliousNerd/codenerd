@@ -181,11 +181,8 @@ func ScannerReplaceSet() map[string]struct{} {
 // language beside the old one leaves project_language ambiguous and every rule
 // reading it non-deterministic.
 //
-// entry_point is deliberately NOT here even though it is snapshot-derived. It
-// is attributed per file, so a changed file's entry_point is retracted with the
-// rest of that file's facts; wiping the whole relation on every delta would
-// instead drop entry points that only AST evidence proves (a `func main` in a
-// file not named main.go) for every file the delta did not happen to re-parse.
+// Entry points are file-owned. A delta retracts and replaces them along with
+// the other facts for the file that supplies the evidence.
 var SnapshotGlobalPredicates = []string{
 	"directory",
 	"project_language",

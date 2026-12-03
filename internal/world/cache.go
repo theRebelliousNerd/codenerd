@@ -19,10 +19,12 @@ type CacheEntry struct {
 	TestSymbols bool `json:"test_symbols,omitempty"`
 	// CompiledSymbolVersion records the fast symbol projection version for
 	// this file's language. The JSON name is shared with older manifests.
-	CompiledSymbolVersion int    `json:"compiled_symbol_version,omitempty"`
-	Hash                  string `json:"hash"`
-	ModTime               int64  `json:"mod_time"`
-	Size                  int64  `json:"size"`
+	CompiledSymbolVersion int `json:"compiled_symbol_version,omitempty"`
+	// EntryPointVersion records the per-language fast entry-point projection.
+	EntryPointVersion int    `json:"entry_point_version,omitempty"`
+	Hash              string `json:"hash"`
+	ModTime           int64  `json:"mod_time"`
+	Size              int64  `json:"size"`
 	// Gen is the content generation observed with Hash (NTFS ChangeTime,
 	// inode ctime elsewhere). GenOK false is a legacy entry, or a generation
 	// that could not be read: the next lookup hashes instead of trusting
@@ -294,6 +296,7 @@ func (c *FileCache) storeStamp(path string, info os.FileInfo, hash string, gen i
 	if prev, ok := c.Entries[path]; ok {
 		next.TestSymbols = prev.TestSymbols
 		next.CompiledSymbolVersion = prev.CompiledSymbolVersion
+		next.EntryPointVersion = prev.EntryPointVersion
 		if prev.Hash != hash || prev == next {
 			return
 		}
@@ -319,6 +322,17 @@ func (c *FileCache) markCompiledSymbols(path string, version int) {
 	entry := c.Entries[path]
 	if entry.CompiledSymbolVersion != version {
 		entry.CompiledSymbolVersion = version
+		c.Entries[path] = entry
+		c.Dirty = true
+	}
+}
+
+func (c *FileCache) markEntryPointProjection(path string, version int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.Entries[path]
+	if entry.EntryPointVersion != version {
+		entry.EntryPointVersion = version
 		c.Entries[path] = entry
 		c.Dirty = true
 	}
