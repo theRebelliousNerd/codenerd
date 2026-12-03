@@ -59,11 +59,9 @@ func (v *VirtualStore) getQueryGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
 		return nil, fmt.Errorf("query_graph %q: %w", qType, err)
 	}
 
-	// 4. Bind Result
-	// Result should be converted to Mangle AST
 	resTerm, err := goToMangleTerm(result)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query_graph %q: %w", qType, err)
 	}
 
 	// Return fact: query_graph(Type, Params, ResultVal)
@@ -92,7 +90,7 @@ func cleanMangleString(s string) string {
 	return s
 }
 
-// Helper to convert Go types to Mangle AST terms
+// goToMangleTerm converts graph results with an explicit Mangle representation.
 func goToMangleTerm(val any) (ast.BaseTerm, error) {
 	switch v := val.(type) {
 	case string:
@@ -117,6 +115,6 @@ func goToMangleTerm(val any) (ast.BaseTerm, error) {
 		}
 		return ast.List(list), nil
 	default:
-		return ast.String(fmt.Sprintf("%v", v)), nil
+		return nil, fmt.Errorf("unsupported result type %T", val)
 	}
 }
