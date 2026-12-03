@@ -3,6 +3,8 @@ package embedding
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -145,22 +147,95 @@ func TestEnsureModel_AutoPullsWhenMissing(t *testing.T) {
 	}
 }
 
-func TestEnsureModel_BootstrapDeadlineDoesNotPoisonLaterPull(t *testing.T) {
+func TestEnsureModel_BootstrapCancellationDoesNotPoisonLaterPull(t *testing.T) {
+	const model = "test-model"
 	var pullCalls atomic.Int32
+	started, stopped := make(chan struct{}), make(chan struct{})
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/tags":
 			_ = json.NewEncoder(w).Encode(ollamaTagsResponse{Models: nil})
 		case "/api/pull":
-			pullCalls.Add(1)
-			if pullCalls.Load() == 1 {
-				// Keep the first response beyond the bootstrap deadline. The
-				// client must return on its context, while the bounded sleep lets
-				// httptest.Server close deterministically on every platform.
-				time.Sleep(100 * time.Millisecond)
+			var req ollamaPullRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name != model || req.Stream {
+				t.Errorf("unexpected pull: %+v, decode error: %v", req, err)
+				http.Error(w, "unexpected pull", http.StatusBadRequest)
+				return
+			}
+			if pullCalls.Add(1) == 1 {
+				close(started)
+				select {
+				case <-r.Context().Done():
+					close(stopped)
+				case <-ctx.Done():
+					t.Error("server did not observe bootstrap cancellation")
+				}
 				return
 			}
 			_ = json.NewEncoder(w).Encode(ollamaPullStatus{Status: "success"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	engine, err := NewOllamaEngine(server.URL, model, 768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapCtx, cancelBootstrap := context.WithCancel(ctx)
+	defer cancelBootstrap()
+	result := make(chan error, 1)
+	go func() { result <- engine.EnsureModel(bootstrapCtx) }()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("bootstrap returned before its pull entered: %v", err)
+	case <-ctx.Done():
+		t.Fatal("bootstrap pull did not enter")
+	}
+	cancelBootstrap()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("bootstrap EnsureModel = %v, want context.Canceled", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("bootstrap EnsureModel did not return after cancellation")
+	}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("bootstrap pull handler did not observe cancellation")
+	}
+	if engine.modelReady || engine.pullAttempted {
+		t.Fatalf("canceled pull left ready=%t attempted=%t", engine.modelReady, engine.pullAttempted)
+	}
+
+	if err := engine.EnsureModel(ctx); err != nil {
+		t.Fatalf("EnsureModel retry: %v", err)
+	}
+	if !engine.modelReady || engine.Model() != model || pullCalls.Load() != 2 {
+		t.Fatalf("retry left ready=%t model=%q pulls=%d, want ready %q after exactly two pulls",
+			engine.modelReady, engine.Model(), pullCalls.Load(), model)
+	}
+	if err := engine.EnsureModel(ctx); err != nil || pullCalls.Load() != 2 {
+		t.Fatalf("ready-model reuse: error=%v pulls=%d, want two total pulls", err, pullCalls.Load())
+	}
+}
+
+func TestEnsureModel_TruncatedPullDoesNotMarkReady(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_ = json.NewEncoder(w).Encode(ollamaTagsResponse{Models: nil})
+		case "/api/pull":
+			// Send HTTP 200 and a partial body that cannot witness a
+			// completed download.
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, `{"status":"succ`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -171,23 +246,10 @@ func TestEnsureModel_BootstrapDeadlineDoesNotPoisonLaterPull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bootstrapCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := engine.EnsureModel(bootstrapCtx); err == nil {
-		t.Fatal("EnsureModel bootstrap call succeeded; want deadline failure")
-	}
-	if engine.pullAttempted {
-		t.Fatal("deadline-cancelled bootstrap pull permanently marked as attempted")
-	}
-
-	if err := engine.EnsureModel(context.Background()); err != nil {
-		t.Fatalf("EnsureModel retry after bootstrap deadline: %v", err)
-	}
-	if !engine.modelReady {
-		t.Fatal("retry did not mark model ready")
-	}
-	if pullCalls.Load() < 2 {
-		t.Fatalf("pull calls = %d, want retry after cancelled bootstrap pull", pullCalls.Load())
+	if err := engine.EnsureModel(ctx); !errors.Is(err, io.ErrUnexpectedEOF) || engine.modelReady {
+		t.Fatalf("truncated pull left error=%v ready=%t, want unexpected EOF and unavailable model", err, engine.modelReady)
 	}
 }
 

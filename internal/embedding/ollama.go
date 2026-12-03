@@ -577,7 +577,10 @@ func (e *OllamaEngine) pullModel(ctx context.Context, name string) error {
 		return fmt.Errorf("pull request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read pull response: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("pull status %d: %s", resp.StatusCode, truncateForLog(string(body), 300))
 	}
