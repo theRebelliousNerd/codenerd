@@ -4,7 +4,6 @@ package world
 
 import (
 	"codenerd/internal/core"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,10 +38,10 @@ func example() {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	// Verify we got some facts
@@ -101,10 +100,10 @@ func withNilBlock(x *int) int {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	var guardsReturn, guardsBlock int
@@ -158,10 +157,10 @@ func handleError(err error) {}
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	var errorReturn, errorBlock int
@@ -211,10 +210,10 @@ func usePointer(foo *Foo) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	var usesCount int
@@ -254,10 +253,10 @@ func processPtr(p *int) {}
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	var callArgCount int
@@ -281,76 +280,14 @@ func TestDataFlowExtractor_SkipsNonGoFiles(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow should not error on non-Go file: %v", err)
+		t.Fatalf("MapFile should not error on non-Go file: %v", err)
 	}
 
 	if len(facts) > 0 {
 		t.Error("Expected no facts for non-Go file")
-	}
-}
-
-func TestDataFlowExtractor_Directory(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	// Create a few test files
-	file1 := filepath.Join(tmpDir, "file1.go")
-	file2 := filepath.Join(tmpDir, "file2.go")
-	testFile := filepath.Join(tmpDir, "file1_test.go") // Should be skipped
-
-	code1 := `package test
-func foo() { x := 1; _ = x }
-`
-	code2 := `package test
-func bar() { y := 2; _ = y }
-`
-	testCode := `package test
-func TestFoo(t *testing.T) {}
-`
-
-	if err := os.WriteFile(file1, []byte(code1), 0644); err != nil {
-		t.Fatalf("Failed to write file1: %v", err)
-	}
-	if err := os.WriteFile(file2, []byte(code2), 0644); err != nil {
-		t.Fatalf("Failed to write file2: %v", err)
-	}
-	if err := os.WriteFile(testFile, []byte(testCode), 0644); err != nil {
-		t.Fatalf("Failed to write test file: %v", err)
-	}
-
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlowForDirectory(tmpDir)
-	if err != nil {
-		t.Fatalf("ExtractDataFlowForDirectory failed: %v", err)
-	}
-
-	// Should have facts from file1 and file2, but not from test file
-	if len(facts) == 0 {
-		t.Error("Expected facts from directory")
-	}
-
-	// Verify function_scope facts for both foo and bar
-	var hasFoo, hasBar bool
-	for _, fact := range facts {
-		if fact.Predicate == "function_scope" && len(fact.Args) >= 2 {
-			if funcName, ok := fact.Args[1].(core.MangleAtom); ok {
-				if string(funcName) == "/foo" {
-					hasFoo = true
-				}
-				if string(funcName) == "/bar" {
-					hasBar = true
-				}
-			}
-		}
-	}
-
-	if !hasFoo {
-		t.Error("Expected function_scope for foo")
-	}
-	if !hasBar {
-		t.Error("Expected function_scope for bar")
 	}
 }
 
@@ -374,10 +311,10 @@ func withEarlyReturn(x *int) int {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	var hasGuardDominates bool
@@ -397,7 +334,7 @@ func withEarlyReturn(x *int) int {
 }
 
 func TestDataFlowExtractor_RaceCondition(t *testing.T) {
-	// Verifies that ExtractDataFlow handles file modifications during execution gracefully.
+	// Verifies that Cartographer handles file modifications during execution gracefully.
 	// Since we are fixing it to read once (or rely on parser), this test ensures no crashes occur
 	// if the file is modified concurrently.
 
@@ -434,11 +371,11 @@ func foo() {
 		}
 	})
 
-	extractor := NewDataFlowExtractor()
+	extractor := newDataFlowTestCartographer(t)
 
 	// Run extraction multiple times
 	for range 100 {
-		_, err := extractor.ExtractDataFlow(testFile)
+		_, err := extractor.MapFile(testFile)
 		// We expect either success or a parse error (if we caught it mid-write),
 		// but NOT a panic or inconsistency error related to line numbers.
 		if err != nil {
@@ -479,11 +416,11 @@ func TestDataFlowExtractor_DeepNesting(t *testing.T) {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
+	extractor := newDataFlowTestCartographer(t)
 	// This should not panic
-	facts, err := extractor.ExtractDataFlow(testFile)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed on deep recursion: %v", err)
+		t.Fatalf("MapFile failed on deep recursion: %v", err)
 	}
 
 	// We expect at least one fact (assignment x := 0)
@@ -492,21 +429,14 @@ func TestDataFlowExtractor_DeepNesting(t *testing.T) {
 	}
 }
 
-func TestNewDataFlowExtractor(t *testing.T) {
-	extractor := NewDataFlowExtractor()
-	if extractor == nil {
-		t.Fatal("Expected NewDataFlowExtractor() to return non-nil DataFlowExtractor")
-	}
-}
-
 func TestDataFlowExtractor_NullUndefinedEmpty(t *testing.T) {
-	extractor := NewDataFlowExtractor()
+	extractor := newDataFlowTestCartographer(t)
 	tmpDir := t.TempDir()
 
 	t.Run("Empty File 0 bytes", func(t *testing.T) {
 		emptyFile := filepath.Join(tmpDir, "empty.go")
 		_ = os.WriteFile(emptyFile, []byte(""), 0644)
-		facts, err := extractor.ExtractDataFlow(emptyFile)
+		facts, err := extractor.MapFile(emptyFile)
 		if err == nil {
 			t.Error("Expected parsing error for completely empty file")
 		}
@@ -518,19 +448,7 @@ func TestDataFlowExtractor_NullUndefinedEmpty(t *testing.T) {
 	t.Run("Only Package Declaration", func(t *testing.T) {
 		pkgFile := filepath.Join(tmpDir, "pkg.go")
 		_ = os.WriteFile(pkgFile, []byte("package main\n"), 0644)
-		facts, err := extractor.ExtractDataFlow(pkgFile)
-		if err != nil {
-			t.Errorf("Unexpected error: %v", err)
-		}
-		if len(facts) > 0 {
-			t.Errorf("Expected 0 facts, got %d", len(facts))
-		}
-	})
-
-	t.Run("Empty Directory", func(t *testing.T) {
-		emptyDir := filepath.Join(tmpDir, "emptydir")
-		_ = os.Mkdir(emptyDir, 0755)
-		facts, err := extractor.ExtractDataFlowForDirectory(emptyDir)
+		facts, err := extractor.MapFile(pkgFile)
 		if err != nil {
 			t.Errorf("Unexpected error: %v", err)
 		}
@@ -548,7 +466,7 @@ func TestDataFlowExtractor_NullUndefinedEmpty(t *testing.T) {
 			}
 		}`
 		_ = os.WriteFile(testFile, []byte(testCode), 0644)
-		facts, _ := extractor.ExtractDataFlow(testFile)
+		facts, _ := extractor.MapFile(testFile)
 
 		hasGuard := false
 		for _, f := range facts {
@@ -565,7 +483,7 @@ func TestDataFlowExtractor_NullUndefinedEmpty(t *testing.T) {
 }
 
 func TestDataFlowExtractor_TypeCoercion(t *testing.T) {
-	extractor := NewDataFlowExtractor()
+	extractor := newDataFlowTestCartographer(t)
 	tmpDir := t.TempDir()
 
 	testFile := filepath.Join(tmpDir, "coercion.go")
@@ -590,7 +508,7 @@ func TestDataFlowExtractor_TypeCoercion(t *testing.T) {
 		}
 	}`
 	_ = os.WriteFile(testFile, []byte(testCode), 0644)
-	facts, _ := extractor.ExtractDataFlow(testFile)
+	facts, _ := extractor.MapFile(testFile)
 
 	var hasOkBoolean, hasArrayIndex, hasNestedSelector bool
 	for _, f := range facts {
@@ -621,49 +539,38 @@ func TestDataFlowExtractor_TypeCoercion(t *testing.T) {
 }
 
 func TestDataFlowExtractor_UserRequestExtremes(t *testing.T) {
-	extractor := NewDataFlowExtractor()
+	extractor := newDataFlowTestCartographer(t)
 	tmpDir := t.TempDir()
 
 	t.Run("Massive File (OOM Protection)", func(t *testing.T) {
 		massiveFile := filepath.Join(tmpDir, "massive.go")
-		// Create a file > 5MB
-		f, _ := os.Create(massiveFile)
-		f.WriteString("package test\n")
-		// Write 6MB of comments to exceed the 5MB limit
-		chunk := strings.Repeat("// A very long comment line that does nothing\n", 1000) // ~44KB
-		for range 150 {
-			f.WriteString(chunk)
+		line := "// Padding keeps the source valid and above the flow analysis limit.\n"
+		source := "package test\nfunc sample() { x := 1; _ = x }\n" +
+			strings.Repeat(line, maxGoDataFlowBytes/len(line)+1)
+		if err := os.WriteFile(massiveFile, []byte(source), 0600); err != nil {
+			t.Fatal(err)
 		}
-		f.Close()
 
-		facts, err := extractor.ExtractDataFlow(massiveFile)
+		facts, err := extractor.MapFile(massiveFile)
 		if err != nil {
 			t.Errorf("Unexpected error: %v", err)
 		}
-		if len(facts) > 0 {
-			t.Errorf("Expected huge file to be skipped, returning 0 facts")
+		hasDefinition := false
+		for _, fact := range facts {
+			if fact.Predicate == "assigns" {
+				t.Errorf("oversize file returned data flow: %v", fact)
+			}
+			hasDefinition = hasDefinition || fact.Predicate == "code_defines"
+		}
+		if !hasDefinition {
+			t.Error("oversize file lost its structural definition")
 		}
 	})
 
-	t.Run("Massive Directory", func(t *testing.T) {
-		massiveDir := filepath.Join(tmpDir, "massivedir")
-		_ = os.Mkdir(massiveDir, 0755)
-
-		// Create 10001 empty/small files to exceed the 10000 file limit
-		// Note: Creating 10001 real files in a test can be slow, so we just
-		// verify the logic using a subset or trust the limit implementation.
-		// Instead of actual files, we just test the ExtractDataFlowForDirectory handles many files.
-		for i := range 50 {
-			_ = os.WriteFile(filepath.Join(massiveDir, fmt.Sprintf("f%d.go", i)), []byte("package test\n"), 0644)
-		}
-
-		_, err := extractor.ExtractDataFlowForDirectory(massiveDir)
-		_ = err // this path exercises the call; the error is not the subject
-	})
 }
 
 func TestDataFlowExtractor_Concurrency(t *testing.T) {
-	extractor := NewDataFlowExtractor()
+	extractor := newDataFlowTestCartographer(t)
 	tmpDir := t.TempDir()
 
 	testFile := filepath.Join(tmpDir, "concurrent.go")
@@ -677,7 +584,7 @@ func TestDataFlowExtractor_Concurrency(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 50 {
 		wg.Go(func() {
-			facts, err := extractor.ExtractDataFlow(testFile)
+			facts, err := extractor.MapFile(testFile)
 			if err != nil {
 				t.Errorf("Unexpected error: %v", err)
 			}
@@ -736,10 +643,10 @@ func processData(data []byte) {}
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
-	extractor := NewDataFlowExtractor()
-	facts, err := extractor.ExtractDataFlow(testFile)
+	extractor := newDataFlowTestCartographer(t)
+	facts, err := extractor.MapFile(testFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	count := make(map[string]int)
@@ -757,4 +664,11 @@ func processData(data []byte) {}
 	if count["function_scope"] < 2 {
 		t.Errorf("Expected at least 2 function scope facts (LoadConfig and processData), got %d", count["function_scope"])
 	}
+}
+
+func newDataFlowTestCartographer(t *testing.T) *Cartographer {
+	t.Helper()
+	c := NewCartographer()
+	t.Cleanup(c.Close)
+	return c
 }

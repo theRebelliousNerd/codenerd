@@ -42,10 +42,9 @@ def process_data(data):
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.extractPython(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
 		t.Fatalf("extractPython failed: %v", err)
 	}
@@ -116,10 +115,9 @@ def test_assign():
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.extractPython(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
 		t.Fatalf("extractPython failed: %v", err)
 	}
@@ -162,10 +160,9 @@ def test_none_comp(x, y):
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.extractPython(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
 		t.Fatalf("extractPython failed: %v", err)
 	}

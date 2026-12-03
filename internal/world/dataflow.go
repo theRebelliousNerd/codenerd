@@ -3,78 +3,16 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
-	"codenerd/internal/workspace"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 )
-
-// DataFlowExtractor uses scope-range analysis (program slicing heuristics) to extract
-// data flow facts from Go source code. This is NOT a full control flow graph analysis;
-// instead, it uses simpler scope-range heuristics that are sufficient for Mangle's
-// needs while avoiding compiler-frontend complexity.
-//
-// The extractor emits facts for:
-//   - Variable assignments with type classification (nullable, error)
-//   - Guard conditions (nil checks, error checks)
-//   - Variable uses (dereferences, method calls)
-//   - Function call arguments
-//   - Same-scope relationships for dominance analysis
-type DataFlowExtractor struct {
-}
 
 const maxGoDataFlowBytes = 5 * 1024 * 1024
 
-func NewDataFlowExtractor() *DataFlowExtractor {
-	logging.WorldDebug("Creating new DataFlowExtractor")
-	return &DataFlowExtractor{}
-}
-
-// ExtractDataFlow parses a Go file and extracts data flow facts using program slicing.
-// Returns facts for assignments, guards, uses, and call arguments.
-func (d *DataFlowExtractor) ExtractDataFlow(path string) ([]core.Fact, error) {
-	start := time.Now()
-	logging.WorldDebug("DataFlowExtractor: analyzing file: %s", filepath.Base(path))
-
-	if !strings.HasSuffix(path, ".go") {
-		logging.WorldDebug("DataFlowExtractor: skipping non-Go file: %s", filepath.Base(path))
-		return nil, nil
-	}
-
-	info, statErr := os.Stat(path)
-	if statErr != nil {
-		return nil, fmt.Errorf("failed to stat file %s: %w", path, statErr)
-	}
-	if info.Size() > maxGoDataFlowBytes {
-		logging.Get(logging.CategoryWorld).Warn("DataFlowExtractor: skipping huge file: %s (%d bytes)", path, info.Size())
-		return nil, nil
-	}
-
-	// Single read to protect against TOCTOU race conditions
-	contentBytes, readErr := os.ReadFile(path)
-	if readErr != nil {
-		return nil, fmt.Errorf("failed to read file %s: %w", path, readErr)
-	}
-
-	// Parse with full AST (need bodies for data flow analysis)
-	fset := token.NewFileSet()
-	node, err := parser.ParseFile(fset, path, contentBytes, parser.ParseComments|parser.SkipObjectResolution)
-	if err != nil {
-		logging.Get(logging.CategoryWorld).Error("DataFlowExtractor: parse failed: %s - %v", path, err)
-		return nil, fmt.Errorf("failed to parse file %s: %w", path, err)
-	}
-
-	facts := extractGoDataFlow(path, fset, node)
-	logging.WorldDebug("DataFlowExtractor: analyzed %s - %d facts in %v",
-		filepath.Base(path), len(facts), time.Since(start))
-	return facts, nil
-}
-
+// extractGoDataFlow derives local assignments, guards, and uses from the same
+// AST used for structural mapping.
 func extractGoDataFlow(path string, fset *token.FileSet, node *ast.File) []core.Fact {
 	var facts []core.Fact
 	ctx := &extractionContext{
@@ -601,66 +539,4 @@ func (ctx *extractionContext) extractCallArgs(call *ast.CallExpr) {
 			},
 		})
 	}
-}
-
-// ExtractDataFlowForDirectory extracts data flow facts from all Go files in a directory.
-func (d *DataFlowExtractor) ExtractDataFlowForDirectory(dir string) ([]core.Fact, error) {
-	start := time.Now()
-	logging.World("DataFlowExtractor: analyzing directory: %s", dir)
-
-	var allFacts []core.Fact
-	fileCount := 0
-	errorCount := 0
-
-	mem, memErr := workspace.For(dir)
-	if memErr != nil {
-		return nil, memErr
-	}
-	if err := mem.Refresh(); err != nil {
-		return nil, err
-	}
-
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil // Skip errors, continue walking
-		}
-
-		if info.IsDir() && fileCount >= 10000 {
-			logging.Get(logging.CategoryWorld).Warn("DataFlowExtractor: directory limit reached, stopping")
-			return filepath.SkipDir
-		}
-		member, admErr := mem.Admit(path, info.IsDir())
-		if admErr != nil {
-			return admErr
-		}
-		if !member || info.IsDir() {
-			return nil
-		}
-
-		// Only process Go files (skip test files for now)
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-
-		facts, extractErr := d.ExtractDataFlow(path)
-		if extractErr != nil {
-			logging.Get(logging.CategoryWorld).Warn("DataFlowExtractor: skipping %s: %v",
-				filepath.Base(path), extractErr)
-			errorCount++
-			return nil
-		}
-
-		allFacts = append(allFacts, facts...)
-		fileCount++
-		return nil
-	})
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to walk directory %s: %w", dir, err)
-	}
-
-	logging.World("DataFlowExtractor: analyzed %d files (%d errors), %d total facts in %v",
-		fileCount, errorCount, len(allFacts), time.Since(start))
-
-	return allFacts, nil
 }

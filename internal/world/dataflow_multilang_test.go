@@ -85,12 +85,11 @@ def unsafe_access(data):
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.ExtractDataFlow(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	// Verify we got facts
@@ -164,12 +163,11 @@ function unsafeAccess(data: any): string {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.ExtractDataFlow(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	if len(facts) == 0 {
@@ -221,12 +219,11 @@ function processData(input) {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.ExtractDataFlow(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	if len(facts) == 0 {
@@ -275,12 +272,11 @@ fn with_result(input: &str) -> Result<String, Error> {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.ExtractDataFlow(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	if len(facts) == 0 {
@@ -312,12 +308,11 @@ func TestMultiLangDataFlowExtractor_UnsupportedLanguage(t *testing.T) {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.ExtractDataFlow(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow should not error for unsupported: %v", err)
+		t.Fatalf("MapFile should not error for unsupported: %v", err)
 	}
 
 	if len(facts) > 0 {
@@ -343,12 +338,11 @@ func example() {
 		t.Fatalf("Failed to write temp file: %v", err)
 	}
 
-	extractor := NewMultiLangDataFlowExtractor()
-	defer extractor.Close()
+	extractor := newDataFlowTestCartographer(t)
 
-	facts, err := extractor.ExtractDataFlow(tmpFile)
+	facts, err := extractor.MapFile(tmpFile)
 	if err != nil {
-		t.Fatalf("ExtractDataFlow failed: %v", err)
+		t.Fatalf("MapFile failed: %v", err)
 	}
 
 	if len(facts) == 0 {
@@ -412,11 +406,5 @@ func TestCartographer_IsLanguageSupported(t *testing.T) {
 				t.Errorf("IsLanguageSupported(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
-	}
-}
-func TestNewMultiLangDataFlowExtractor(t *testing.T) {
-	extractor := NewMultiLangDataFlowExtractor()
-	if extractor == nil {
-		t.Fatal("NewMultiLangDataFlowExtractor returned nil")
 	}
 }

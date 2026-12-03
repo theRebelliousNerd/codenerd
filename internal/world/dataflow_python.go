@@ -2,48 +2,16 @@ package world
 
 import (
 	"codenerd/internal/core"
-	"codenerd/internal/logging"
 	"codenerd/internal/world/codemodel"
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
 	sitter "github.com/smacker/go-tree-sitter"
-	"github.com/smacker/go-tree-sitter/python"
 )
 
 // =========================================================================
 // Python Data Flow Extraction
 // =========================================================================
-
-// extractPython extracts data flow facts from Python code using Tree-sitter.
-// Detects: None checks, exception handling, variable assignments, uses.
-func (m *MultiLangDataFlowExtractor) extractPython(path string) ([]core.Fact, error) {
-	start := time.Now()
-
-	content, err := os.ReadFile(path)
-	if err != nil {
-		logging.Get(logging.CategoryWorld).Error("MultiLang: failed to read Python file: %s - %v", path, err)
-		return nil, fmt.Errorf("failed to read file %s: %w", path, err)
-	}
-
-	m.pythonParser.SetLanguage(python.GetLanguage())
-	tree, err := m.pythonParser.ParseCtx(context.Background(), nil, content)
-	if err != nil {
-		logging.Get(logging.CategoryWorld).Error("MultiLang: Python parse failed: %s - %v", path, err)
-		return nil, err
-	}
-	defer tree.Close()
-
-	facts := extractPythonDataFlow(path, content, tree.RootNode())
-	logging.WorldDebug("MultiLangDataFlowExtractor: Python %s - %d facts in %v",
-		filepath.Base(path), len(facts), time.Since(start))
-
-	return facts, nil
-}
 
 func extractPythonDataFlow(path string, content []byte, root *sitter.Node) []core.Fact {
 	ctx := &pythonExtractionCtx{

@@ -2,45 +2,15 @@ package world
 
 import (
 	"codenerd/internal/core"
-	"codenerd/internal/logging"
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
 	sitter "github.com/smacker/go-tree-sitter"
-	"github.com/smacker/go-tree-sitter/rust"
 )
 
 // =========================================================================
 // Rust Data Flow Extraction
 // =========================================================================
-
-// extractRust extracts data flow facts from Rust code.
-// Detects: Option/Result types, match patterns, ? operator, uses.
-func (m *MultiLangDataFlowExtractor) extractRust(path string) ([]core.Fact, error) {
-	start := time.Now()
-
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read file %s: %w", path, err)
-	}
-
-	m.rustParser.SetLanguage(rust.GetLanguage())
-	tree, err := m.rustParser.ParseCtx(context.Background(), nil, content)
-	if err != nil {
-		return nil, err
-	}
-	defer tree.Close()
-
-	facts := extractRustDataFlow(path, content, tree.RootNode())
-	logging.WorldDebug("MultiLangDataFlowExtractor: Rust %s - %d facts in %v",
-		filepath.Base(path), len(facts), time.Since(start))
-
-	return facts, nil
-}
 
 func extractRustDataFlow(path string, content []byte, root *sitter.Node) []core.Fact {
 	ctx := &rustExtractionCtx{

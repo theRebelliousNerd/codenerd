@@ -2,44 +2,15 @@ package world
 
 import (
 	"codenerd/internal/core"
-	"codenerd/internal/logging"
-	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
 	sitter "github.com/smacker/go-tree-sitter"
-	"github.com/smacker/go-tree-sitter/javascript"
 )
 
 // =========================================================================
 // JavaScript/TypeScript Data Flow Extraction
 // =========================================================================
-
-// extractJavaScript extracts data flow facts from JavaScript code.
-func (m *MultiLangDataFlowExtractor) extractJavaScript(path string) ([]core.Fact, error) {
-	start := time.Now()
-
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read file %s: %w", path, err)
-	}
-
-	m.jsParser.SetLanguage(javascript.GetLanguage())
-	tree, err := m.jsParser.ParseCtx(context.Background(), nil, content)
-	if err != nil {
-		return nil, err
-	}
-	defer tree.Close()
-
-	facts := extractJavaScriptDataFlow(path, content, tree.RootNode())
-	logging.WorldDebug("MultiLangDataFlowExtractor: JavaScript %s - %d facts in %v",
-		filepath.Base(path), len(facts), time.Since(start))
-
-	return facts, nil
-}
 
 func extractJavaScriptDataFlow(path string, content []byte, root *sitter.Node) []core.Fact {
 	ctx := &jsExtractionCtx{
@@ -51,29 +22,6 @@ func extractJavaScriptDataFlow(path string, content []byte, root *sitter.Node) [
 	ctx.walk(root)
 
 	return ctx.facts
-}
-
-// extractTypeScript extracts data flow facts from TypeScript code.
-func (m *MultiLangDataFlowExtractor) extractTypeScript(path string) ([]core.Fact, error) {
-	start := time.Now()
-
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read file %s: %w", path, err)
-	}
-
-	m.tsParser.SetLanguage(typeScriptGrammar(path))
-	tree, err := m.tsParser.ParseCtx(context.Background(), nil, content)
-	if err != nil {
-		return nil, err
-	}
-	defer tree.Close()
-
-	facts := extractJavaScriptDataFlow(path, content, tree.RootNode())
-	logging.WorldDebug("MultiLangDataFlowExtractor: TypeScript %s - %d facts in %v",
-		filepath.Base(path), len(facts), time.Since(start))
-
-	return facts, nil
 }
 
 type jsExtractionCtx struct {

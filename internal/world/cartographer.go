@@ -23,7 +23,7 @@ import (
 // - code_calls(Caller, Callee)
 // - code_implements(Struct, Interface)
 //
-// Data flow facts (via MultiLangDataFlowExtractor):
+// Data flow facts from the mapped syntax tree:
 // - assigns(Var, TypeClass, File, Line)
 // - guards_return(Var, GuardType, File, Line)
 // - guards_block(Var, GuardType, File, StartLine, EndLine)

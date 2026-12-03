@@ -67,9 +67,8 @@ func TestRustTryOperator_KeepsWholeCallAndIdentifierSpelling(t *testing.T) {
 	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ex := NewMultiLangDataFlowExtractor()
-	defer ex.Close()
-	facts, err := ex.ExtractDataFlow(path)
+	ex := newDataFlowTestCartographer(t)
+	facts, err := ex.MapFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
