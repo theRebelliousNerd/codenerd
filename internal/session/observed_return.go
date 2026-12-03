@@ -84,9 +84,7 @@ func observedReturn(agent, task string, res *ExecutionResult) observation.Return
 	}
 	out.Untested = append(out.Untested, res.UntestedPaths...)
 
-	// WrittenPaths is the write set of successful mutations, which is what
-	// "changed artifacts" means when it is a fact rather than a claim.
-	out.Changed = append(out.Changed, res.WrittenPaths...)
+	out.Changed = observedChangedPaths(res)
 	out.Effects = projectReceipts(res.ToolReceipts)
 
 	if res.BuildCheck.Ran || res.BuildCheck.OK || res.BuildCheck.Output != "" || res.BuildCheck.Outcome != "" {
@@ -154,6 +152,32 @@ func observedReturn(agent, task string, res *ExecutionResult) observation.Return
 		}
 	}
 	return out
+}
+
+// observedChangedPaths preserves write-set order, including paths from writers
+// with no per-file observation. When receipts describe a path, only an observed
+// change can count it. A later unreadable observation cannot erase a previous
+// change. The operational write set still includes targets requiring recovery.
+func observedChangedPaths(res *ExecutionResult) []string {
+	if len(res.WrittenPaths) == 0 || len(res.ToolReceipts) == 0 && len(res.unchangedWriteTargets) == 0 {
+		return append([]string(nil), res.WrittenPaths...)
+	}
+	observed := make(map[string]bool, len(res.unchangedWriteTargets))
+	for path := range res.unchangedWriteTargets {
+		observed[path] = false
+	}
+	for _, r := range res.ToolReceipts {
+		for _, eff := range r.Effects {
+			observed[eff.Path] = observed[eff.Path] || eff.State == EffectChanged
+		}
+	}
+	var paths []string
+	for _, path := range res.WrittenPaths {
+		if changed, seen := observed[path]; !seen || changed {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // firstLine is the one line of a verification's output worth carrying into a

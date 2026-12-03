@@ -271,8 +271,14 @@ func (e *Executor) settleToolEffects(ctx context.Context, call types.ToolCall, t
 		}
 	}
 	if !changed {
-		// A completed write that left the bytes as they were: in the write
-		// set as before, and nothing for a receipt to say.
+		// Keep the operational write set. The parent needs to distinguish
+		// these observed no-ops from paths reported through other writers.
+		for _, eff := range receipt.Effects {
+			if result.unchangedWriteTargets == nil {
+				result.unchangedWriteTargets = make(map[string]struct{})
+			}
+			result.unchangedWriteTargets[eff.Path] = struct{}{}
+		}
 		return out
 	}
 

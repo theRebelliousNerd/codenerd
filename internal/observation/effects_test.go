@@ -120,3 +120,36 @@ func TestUnsettled_WhenReasonBlank_ShouldFallBackToValidation(t *testing.T) {
 		t.Fatalf("blank reason should fall back to validation, got %q", got)
 	}
 }
+
+func TestEffectProjectionDistinguishesUnreadablePathsAndClosure(t *testing.T) {
+	e := rejectedReceipt()
+	e.Effects = append(e.Effects, ResourceEffect{Path: "pending.json", State: "unknown"})
+	e.Closure = &EffectClosure{State: ClosureOwed, Recovery: "/reconcile", Current: []string{"pending.json"}}
+	assertUnknown := func(t *testing.T, needle string) {
+		t.Helper()
+		r := Return{Output: "checked files", Effects: []EffectReceipt{e}}
+		for _, text := range []string{ProjectReturn(r, ReturnLimits{}).Text(""), r.PartialState()} {
+			if !strings.Contains(text, "pending.json") || !strings.Contains(text, needle) || strings.Contains(text, "changed pending.json") {
+				t.Errorf("unreadable path was reported incorrectly: %s", text)
+			}
+		}
+	}
+	assertUnknown(t, "unknown")
+	if strings.Contains(e.Unsettled(), "cfg.json") {
+		t.Errorf("superseded path still listed: %s", e.Unsettled())
+	}
+	for _, state := range []string{ClosureUnknown, "", "future_state"} {
+		t.Run("closure_"+state, func(t *testing.T) {
+			e.Closure = &EffectClosure{State: state}
+			assertUnknown(t, "could not be read")
+			if !strings.Contains(e.Unsettled(), "changed cfg.json") {
+				t.Errorf("lost observed change: %s", e.Unsettled())
+			}
+		})
+	}
+	t.Run("unreadable without a recovery", func(t *testing.T) {
+		e.Closure = nil
+		e.Recovery = ""
+		assertUnknown(t, "unknown")
+	})
+}

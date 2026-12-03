@@ -2,6 +2,7 @@ package observation
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -78,26 +79,30 @@ type ResourceEffect struct {
 // and names only the paths still current; a closure that could not be read is
 // said, never taken for settled. Without one, the call-time recovery stands.
 func (e EffectReceipt) Unsettled() string {
-	recovery := e.Recovery
-	var paths []string
-	for _, eff := range e.Effects {
-		if eff.State != "unchanged" {
-			paths = append(paths, eff.Path)
-		}
+	closure := e.Closure
+	if closure != nil && (closure.State == ClosureSettled || closure.State == ClosureSuperseded) {
+		return ""
 	}
-	if c := e.Closure; c != nil {
-		switch c.State {
-		case ClosureOwed:
-			recovery, paths = c.Recovery, c.Current
-		case ClosureUnknown:
-			return fmt.Sprintf("%s (%s) changed %s; validation %s; what it owes at the turn's close could not be read (owed %q when it returned)",
-				e.Tool, e.Call, strings.Join(paths, ", "), e.Validation, e.Recovery)
-		default:
-			return ""
-		}
+	if closure == nil && e.Recovery == "" && !slices.ContainsFunc(e.Effects, func(eff ResourceEffect) bool {
+		return eff.State != "changed" && eff.State != "unchanged"
+	}) {
+		return ""
+	}
+	recovery := e.Recovery
+	var current []string
+	if closure != nil && closure.State == ClosureOwed {
+		recovery, current = closure.Recovery, closure.Current
+	}
+	paths := e.describeEffectPaths(current, closure != nil && closure.State == ClosureOwed)
+	if closure != nil && closure.State != ClosureOwed {
+		return fmt.Sprintf("%s (%s) %s; validation %s; what it owes at the turn's close could not be read (owed %q when it returned)",
+			e.Tool, e.Call, paths, e.Validation, e.Recovery)
 	}
 	if recovery == "" {
-		return ""
+		if closure != nil {
+			return fmt.Sprintf("%s (%s) %s. The closing receipt records an obligation without a recovery action.", e.Tool, e.Call, paths)
+		}
+		return fmt.Sprintf("%s (%s) %s", e.Tool, e.Call, paths)
 	}
 	why := strings.TrimSpace(e.Reason)
 	if why == "" {
@@ -106,8 +111,52 @@ func (e EffectReceipt) Unsettled() string {
 	if e.HandlerError != "" {
 		why = strings.TrimSpace(why + "; handler failed: " + e.HandlerError)
 	}
-	return fmt.Sprintf("%s (%s) changed %s; validation %s (%s); owed recovery %s",
-		e.Tool, e.Call, strings.Join(paths, ", "), e.Validation, why, recovery)
+	return fmt.Sprintf("%s (%s) %s; validation %s (%s); owed recovery %s",
+		e.Tool, e.Call, paths, e.Validation, why, recovery)
+}
+
+// A current path can have an unreadable before or after identity. Policy can
+// require reconciliation without establishing that its contents changed.
+func (e EffectReceipt) describeEffectPaths(current []string, onlyCurrent bool) string {
+	var changed, unknown []string
+	add := func(path, state string) {
+		switch state {
+		case "changed":
+			changed = append(changed, path)
+		case "unchanged":
+		default:
+			unknown = append(unknown, path)
+		}
+	}
+	if onlyCurrent {
+		states := make(map[string]string, len(e.Effects))
+		for _, eff := range e.Effects {
+			states[eff.Path] = eff.State
+		}
+		for _, path := range current {
+			add(path, states[path])
+		}
+	} else {
+		for _, eff := range e.Effects {
+			add(eff.Path, eff.State)
+		}
+	}
+	var text string
+	if len(changed) != 0 {
+		text = "changed " + strings.Join(changed, ", ")
+	}
+	if len(unknown) != 0 {
+		if text != "" {
+			text += " and has an "
+		} else {
+			text = "has an "
+		}
+		text += "unknown effect on " + strings.Join(unknown, ", ")
+	}
+	if text == "" {
+		text = "has no measured change to report"
+	}
+	return text
 }
 
 // unsettledEffects lists the receipts a parent cannot treat as measured.

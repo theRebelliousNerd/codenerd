@@ -1030,6 +1030,9 @@ type ExecutionResult struct {
 	// ToolReceipts is each effectful call's receipt: what it changed and
 	// what its validation established, in call order.
 	ToolReceipts []ToolEffectReceipt
+	// Measured no-ops have no receipt. Remember their paths so that an
+	// operational write target does not become a claimed content change.
+	unchangedWriteTargets map[string]struct{}
 	// Raw generated-bridge outcomes are caller-visible through an explicit
 	// accessor, separate from recognized-write receipts and acceptance.
 	generatedToolReceipts []types.GeneratedToolReceipt
