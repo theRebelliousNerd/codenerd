@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -162,5 +163,65 @@ func TestCheckKBReportUsesOneSQLiteRevision(t *testing.T) {
 	}
 	if hasSourceGap(report) || report.AtomsBySource["godoc"] != 1 || len(report.Outcomes) != 1 || report.Outcomes[0].Status != "acquired" {
 		t.Fatalf("report after update = %+v", report)
+	}
+}
+
+func TestCheckKBReadsLiteralShardDatabaseNames(t *testing.T) {
+	ws := t.TempDir()
+	dir := filepath.Join(ws, ".nerd", "shards")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"release#100%20_knowledge.db"}
+	if runtime.GOOS != "windows" {
+		names = append(names, "literal?name_knowledge.db")
+	}
+	for _, name := range names {
+		// Create an ordinary SQLite file first. Rename it once closed so the
+		// writer cannot interpret the fixture's target as SQLite URI syntax.
+		plain := filepath.Join(dir, "fixture.db")
+		db, err := sql.Open("sqlite3", plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, execErr := db.Exec(`CREATE TABLE knowledge_atoms (concept TEXT, content TEXT, source TEXT);
+			INSERT INTO knowledge_atoms VALUES ('topic', 'source-backed body', 'repo/fixture')`)
+		closeErr := db.Close()
+		if execErr != nil {
+			t.Fatal(execErr)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err := os.Rename(plain, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	previousWorkspace := workspace
+	workspace = ws
+	t.Cleanup(func() { workspace = previousWorkspace })
+	cmd := *checkKBCmd
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	// The fixture omits unrelated tables, so the command should report gaps
+	// while still printing the real knowledge read from each literal path.
+	if err := cmd.RunE(&cmd, nil); err == nil || !strings.Contains(err.Error(), "knowledge-base gap(s)") {
+		t.Errorf("expected the fixture's audit gaps, got %v\n%s", err, output.String())
+	}
+	for _, name := range names {
+		if !strings.Contains(output.String(), name+": ") {
+			t.Fatalf("literal database %q not reported:\n%s", name, output.String())
+		}
+	}
+	if got := strings.Count(output.String(), "knowledge: repo 1"); got != len(names) {
+		t.Errorf("read %d of %d expected databases:\n%s", got, len(names), output.String())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(names) {
+		t.Fatalf("read-only audit changed shard directory contents: %v", entries)
 	}
 }

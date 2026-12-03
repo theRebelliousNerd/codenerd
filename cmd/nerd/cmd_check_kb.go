@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -65,9 +66,17 @@ func auditShardKBs(ctx context.Context, workspace string) (map[string]kbReport, 
 	}
 	out := make(map[string]kbReport, len(paths))
 	for _, path := range paths {
-		// A read-only audit: the read-only pragma profile, like every other
-		// SQLite open (the open-site guard in internal/store).
-		db, err := sqlpragmas.OpenWithPragmas("sqlite3", "file:"+path+"?mode=ro", sqlpragmas.ProfileReadOnly)
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve knowledge database %s: %w", path, err)
+		}
+		uriPath := filepath.ToSlash(absolute)
+		if !strings.HasPrefix(uriPath, "/") {
+			uriPath = "/" + uriPath // SQLite file URIs use /C:/... for drive paths.
+		}
+		// Keep literal path characters out of the URI's query options.
+		uri := url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}
+		db, err := sqlpragmas.OpenWithPragmas("sqlite3", uri.String(), sqlpragmas.ProfileReadOnly)
 		if err != nil {
 			return nil, fmt.Errorf("open %s: %w", path, err)
 		}
