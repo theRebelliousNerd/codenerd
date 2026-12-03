@@ -784,10 +784,11 @@ func TestVirtualStoreGraph(t *testing.T) {
 	}
 
 	// 4. QueryGraph errors
-	mockGQ.err = errors.New("query failed")
+	cause := errors.New("query failed")
+	mockGQ.err = cause
 	atoms, err = vs.Get(getQueryAtom("query_graph", "dependencies", "arg_val", "?Res"))
-	if err != nil || len(atoms) != 0 {
-		t.Errorf("expected 0 atoms and no error propagated on query failure, got %d, %v", len(atoms), err)
+	if !errors.Is(err, cause) || len(atoms) != 0 {
+		t.Errorf("expected no atoms and the adapter error, got %d, %v", len(atoms), err)
 	}
 
 	// 5. Malformed args length

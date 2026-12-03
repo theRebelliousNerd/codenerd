@@ -4,8 +4,10 @@ package e2e_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"codenerd/internal/core"
+	"codenerd/internal/store"
 	"codenerd/internal/types"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 // mockGraphQuery is a programmable mock that simulates types.GraphQuery.
@@ -497,26 +502,19 @@ func TestE2E_VirtualStore_GraphQuery_Temporal_SynchronousHang(t *testing.T) {
 	}
 }
 
-// TestE2E_VirtualStore_GraphQuery_Temporal_AdapterTimeout verifies how the system
-// behaves if the graph adapter returns an explicit timeout error.
 func TestE2E_VirtualStore_GraphQuery_Temporal_AdapterTimeout(t *testing.T) {
 	t.Parallel()
-	kernel, _ := core.NewRealKernel()
-	vs := core.NewVirtualStore(nil)
-
-	mock := &mockGraphQuery{
-		err: context.DeadlineExceeded,
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	vs.SetGraphQuery(mock)
+	vs := core.NewVirtualStore(nil)
+	vs.SetGraphQuery(&mockGraphQuery{err: context.DeadlineExceeded})
 	kernel.SetVirtualStore(vs)
 
-	answers, _ := kernel.Query(`query_graph("test", "A", R)`)
-
-	// VirtualStore swallows the error (logs it) and returns nil, nil.
-	// Mangle sees this as 0 facts yielded.
-	if len(answers) != 0 {
-		t.Errorf("Expected 0 answers when adapter times out, got %d", len(answers))
-	}
+	assertGraphQueryError(t, kernel, `query_graph("links", "A", R)`, func(err error) bool {
+		return errors.Is(err, context.DeadlineExceeded)
+	})
 }
 
 // QueryContext can reject a canceled caller before dispatch. Once a graph
@@ -648,30 +646,128 @@ func TestE2E_VirtualStore_GraphQuery_Cascade_AdapterPanic(t *testing.T) {
 	_, _ = kernel.Query(`query_graph("panic", "now", R)`)
 }
 
-// TestE2E_VirtualStore_GraphQuery_Cascade_SilentEmptyResult demonstrates the insidious
-// failure mode where a valid query fails internally, returns nil, and the Agent
-// concludes the data does not exist, causing downstream logic to misbehave.
-func TestE2E_VirtualStore_GraphQuery_Cascade_SilentEmptyResult(t *testing.T) {
-	t.Parallel()
-	kernel, _ := core.NewRealKernel()
-	vs := core.NewVirtualStore(nil)
-
-	mock := &mockGraphQuery{
-		err: fmt.Errorf("database is locked (SQLite)"),
+func assertGraphQueryError(t *testing.T, kernel *core.RealKernel, query string, matches func(error) bool) {
+	t.Helper()
+	if rows, err := kernel.Query(query); len(rows) != 0 || !matches(err) {
+		t.Errorf("Query(%s) = %v, %v; want no rows and source error", query, rows, err)
 	}
-	vs.SetGraphQuery(mock)
+	calls := 0
+	if err := kernel.QueryCallback(query, func(core.Fact) error {
+		calls++
+		return nil
+	}); calls != 0 || !matches(err) {
+		t.Errorf("QueryCallback(%s) = %d callbacks, %v; want no callbacks and source error", query, calls, err)
+	}
+}
+
+func TestE2E_VirtualStore_GraphQuery_ClosedStoreAndCleanMiss(t *testing.T) {
+	t.Parallel()
+	db, err := store.NewLocalStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.StoreLink("alpha", "depends_on", "beta", 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs := core.NewVirtualStore(nil)
+	vs.SetGraphQuery(store.NewLocalStoreGraphAdapter(db))
 	kernel.SetVirtualStore(vs)
 
-	// In a real scenario, this is query_graph("dependencies", "auth.go", R)
-	answers, _ := kernel.Query(`query_graph("deps", "auth.go", R)`)
-
-	// Because VirtualStore swallows `err` and returns `nil, nil`, the kernel
-	// yields zero facts. Downstream rule `has_no_deps(F) :- not query_graph("deps", F, _)`
-	// evaluates to TRUE.
-	if len(answers) != 0 {
-		t.Fatalf("Expected 0 answers")
+	if _, err := db.TraversePath("beta", "alpha", 5); !errors.Is(err, store.ErrNoPath) {
+		t.Fatalf("expected backend clean miss, got %v", err)
 	}
-	// Note: t.Log("KNOWN: SQLite locked error causes silent logic inversion in Mangle.")
+	for _, tc := range []struct{ query, result string }{
+		{`query_graph("path", "alpha->beta", R)`, "/true"},
+		{`query_graph("path", "beta->alpha", R)`, "/false"},
+		{`query_graph("links", "beta", R)`, "[]"},
+	} {
+		if rows, err := kernel.Query(tc.query); err != nil || len(rows) != 1 || rows[0].Args[2] != tc.result {
+			t.Fatalf("Query(%s) = %v, %v; want one result %q", tc.query, rows, err, tc.result)
+		}
+		calls := 0
+		if err := kernel.QueryCallback(tc.query, func(row core.Fact) error {
+			calls++
+			if row.Args[2] != tc.result {
+				t.Errorf("callback result = %v, want %s", row, tc.result)
+			}
+			return nil
+		}); err != nil || calls != 1 {
+			t.Fatalf("QueryCallback(%s) = %d callbacks, %v", tc.query, calls, err)
+		}
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var value int
+	closedErr := db.GetDB().QueryRow("SELECT 1").Scan(&value)
+	if closedErr == nil {
+		t.Fatal("closed SQLite handle remained readable")
+	}
+	assertGraphQueryError(t, kernel, `query_graph("path", "beta->alpha", R)`, func(err error) bool {
+		return err != nil && !errors.Is(err, store.ErrNoPath) && strings.Contains(err.Error(), closedErr.Error())
+	})
+}
+
+func TestE2E_VirtualStore_GraphQuery_BusyStore(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "graph.db")
+	db, err := store.NewLocalStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.StoreLink("alpha", "depends_on", "beta", 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Use a single reader with no retry wait and rollback-journal locking.
+	// An exclusive transaction actually blocks this reader in rollback mode.
+	db.GetDB().SetMaxOpenConns(1)
+	var mode string
+	if err := db.GetDB().QueryRow("PRAGMA journal_mode=DELETE").Scan(&mode); err != nil || mode != "delete" {
+		t.Fatalf("set rollback journal: %q, %v", mode, err)
+	}
+	if _, err := db.GetDB().Exec("PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	conn, err := writer.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs := core.NewVirtualStore(nil)
+	vs.SetGraphQuery(store.NewLocalStoreGraphAdapter(db))
+	kernel.SetVirtualStore(vs)
+	query := `query_graph("path", "alpha->beta", R)`
+	assertGraphQueryError(t, kernel, query, func(err error) bool {
+		var busy sqlite3.Error
+		return errors.As(err, &busy) && busy.Code == sqlite3.ErrBusy
+	})
+	if _, err := conn.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := kernel.Query(query); err != nil || len(rows) != 1 || rows[0].Args[2] != "/true" {
+		t.Fatalf("read after unlock = %v, %v; want true", rows, err)
+	}
 }
 
 // --------------------------------------------------------------------------------
@@ -685,12 +781,13 @@ func TestE2E_VirtualStore_GraphQuery_Recovery_TransientError(t *testing.T) {
 	kernel, _ := core.NewRealKernel()
 	vs := core.NewVirtualStore(nil)
 
+	cause := errors.New("transient graph read failure")
 	var callCount int32
 	mock := &mockGraphQuery{
 		dynamicFunc: func(qt string, p map[string]any) (any, error) {
 			count := atomic.AddInt32(&callCount, 1)
 			if count == 1 {
-				return nil, fmt.Errorf("transient network/disk error")
+				return nil, cause
 			}
 			return []string{"recovered"}, nil
 		},
@@ -698,10 +795,9 @@ func TestE2E_VirtualStore_GraphQuery_Recovery_TransientError(t *testing.T) {
 	vs.SetGraphQuery(mock)
 	kernel.SetVirtualStore(vs)
 
-	// First call errors, yields 0 facts
-	ans1, _ := kernel.Query(`query_graph("test", "A", R)`)
-	if len(ans1) != 0 {
-		t.Errorf("Expected failure to yield 0 facts")
+	ans1, err := kernel.Query(`query_graph("test", "A", R)`)
+	if len(ans1) != 0 || !errors.Is(err, cause) {
+		t.Errorf("first call = %v, %v, want no rows and sentinel error", ans1, err)
 	}
 
 	// Second call should recover immediately because VirtualStore is stateless here
@@ -710,8 +806,8 @@ func TestE2E_VirtualStore_GraphQuery_Recovery_TransientError(t *testing.T) {
 		t.Fatalf("Query failed: %v", err)
 	}
 
-	if len(ans2) == 0 {
-		t.Errorf("System failed to recover from previous error")
+	if len(ans2) != 1 || ans2[0].Args[2] != `["recovered"]` {
+		t.Errorf("recovered call = %v, want one recovered result", ans2)
 	}
 }
 

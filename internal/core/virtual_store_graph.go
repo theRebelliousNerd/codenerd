@@ -47,8 +47,9 @@ func (v *VirtualStore) getQueryGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
 	// 3. Execute Query
 	result, err := gq.QueryGraph(qType, params)
 	if err != nil {
-		logging.Get(logging.CategoryVirtualStore).Warn("Graph query failed: %v", err)
-		return nil, nil
+		// Missing evidence and unreadable evidence have different rule
+		// semantics. Return the adapter's cause to both graph readers.
+		return nil, fmt.Errorf("query_graph %q: %w", qType, err)
 	}
 
 	// 4. Bind Result
