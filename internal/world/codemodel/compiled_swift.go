@@ -129,99 +129,161 @@ func swiftPublic(n *sitter.Node) bool {
 	return false
 }
 
-// The pinned Swift grammar recovers the simple typed-throws header as an
-// exact ERROR node. Retry with only its type tokens blanked and keep the
-// byte offsets for the declaration. Source and revisions still use the
-// original bytes. An unrelated syntax error leaves the original tree intact.
-func reparseSwiftSimpleTypedThrows(parser *sitter.Parser, root *sitter.Node, source []byte) *sitter.Tree {
+// The pinned Swift grammar recovers typed throws inconsistently. Use its
+// throws tokens to locate candidates, and accept a shadow parse only when
+// every candidate lands in a declaration's throws clause and the entire
+// shadow tree parses cleanly. Blanking preserves byte and line offsets. The
+// original source still supplies spans, signatures, and revisions.
+func reparseSwiftTypedThrows(parser *sitter.Parser, root *sitter.Node, source []byte) (*sitter.Tree, map[uint32]uint32) {
 	var compatible []byte
-	var visit func(*sitter.Node) bool
-	visit = func(n *sitter.Node) bool {
-		if n.IsError() {
-			start, end, ok := swiftSimpleTypedThrowsSpan(n, source)
-			if !ok {
-				return false
-			}
-			if compatible == nil {
-				compatible = bytes.Clone(source)
-			}
-			for i := start; i < end; i++ {
-				if compatible[i] != '\n' {
-					compatible[i] = ' '
-				}
-			}
-			return true
+	candidates := make(map[uint32]uint32)
+	walkSwiftThrows(root, func(n *sitter.Node) {
+		if n.Content(source) != "throws" {
+			return
 		}
-		if n.IsMissing() {
-			return false
+		i := int(n.EndByte())
+		for i < len(source) && (source[i] == ' ' || source[i] == '\t') {
+			i++
 		}
-		if n.HasError() {
-			for i := 0; i < int(n.ChildCount()); i++ {
-				if !visit(n.Child(i)) {
-					return false
-				}
+		if i == len(source) || source[i] != '(' {
+			return
+		}
+		span := swiftThrownType{remaining: source[i+1:]}
+		if !span.nominal(0) || !span.take(')') {
+			return
+		}
+		if compatible == nil {
+			compatible = bytes.Clone(source)
+		}
+		end := len(source) - len(span.remaining)
+		for j := i; j < end; j++ {
+			if compatible[j] != '\n' && compatible[j] != '\r' {
+				compatible[j] = ' '
 			}
 		}
-		return true
-	}
-	if !visit(root) || compatible == nil {
-		return nil
+		candidates[n.StartByte()] = uint32(end)
+	})
+	if compatible == nil {
+		return nil, nil
 	}
 	tree, err := parser.ParseCtx(context.Background(), nil, compatible)
 	if tree == nil {
-		return nil
+		return nil, nil
 	}
-	if err != nil || tree.RootNode().HasError() {
-		tree.Close()
-		return nil
+	if err == nil && !tree.RootNode().HasError() {
+		ends := make(map[uint32]uint32)
+		walkSwiftThrows(tree.RootNode(), func(n *sitter.Node) {
+			end, ok := candidates[n.StartByte()]
+			if !ok || !swiftDeclarationThrows(n) {
+				return
+			}
+			parent := n.Parent()
+			// A protocol requirement without a return type or body can
+			// end at the throws token in the shadow tree.
+			if end > parent.EndByte() {
+				ends[parent.StartByte()] = end
+			}
+			delete(candidates, n.StartByte())
+		})
+		if len(candidates) == 0 {
+			return tree, ends
+		}
 	}
-	return tree
+	tree.Close()
+	return nil, nil
 }
 
-func swiftSimpleTypedThrowsSpan(n *sitter.Node, src []byte) (start, end uint32, ok bool) {
+func walkSwiftThrows(n *sitter.Node, visit func(*sitter.Node)) {
+	if n.Type() == "throws" {
+		visit(n)
+	}
+	for i := 0; i < int(n.ChildCount()); i++ {
+		walkSwiftThrows(n.Child(i), visit)
+	}
+}
+
+func swiftDeclarationThrows(n *sitter.Node) bool {
 	parent := n.Parent()
-	if parent == nil || n.ChildCount() != 4 {
-		return 0, 0, false
+	if parent == nil {
+		return false
 	}
 	switch parent.Type() {
 	case "function_declaration", "protocol_function_declaration", "init_declaration":
 	default:
-		return 0, 0, false
-	}
-	previous := n.PrevSibling()
-	if previous == nil || previous.Type() != ")" || previous.IsMissing() {
-		return 0, 0, false
-	}
-	if next := n.NextSibling(); next != nil {
-		switch next.Type() {
-		case "->", "type_constraints", "function_body":
-		default:
-			return 0, 0, false
-		}
-	} else if parent.Type() != "protocol_function_declaration" {
-		return 0, 0, false
-	}
-	keyword, open, name, close := n.Child(0), n.Child(1), n.Child(2), n.Child(3)
-	if keyword.Type() != "throws" || keyword.Content(src) != "throws" ||
-		open.Type() != "(" || name.Type() != "simple_identifier" || close.Type() != ")" ||
-		open.IsMissing() || name.IsMissing() || close.IsMissing() ||
-		!swiftSimpleThrownType(name.Content(src)) {
-		return 0, 0, false
-	}
-	return open.StartByte(), close.EndByte(), true
-}
-
-// The grammar's recovery node can also label keywords like true, return,
-// and self as simple_identifier. Restrict recovery to ASCII nominal names
-// starting with a capital letter. The grammar still reports all other forms.
-func swiftSimpleThrownType(name string) bool {
-	if name == "" || name[0] < 'A' || name[0] > 'Z' {
 		return false
 	}
-	for _, c := range name[1:] {
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+	preceding := n.PrevSibling()
+	if preceding != nil && preceding.Type() == "async" {
+		preceding = preceding.PrevSibling()
+	}
+	return preceding != nil && preceding.Type() == ")" && !preceding.IsMissing()
+}
+
+// swiftThrownType recognizes a conservative subset of Swift types: ASCII
+// capitalized nominal names, qualification, and nested generic arguments.
+type swiftThrownType struct {
+	remaining []byte
+}
+
+func (s *swiftThrownType) nominal(depth int) bool {
+	if depth == 32 || !s.identifier() {
+		return false
+	}
+	for {
+		if s.take('<') {
+			for {
+				if !s.nominal(depth + 1) {
+					return false
+				}
+				if !s.take(',') {
+					break
+				}
+			}
+			if !s.take('>') {
+				return false
+			}
+		}
+		if !s.take('.') {
+			return true
+		}
+		if !s.identifier() {
 			return false
 		}
 	}
+}
+
+func (s *swiftThrownType) identifier() bool {
+	s.skipSpace()
+	if len(s.remaining) == 0 || s.remaining[0] < 'A' || s.remaining[0] > 'Z' {
+		return false
+	}
+	s.remaining = s.remaining[1:]
+	for len(s.remaining) > 0 {
+		c := s.remaining[0]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+			break
+		}
+		s.remaining = s.remaining[1:]
+	}
 	return true
+}
+
+func (s *swiftThrownType) take(token byte) bool {
+	s.skipSpace()
+	if len(s.remaining) == 0 || s.remaining[0] != token {
+		return false
+	}
+	s.remaining = s.remaining[1:]
+	return true
+}
+
+func (s *swiftThrownType) skipSpace() {
+	for len(s.remaining) > 0 {
+		switch s.remaining[0] {
+		case ' ', '\t', '\r', '\n':
+			s.remaining = s.remaining[1:]
+		default:
+			return
+		}
+	}
 }

@@ -79,10 +79,12 @@ func parseCompiled(path, src string) *File {
 		f.Errors = []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}
 		return f
 	}
+	var declarationEnds map[uint32]uint32
 	if f.Language == LangSwift && tree.RootNode().HasError() {
-		if compatible := reparseSwiftSimpleTypedThrows(parser, tree.RootNode(), bytes); compatible != nil {
+		if compatible, ends := reparseSwiftTypedThrows(parser, tree.RootNode(), bytes); compatible != nil {
 			tree.Close()
 			tree = compatible
+			declarationEnds = ends
 		}
 	}
 	defer tree.Close()
@@ -94,7 +96,7 @@ func parseCompiled(path, src string) *File {
 	case LangKotlin:
 		f.Package = kotlinPackage(root, bytes)
 	}
-	scan := compiledScan{file: f, source: bytes, classify: classify}
+	scan := compiledScan{file: f, source: bytes, classify: classify, declarationEnds: declarationEnds}
 	scan.walk(root, "")
 	if !f.Parsed {
 		scan.errors(root)
@@ -138,6 +140,7 @@ type compiledScan struct {
 	source          []byte
 	classify        compiledClassifier
 	extensionScopes map[string]int
+	declarationEnds map[uint32]uint32
 }
 
 func compiledOwner(owner, name string) string {
@@ -241,7 +244,8 @@ func (s *compiledScan) add(n *sitter.Node, d compiledDecl, name, key, owner stri
 	if d.span != nil {
 		n = d.span
 	}
-	start, end := int(n.StartByte()), int(n.EndByte())
+	start := int(n.StartByte())
+	end := int(max(n.EndByte(), s.declarationEnds[n.StartByte()]))
 	sigEnd := end
 	if d.body != nil && d.body.StartByte() > n.StartByte() {
 		sigEnd = int(d.body.StartByte())

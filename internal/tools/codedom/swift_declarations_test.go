@@ -69,21 +69,25 @@ extension Worker where T: Hashable {
 
 func TestSwiftTypedThrowsThroughRegisteredTools(t *testing.T) {
 	const path = "Sources/Typed.swift"
-	const declaration = `public func read() throws(ReadFailure) -> String { "café" }`
-	const source = "enum ReadFailure: Error { case unavailable }\n" + declaration + "\n"
+	const declaration = `func read() async throws(Outer.Failure<ReadFailure>) -> String { "café throws(ReadFailure)" }`
+	const source = "enum Outer { enum Failure<T: Error>: Error { case wrapped(T) } }\nenum ReadFailure: Error { case unavailable }\n" + declaration + "\n"
 	const brokenPath = "Sources/Broken.swift"
 	reg, _ := structWorkspace(t, map[string]string{
 		path:       strings.ReplaceAll(source, "\n", "\r\n"),
 		brokenPath: "func invalid() throws(ReadFailure) { throw }\n",
 	})
 	listing := run(t, reg, "get_elements", map[string]any{"path": path})
-	if !strings.Contains(listing, "throws(ReadFailure)") || !strings.Contains(listing, "rev ") || strings.Contains(listing, "syntax_error") {
+	if !strings.Contains(listing, "async throws(Outer.Failure<ReadFailure>)") || !strings.Contains(listing, "rev ") || strings.Contains(listing, "syntax_error") {
 		t.Fatalf("typed throws produced an incomplete outline: %s", listing)
 	}
 	out := run(t, reg, "get_element", map[string]any{"ref": path + ":read"})
 	header, body, ok := strings.Cut(out, "\n")
-	if !ok || !strings.Contains(header, path+":2-2  rev ") || body != "2  "+declaration+"\n" {
+	if !ok || !strings.Contains(header, path+":3-3  rev ") || body != "3  "+declaration+"\n" {
 		t.Fatalf("typed throws declaration did not preserve bytes or line: %s", out)
+	}
+	found := run(t, reg, "find_symbol", map[string]any{"name": "read", "path": path})
+	if !strings.Contains(found, path+":read") || !strings.Contains(found, "async throws(Outer.Failure<ReadFailure>)") {
+		t.Fatalf("typed throws did not enter structural discovery: %s", found)
 	}
 	broken := run(t, reg, "get_elements", map[string]any{"path": brokenPath})
 	if !strings.Contains(broken, "syntax_error") {

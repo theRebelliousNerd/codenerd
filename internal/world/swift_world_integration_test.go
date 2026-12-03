@@ -18,7 +18,7 @@ func TestSwiftWorldScanIdentityAndStaleDeepRange(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	const path = "Sources/Worker.swift"
-	const text = "enum ReadFailure: Error { case unavailable }\nstruct Worker { func oldName() throws(ReadFailure) -> Int { 17 } }\n"
+	const text = "enum Outer { enum Failure<T: Error>: Error { case wrapped(T) } }\nenum ReadFailure: Error { case unavailable }\nstruct Worker { func oldName() async throws(Outer.Failure<ReadFailure>) -> Int { 17 } }\n"
 	const oldRef = path + ":Worker.oldName"
 	writeWorkspaceFile(t, root, path, text)
 	db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "world.db"))
@@ -35,7 +35,7 @@ func TestSwiftWorldScanIdentityAndStaleDeepRange(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(fast, func(f store.WorldFactInput) bool {
 		return f.Predicate == "symbol_graph" && types.ExtractString(f.Args[0]) == oldRef &&
-			strings.Contains(types.ExtractString(f.Args[4]), "throws(ReadFailure)")
+			strings.Contains(types.ExtractString(f.Args[4]), "async throws(Outer.Failure<ReadFailure>)")
 	}))
 	require.True(t, slices.ContainsFunc(fast, func(f store.WorldFactInput) bool {
 		return f.Predicate == "file_topology" && types.ExtractString(f.Args[2]) == "/swift"
@@ -51,7 +51,13 @@ func TestSwiftWorldScanIdentityAndStaleDeepRange(t *testing.T) {
 	require.Empty(t, calls)
 	require.NotEmpty(t, stats.Deficits)
 
-	abs := filepath.Join(root, filepath.FromSlash(path))
+	abs := physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(path)))
+	cache := NewFileCache(root)
+	cache.markCompiledSymbols(abs, compiledSymbolVersion-1)
+	require.NoError(t, cache.Save())
+	migrated, err := scanner.Refresh(ctx, root, db, kernel, opts)
+	require.NoError(t, err)
+	require.Equal(t, []string{abs}, migrated.ChangedFiles)
 	st, err := os.Stat(abs)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(abs, []byte(strings.Replace(text, "oldName", "newName", 1)), 0o644))
