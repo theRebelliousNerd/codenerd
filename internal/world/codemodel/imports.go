@@ -135,6 +135,12 @@ func rewriteImports(f *File, remove []Import, add []string, module string) (stri
 
 	type span struct{ start, end int }
 	var cuts []span
+	lineSpan := func(start, end int) (span, bool) {
+		first, last := f.LineStart(f.LineOf(start)), lineEndIncl(src, end)
+		// A physical line can hold more than one Go statement or import
+		// spec. Cutting whole lines must leave the neighboring syntax alone.
+		return span{first, last}, importLineTrivia(src[first:start]) && importLineTrivia(src[end:last])
+	}
 	removing := make(map[string]bool, len(remove))
 	for _, imp := range remove {
 		removing[imp.Path+"\x00"+imp.Name] = true
@@ -148,6 +154,7 @@ func rewriteImports(f *File, remove []Import, add []string, module string) (stri
 		}
 		isC := len(gd.Specs) == 1 && gd.Specs[0].(*ast.ImportSpec).Path.Value == `"C"`
 		kept := 0
+		sharedLine := false
 		for _, spec := range gd.Specs {
 			is := spec.(*ast.ImportSpec)
 			p, _ := strconv.Unquote(is.Path.Value)
@@ -166,7 +173,9 @@ func rewriteImports(f *File, remove []Import, add []string, module string) (stri
 			if is.Comment != nil {
 				end = off(is.Comment.End())
 			}
-			cuts = append(cuts, span{f.LineStart(f.LineOf(start)), lineEndIncl(src, end)})
+			cut, safe := lineSpan(start, end)
+			cuts = append(cuts, cut)
+			sharedLine = sharedLine || !safe
 		}
 		if kept == 0 && len(gd.Specs) > 0 {
 			// Every spec goes: the declaration goes with them.
@@ -175,8 +184,15 @@ func rewriteImports(f *File, remove []Import, add []string, module string) (stri
 				start = off(gd.Doc.Pos())
 			}
 			cuts = cuts[:len(cuts)-len(gd.Specs)]
-			cuts = append(cuts, span{f.LineStart(f.LineOf(start)), lineEndIncl(src, off(gd.End()))})
+			cut, safe := lineSpan(start, off(gd.End()))
+			if !safe {
+				return "", fmt.Errorf("a removed import declaration shares a line with other Go code")
+			}
+			cuts = append(cuts, cut)
 			continue
+		}
+		if sharedLine {
+			return "", fmt.Errorf("a removed import spec shares a line with other Go code")
 		}
 		if isC {
 			continue
@@ -254,26 +270,16 @@ func rewriteImports(f *File, remove []Import, add []string, module string) (stri
 		}
 	}
 
-	type op struct {
-		start, end int
-		text       string
-	}
-	var ops []op
+	edits := make([]importEdit, 0, len(cuts)+len(ins))
 	for _, c := range cuts {
-		ops = append(ops, op{c.start, c.end, ""})
+		edits = append(edits, importEdit{start: c.start, end: c.end})
 	}
 	for _, in := range ins {
-		ops = append(ops, op{in.at, in.at, in.text})
+		edits = append(edits, importEdit{start: in.at, end: in.at, text: in.text})
 	}
-	sort.SliceStable(ops, func(i, j int) bool {
-		if ops[i].start != ops[j].start {
-			return ops[i].start > ops[j].start
-		}
-		return ops[i].end > ops[j].end
-	})
-	out := src
-	for _, o := range ops {
-		out = out[:o.start] + o.text + out[o.end:]
+	out, ok := applyImportEdits(src, edits)
+	if !ok {
+		return "", fmt.Errorf("import edits overlap")
 	}
 
 	nf := ParseGo("imports.go", out)
@@ -294,6 +300,69 @@ func rewriteImports(f *File, remove []Import, add []string, module string) (stri
 		rest = "\n"
 	}
 	return formatted + rest, nil
+}
+
+type importEdit struct {
+	start, end int
+	text       string
+}
+
+func applyImportEdits(src string, edits []importEdit) (string, bool) {
+	if len(edits) == 0 {
+		return src, true
+	}
+	sort.SliceStable(edits, func(i, j int) bool {
+		if edits[i].start != edits[j].start {
+			return edits[i].start > edits[j].start
+		}
+		return edits[i].end > edits[j].end
+	})
+
+	size, cursor := len(src), 0
+	for i := len(edits) - 1; i >= 0; i-- {
+		edit := edits[i]
+		if edit.start < cursor {
+			return src, false
+		}
+		size += len(edit.text) - (edit.end - edit.start)
+		cursor = edit.end
+	}
+
+	var out strings.Builder
+	out.Grow(size)
+	cursor = 0
+	// Reverse the legacy descending application order. Later insertions
+	// at the same offset came before earlier ones in the final text.
+	for i := len(edits) - 1; i >= 0; i-- {
+		edit := edits[i]
+		out.WriteString(src[cursor:edit.start])
+		out.WriteString(edit.text)
+		cursor = edit.end
+	}
+	out.WriteString(src[cursor:])
+	return out.String(), true
+}
+
+// importLineTrivia reports whether removing the rest of this physical line
+// affects only whitespace, comments, or an explicit statement terminator.
+func importLineTrivia(s string) bool {
+	for {
+		s = strings.TrimSpace(s)
+		switch {
+		case s == "" || strings.HasPrefix(s, "//"):
+			return true
+		case strings.HasPrefix(s, ";"):
+			s = s[1:]
+		case strings.HasPrefix(s, "/*"):
+			_, rest, ok := strings.Cut(s[2:], "*/")
+			if !ok {
+				return false
+			}
+			s = rest
+		default:
+			return false
+		}
+	}
 }
 
 // lineEndIncl returns the offset just past the newline ending the line that
