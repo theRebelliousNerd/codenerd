@@ -774,7 +774,7 @@ func groundSourceFact(atom ast.Atom) (Fact, error) {
 	}
 	fact := Fact{Predicate: atom.Predicate.Symbol, Args: make([]any, len(atom.Args))}
 	for i, term := range atom.Args {
-		c, err := groundSourceConstant(term)
+		c, err := mangle.EvalGroundSource(term)
 		if err == nil {
 			fact.Args[i], err = groundSourceValue(c)
 		}
@@ -783,49 +783,6 @@ func groundSourceFact(atom ast.Atom) (Fact, error) {
 		}
 	}
 	return fact, nil
-}
-
-func groundSourceConstant(term ast.BaseTerm) (ast.Constant, error) {
-	switch term := term.(type) {
-	case ast.Constant:
-		return term, nil
-	case ast.ApplyFn:
-		// Resolve arguments explicitly so nested expressions apply the same
-		// groundness and timestamp-range checks before the evaluator sees them.
-		args := make([]ast.BaseTerm, len(term.Args))
-		for i, arg := range term.Args {
-			value, err := groundSourceConstant(arg)
-			if err != nil {
-				return ast.Constant{}, err
-			}
-			args[i] = value
-		}
-		term.Args = args
-		switch term.Function.Symbol {
-		case symbols.TimeNow.Symbol, symbols.TimeParseCivil.Symbol:
-			return ast.Constant{}, fmt.Errorf("unsupported ground source function %s", term.Function.Symbol)
-		case symbols.TimeParseRFC3339.Symbol:
-			if len(args) != 1 {
-				return ast.Constant{}, fmt.Errorf("%s requires one argument", term.Function.Symbol)
-			}
-			text, err := args[0].(ast.Constant).StringValue()
-			if err != nil {
-				return ast.Constant{}, err
-			}
-			value, err := time.Parse(time.RFC3339, text)
-			if err != nil {
-				return ast.Constant{}, err
-			}
-			nanos := value.UnixNano()
-			if !time.Unix(0, nanos).Equal(value) {
-				return ast.Constant{}, fmt.Errorf("timestamp is outside the signed Unix nanosecond range")
-			}
-			return ast.Time(nanos), nil
-		}
-		return functional.EvalApplyFn(term, nil)
-	default:
-		return ast.Constant{}, fmt.Errorf("expected a ground Mangle value, got %v", term)
-	}
 }
 
 func groundSourceValue(c ast.Constant) (any, error) {

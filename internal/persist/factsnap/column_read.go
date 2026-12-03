@@ -10,12 +10,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
-	"codeberg.org/TauCeti/mangle-go/functional"
-	"codeberg.org/TauCeti/mangle-go/symbols"
 	"codenerd/internal/mangle"
 	"codenerd/internal/types"
 	"github.com/klauspost/compress/zstd"
@@ -177,42 +174,9 @@ func readColumnValue(reader *bufio.Reader) (any, error) {
 	if len(atom.Args) != 1 {
 		return nil, errors.New("expected one argument")
 	}
-	term := atom.Args[0]
-	if err := validateColumnTime(term); err != nil {
-		return nil, err
-	}
-	value, err := functional.EvalExpr(term, nil)
+	value, err := mangle.EvalGroundSource(atom.Args[0])
 	if err != nil {
 		return nil, fmt.Errorf("evaluate argument: %w", err)
 	}
 	return baseTermToValue(value)
-}
-
-// The native SimpleColumn spelling of a timestamp uses this constructor.
-// Check the parsed time before the pinned evaluator converts it to UnixNano.
-func validateColumnTime(term ast.BaseTerm) error {
-	fn, ok := term.(ast.ApplyFn)
-	if !ok || fn.Function.Symbol != symbols.TimeParseRFC3339.Symbol || len(fn.Args) != 1 {
-		return nil
-	}
-	value, err := functional.EvalExpr(fn.Args[0], nil)
-	if err != nil {
-		return err
-	}
-	constant, ok := value.(ast.Constant)
-	if !ok {
-		return errors.New("timestamp requires a string argument")
-	}
-	text, err := constant.StringValue()
-	if err != nil {
-		return err
-	}
-	tm, err := time.Parse(time.RFC3339, text)
-	if err != nil {
-		return fmt.Errorf("parse timestamp: %w", err)
-	}
-	if !time.Unix(0, tm.UnixNano()).Equal(tm) {
-		return errors.New("timestamp is outside the signed Unix nanosecond range")
-	}
-	return nil
 }
