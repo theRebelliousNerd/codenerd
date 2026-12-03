@@ -542,6 +542,8 @@ func runCampaignStatus(cmd *cobra.Command, args []string) error {
 	// Find most recent campaign
 	var latestCampaign *campaign.Campaign
 	var latestTime time.Time
+	var latestName string
+	var latestData []byte
 
 	for _, entry := range entries {
 		if !entry.IsDir() && filepath.Ext(entry.Name()) == ".json" {
@@ -558,6 +560,7 @@ func runCampaignStatus(cmd *cobra.Command, args []string) error {
 			if c.UpdatedAt.After(latestTime) {
 				latestTime = c.UpdatedAt
 				latestCampaign = &c
+				latestName, latestData = entry.Name(), data
 			}
 		}
 	}
@@ -573,7 +576,17 @@ func runCampaignStatus(cmd *cobra.Command, args []string) error {
 	fmt.Println("╚═══════════════════════════════════════════════════════════╝")
 	fmt.Printf("\n📋 %s\n", latestCampaign.Title)
 	fmt.Printf("   ID: %s\n", latestCampaign.ID)
-	fmt.Printf("   Status: %s\n", latestCampaign.Status)
+	status := string(latestCampaign.Status)
+	var completion *campaign.RecoveryReport
+	if latestCampaign.Status == campaign.StatusCompleted {
+		if confirmed, report := campaign.InspectCampaignCompletion(cwd, latestName, latestCampaign.ID, latestData); !confirmed {
+			status, completion = "completion not confirmed", report
+		}
+	}
+	fmt.Printf("   Status: %s\n", status)
+	if completion != nil {
+		fmt.Printf("   Recovery: %s (%s)\n", strings.TrimPrefix(string(completion.Class), "/"), completion.Detail)
+	}
 	fmt.Printf("   Created: %s\n", latestCampaign.CreatedAt.Format(time.RFC822))
 
 	// Progress bar
@@ -673,9 +686,9 @@ func runCampaignResume(cmd *cobra.Command, args []string) error {
 		}
 		return err
 	}
-	sel := selectResumeCampaign(candidates, campaignRetryFailed, campaignResumeID)
+	sel := selectCampaignForResume(cwd, candidates, campaignRetryFailed, campaignResumeID)
 	if sel == nil {
-		fmt.Println("No paused, active, or blocked campaigns found.")
+		fmt.Println("No paused, active, blocked, or prepared-completion campaigns found.")
 		return nil
 	}
 	// Discovery only: the parsed candidate names which campaign to resume. It
@@ -685,11 +698,16 @@ func runCampaignResume(cmd *cobra.Command, args []string) error {
 	// write that a failed boot then strands is a snapshot the journal never
 	// recorded.
 	campaignID := sel.ID
-	fmt.Printf("Resuming campaign: %s (%s, status %s", sel.Title, campaignID, sel.Status)
-	if sel.BlockReason != "" {
-		fmt.Printf(", block reason %s", sel.BlockReason)
+	reconcileCompletion := sel.Status == campaign.StatusCompleted
+	if reconcileCompletion {
+		fmt.Printf("Reconciling campaign completion: %s (%s)\n", sel.Title, campaignID)
+	} else {
+		fmt.Printf("Resuming campaign: %s (%s, status %s", sel.Title, campaignID, sel.Status)
+		if sel.BlockReason != "" {
+			fmt.Printf(", block reason %s", sel.BlockReason)
+		}
+		fmt.Println(")")
 	}
-	fmt.Println(")")
 
 	// Boot through the Cortex factory, exactly like runCampaignStart, so resume
 	// inherits every factory improvement (session identity, Ouroboros registry,
@@ -727,6 +745,13 @@ func runCampaignResume(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		cmd.SilenceUsage = true
 		return fmt.Errorf("cannot resume campaign %s: %w", campaignID, err)
+	}
+	if orchestrator.GetCampaign().Status == campaign.StatusCompleted {
+		fmt.Println("Campaign completion confirmed.")
+		return nil
+	}
+	if reconcileCompletion {
+		return fmt.Errorf("campaign %s changed during recovery; review its status before resuming work", campaignID)
 	}
 	if err := campaign.ClearPauseRequest(cwd, campaignID); err != nil {
 		return err
@@ -786,11 +811,16 @@ func runCampaignList(cmd *cobra.Command, args []string) error {
 			}
 
 			statusIcon := "⏸️"
+			var completion *campaign.RecoveryReport
 			switch c.Status {
 			case campaign.StatusActive:
 				statusIcon = "▶️"
 			case campaign.StatusCompleted:
-				statusIcon = "✅"
+				if confirmed, report := campaign.InspectCampaignCompletion(cwd, entry.Name(), c.ID, data); confirmed {
+					statusIcon = "✅"
+				} else {
+					statusIcon, completion = "⚠️", report
+				}
 			case campaign.StatusFailed:
 				statusIcon = "❌"
 			case campaign.StatusPaused:
@@ -801,8 +831,12 @@ func runCampaignList(cmd *cobra.Command, args []string) error {
 
 			progress := float64(c.CompletedTasks) / float64(c.TotalTasks) * 100
 			fmt.Printf("%s %s\n", statusIcon, c.Title)
-			fmt.Printf("   ID: %s | Progress: %.0f%% | Tasks: %d/%d\n\n",
+			fmt.Printf("   ID: %s | Progress: %.0f%% | Tasks: %d/%d\n",
 				c.ID, progress, c.CompletedTasks, c.TotalTasks)
+			if completion != nil {
+				fmt.Printf("   Completion not confirmed (%s)\n", completion.Detail)
+			}
+			fmt.Println()
 		}
 	}
 
@@ -969,6 +1003,39 @@ func selectResumeCampaign(candidates []*campaign.Campaign, retryFailed bool, idF
 		return bestFailed
 	}
 	return nil
+}
+
+// selectCampaignForResume offers interrupted completion publication only
+// after ordinary resume candidates are exhausted. ResumeCampaign rechecks
+// the evidence under campaign ownership.
+func selectCampaignForResume(workspace string, candidates []*campaign.Campaign, retryFailed bool, idFilter string) *campaign.Campaign {
+	if ordinary := selectResumeCampaign(candidates, retryFailed, idFilter); ordinary != nil {
+		return ordinary
+	}
+	var latest *campaign.Campaign
+	for _, c := range candidates {
+		if c == nil || c.Status != campaign.StatusCompleted ||
+			!strings.Contains(strings.ToLower(c.ID), strings.ToLower(idFilter)) {
+			continue
+		}
+		name := strings.TrimPrefix(c.ID, "/") + ".json"
+		if !filepath.IsLocal(name) || filepath.Base(name) != name {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(workspace, ".nerd", "campaigns", name))
+		if err != nil {
+			continue
+		}
+		var snapshot campaign.Campaign
+		if json.Unmarshal(data, &snapshot) != nil || snapshot.ID != c.ID || snapshot.Status != campaign.StatusCompleted {
+			continue
+		}
+		_, report := campaign.InspectCampaignCompletion(workspace, name, c.ID, data)
+		if report.Class == campaign.RecoveryPreparedSnapshot && (latest == nil || snapshot.UpdatedAt.After(latest.UpdatedAt)) {
+			latest = &snapshot
+		}
+	}
+	return latest
 }
 
 // loadResumeCandidates discovers the persisted campaigns in campaignsDir:

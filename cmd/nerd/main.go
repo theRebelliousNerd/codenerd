@@ -263,7 +263,7 @@ func init() {
 	campaignStartCmd.Flags().StringArray("hint", nil, "Guidance for the planner, given with the goal when the campaign is decomposed (repeatable)")
 	campaignStartCmd.Flags().String("accept", "", "Acceptance command, run in the workspace once every phase is done: exit 0 is the only pass, a failure appends a remediation phase with the command's output as its task, and the campaign cannot complete until it passes. Split on whitespace into an argv (no shell, no quoting); the binary must be in execution.allowed_binaries")
 	campaignResumeCmd.Flags().BoolVar(&campaignRetryFailed, "retry-failed", false, "Also resume a failed campaign that has no recorded block reason")
-	campaignResumeCmd.Flags().StringVar(&campaignResumeID, "campaign", "", "Resume the campaign whose ID contains this text (default: newest paused, then active, then blocked)")
+	campaignResumeCmd.Flags().StringVar(&campaignResumeID, "campaign", "", "Resume the campaign whose ID contains this text (default: newest paused, then active, blocked, or pending completion recovery)")
 	campaignResumeCmd.Flags().BoolVar(&campaignAdoptSnapshot, "adopt-snapshot", false, "Admit a snapshot the campaign journal does not vouch for (recovery class /conflict_or_corruption) as a new provenance boundary")
 	campaignCmd.AddCommand(
 		campaignStartCmd,

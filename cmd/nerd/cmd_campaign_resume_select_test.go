@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"codenerd/internal/campaign"
+	"codenerd/internal/core"
+	"codenerd/internal/tactile"
 )
 
 func resumeSelectFixture(id string, status campaign.CampaignStatus, age time.Duration, blockReason string) *campaign.Campaign {
@@ -146,4 +150,139 @@ func TestLoadResumeCandidates_FindsCampaignWhoseSnapshotIsMidReplacement(t *test
 	if len(got) != 2 || !ids["/campaign_whole"] || !ids["/campaign_torn"] {
 		t.Fatalf("candidates = %v, want whole and torn only", ids)
 	}
+}
+
+// This exercises the CLI against the real writer's journal up to the point
+// where the snapshot rename landed and the owner lost its acknowledgement.
+func TestCampaignCommands_CompletionRequiresPublicationEvidence(t *testing.T) {
+	root := t.TempDir()
+	previousWorkspace := workspace
+	workspace = root
+	t.Cleanup(func() { workspace = previousWorkspace })
+	c := resumeSelectFixture("/campaign_done", campaign.StatusCompleted, 0, "")
+	c.Type, c.CreatedAt = campaign.CampaignTypeCustom, c.UpdatedAt
+	c.Phases = []campaign.Phase{{
+		ID: "/phase_done", CampaignID: c.ID, Name: "phase", Status: campaign.PhaseCompleted,
+		Tasks: []campaign.Task{{ID: "/task_done", PhaseID: "/phase_done", Type: campaign.TaskTypeResearch, Status: campaign.TaskCompleted}},
+	}}
+	c.CompletedTasks, c.TotalTasks = 1, 1
+	c.CompletedPhases, c.TotalPhases = 1, 1
+	newOrchestrator := func() *campaign.Orchestrator {
+		t.Helper()
+		kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &tierClient{}
+		orch, err := campaign.NewOrchestrator(campaign.OrchestratorConfig{
+			Workspace: root, Kernel: kernel, LLMClient: client, PlanningLLMClient: client,
+			VirtualStore: &core.VirtualStore{}, Executor: tactile.NewDirectExecutor(),
+			TaskExecutor: &stubCampaignTaskExecutor{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return orch
+	}
+	orch := newOrchestrator()
+	if err := orch.SetCampaign(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, ".nerd", "campaigns")
+	journal := filepath.Join(dir, "campaign_done.journal.jsonl")
+	snapshot := filepath.Join(dir, "campaign_done.json")
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertCommands := func(wantStatus, wantList string) {
+		t.Helper()
+		var err error
+		status := captureOutput(t, func() { err = runCampaignStatus(nil, nil) })
+		if err != nil || !strings.Contains(status, wantStatus) {
+			t.Fatalf("status = %q, err = %v, want %q", status, err, wantStatus)
+		}
+		list := captureOutput(t, func() { err = runCampaignList(nil, nil) })
+		if err != nil || !strings.Contains(list, wantList) {
+			t.Fatalf("list = %q, err = %v, want %q", list, err, wantList)
+		}
+	}
+	choose := func(filter, want string) {
+		t.Helper()
+		candidates, err := loadResumeCandidates(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := selectCampaignForResume(root, candidates, false, filter)
+		if got == nil && want != "" || got != nil && got.ID != want {
+			t.Fatalf("resume selection for %q = %v, want %q", filter, got, want)
+		}
+	}
+	originalSnapshot := read(snapshot)
+	committedJournal := read(journal)
+	lines := bytes.Split(bytes.TrimSuffix(committedJournal, []byte("\n")), []byte("\n"))
+	if len(lines) < 2 || !bytes.Contains(lines[len(lines)-1], []byte(campaign.JournalEventSnapshotCommitted)) {
+		t.Fatalf("fixture journal does not end in a commit: %s", committedJournal)
+	}
+	assertCommands("Status: "+string(campaign.StatusCompleted), "✅ "+c.Title)
+	choose("done", "")
+
+	// Acknowledgement belongs to the generation that was read.
+	otherBytes := append(bytes.Clone(originalSnapshot), '\n')
+	if confirmed, _ := campaign.InspectCampaignCompletion(root, filepath.Base(snapshot), c.ID, otherBytes); confirmed {
+		t.Fatal("completion evidence was attributed to different displayed bytes")
+	}
+
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
+	}
+	assertCommands("Status: "+string(campaign.StatusCompleted), "✅ "+c.Title)
+	choose("done", "")
+
+	preparedJournal := append(bytes.Join(lines[:len(lines)-1], []byte("\n")), '\n')
+	write(journal, preparedJournal)
+	assertCommands("Status: completion not confirmed", "⚠️ "+c.Title)
+	choose("", c.ID)
+	choose("DONE", c.ID)
+	choose("other", "")
+	if !bytes.Equal(read(journal), preparedJournal) || !bytes.Equal(read(snapshot), originalSnapshot) {
+		t.Fatal("status, list or discovery rewrote recovery evidence")
+	}
+
+	// A newer prepared completion must not jump an ordinary paused campaign.
+	paused := resumeSelectFixture("/campaign_paused", campaign.StatusPaused, -time.Hour, "")
+	raw, err := json.Marshal(paused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(dir, "campaign_paused.json"), raw)
+	choose("", paused.ID)
+	choose("done", c.ID)
+
+	// With the explicit ID selected, the existing admission door takes
+	// ownership, uses the normal policy, and commits a fresh generation.
+	resumer := newOrchestrator()
+	defer func() { _ = resumer.Close() }()
+	report, err := resumer.ResumeCampaign(c.ID, campaign.AdmissionPolicy{})
+	if err != nil || report == nil || report.Provenance != campaign.ProvenanceReconciledPublication {
+		t.Fatalf("recovery = %+v, err = %v", report, err)
+	}
+	if resumer.GetCampaign().Status != campaign.StatusCompleted {
+		t.Fatalf("admission changed terminal status: %s", resumer.GetCampaign().Status)
+	}
+	assertCommands("Status: "+string(campaign.StatusCompleted), "✅ "+c.Title)
+	choose("done", "")
 }
