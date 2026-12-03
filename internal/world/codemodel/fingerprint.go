@@ -9,20 +9,14 @@ import (
 	"unicode/utf8"
 )
 
-// Fingerprint identifies what a piece of text says, independent of how it is
-// laid out. A reindent, a reflow, trailing spaces, tabs for spaces, line
-// endings, and the spaces a formatter adds around operators, commas and
-// braces do not move it; any change to a token does. Revision answers a
-// different question (is this the exact text an edit was planned against), so
-// a whitespace-only edit moves Revision and leaves Fingerprint alone.
-//
-// Whitespace survives as one space only between two word characters (letters,
-// digits, underscore), where dropping it would join two tokens: `return a`
-// stays apart from `returna`, `x:=1` is `x := 1`. In Python the line structure
-// and its indentation are the block structure, so there each line's leading
-// whitespace and the line break survive, and only blank lines, trailing
-// whitespace and the spaces inside a line fold.
+// Fingerprint identifies source content with its supported layout folding.
+// Go uses native token boundaries and preserves literal and comment spelling.
+// Python keeps indentation and line structure; other languages use legacy
+// whitespace folding. Revision always identifies exact source text.
 func Fingerprint(lang, text string) string {
+	if lang == LangGo {
+		return goFingerprint(text)
+	}
 	h := sha256.New()
 	if lang == LangPython {
 		foldLines(h, Normalize(text))

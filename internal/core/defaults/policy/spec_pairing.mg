@@ -17,6 +17,17 @@ spec_drift(SpecRef, CodeRef) :-
     spec_element(CodeRef, _, _, _, _, NowPrint),
     NowPrint != CodePrint.
 
+# A legacy code fingerprint cannot be compared to Go's token fingerprint.
+# Preserve the prior confirmation and request review even if the spec moved.
+# Keep the version marker aligned with codemodel.GoFingerprintV1Prefix.
+spec_drift(SpecRef, CodeRef) :-
+    spec_link(SpecRef, CodeRef, _, _),
+    spec_confirmed(SpecRef, CodeRef, _, CodePrint, _),
+    spec_section(SpecRef, _, _, _),
+    spec_element(CodeRef, _, _, _, _, NowPrint),
+    :string:starts_with(NowPrint, "go1:"),
+    !:string:starts_with(CodePrint, "go1:").
+
 spec_stale_code(SpecRef, CodeRef) :-
     spec_link(SpecRef, CodeRef, _, _),
     spec_confirmed(SpecRef, CodeRef, SpecPrint, CodePrint, _),
