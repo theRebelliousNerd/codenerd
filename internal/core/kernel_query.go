@@ -72,7 +72,9 @@ func loadBareDeclIndex(key weak.Pointer[analysis.ProgramInfo]) (map[string][]ast
 // arguments (e.g., "selected_result(Atom, Priority, Source)" or "next_action(/generate_tool)").
 //
 // Pattern filtering follows Mangle term identity: variables are wildcards and
-// constants match only constants of the same Mangle type and value.
+// constants match only constants of the same Mangle type and value. A bare
+// enumerable external predicate reads its registered provider when attached;
+// other bare queries read the materialized kernel store.
 func (k *RealKernel) Query(predicate string) ([]Fact, error) {
 	return k.QueryContext(context.Background(), predicate)
 }
@@ -173,6 +175,22 @@ func (k *RealKernel) queryContext(ctx context.Context, predicate string, inspect
 
 	// Find the predicate in the decls
 	predicateFound := false
+	collectBare := func(pred ast.PredicateSym) (int, error) {
+		before := len(results)
+		// Trace queries inspect materialized atoms and their recorded
+		// support, rather than adding live-only rows to the proof slice.
+		if inspect == nil && predicate == pred.Symbol {
+			if rows, handled, err := k.queryBareEnumerableExternal(pred); handled {
+				if err != nil {
+					return 0, err
+				}
+				results = append(results, rows...)
+				return len(rows), nil
+			}
+		}
+		k.store.GetFacts(ast.NewQuery(pred), collect)
+		return len(results) - before, nil
+	}
 
 	// Fast path: find predicate without iterating if we know the arity
 	if hasPattern {
@@ -193,11 +211,10 @@ func (k *RealKernel) queryContext(ctx context.Context, predicate string, inspect
 			if pred.Symbol == predicateName {
 				predicateFound = true
 				matchedDecls++
-				perArityCount := 0
-				k.store.GetFacts(ast.NewQuery(pred), func(a ast.Atom) error {
-					perArityCount++
-					return collect(a)
-				})
+				perArityCount, err := collectBare(pred)
+				if err != nil {
+					return nil, err
+				}
 				logging.KernelDebug("Query: decl %s/%d -> %d facts", pred.Symbol, pred.Arity, perArityCount)
 			}
 		}
@@ -208,11 +225,10 @@ func (k *RealKernel) queryContext(ctx context.Context, predicate string, inspect
 			for _, pred := range declSyms {
 				predicateFound = true
 				matchedDecls++
-				perArityCount := 0
-				k.store.GetFacts(ast.NewQuery(pred), func(a ast.Atom) error {
-					perArityCount++
-					return collect(a)
-				})
+				perArityCount, err := collectBare(pred)
+				if err != nil {
+					return nil, err
+				}
 				logging.KernelDebug("Query: decl %s/%d -> %d facts", pred.Symbol, pred.Arity, perArityCount)
 			}
 		}
@@ -409,6 +425,20 @@ func (k *RealKernel) QueryCallback(predicate string, cb func(Fact) error) error 
 	} else {
 		stream := func(pred ast.PredicateSym) error {
 			predicateFound = true
+			if predicate == pred.Symbol {
+				if rows, handled, err := k.queryBareEnumerableExternal(pred); handled {
+					if err != nil {
+						return err
+					}
+					for _, row := range rows {
+						if err := cb(row); err != nil {
+							return err
+						}
+						count++
+					}
+					return nil
+				}
+			}
 			return k.store.GetFacts(ast.NewQuery(pred), func(a ast.Atom) error {
 				if err := cb(atomToFact(a)); err != nil {
 					return err
@@ -445,6 +475,38 @@ func (k *RealKernel) QueryCallback(predicate string, cb func(Fact) error) error 
 	logging.KernelDebug("QueryCallback: predicate=%s processed %d results", predicate, count)
 	logging.Audit().KernelQuery(predicate, count, elapsed.Milliseconds())
 	return nil
+}
+
+// queryBareEnumerableExternal turns a bare name into a live enumeration
+// only when both the declaration and the registered provider accept no inputs.
+func (k *RealKernel) queryBareEnumerableExternal(pred ast.PredicateSym) ([]Fact, bool, error) {
+	decl := k.programInfo.Decls[pred]
+	if decl == nil || !decl.IsExternal() || k.virtualStore == nil {
+		return nil, false, nil
+	}
+	for _, mode := range decl.Modes() {
+		if !allOutputMode(mode, pred.Arity) {
+			continue
+		}
+		provider, ok := k.virtualStore.BuildExternalPredicates()[pred].(*virtualExternalPredicate)
+		if ok && allOutputMode(provider.mode, pred.Arity) {
+			return k.queryExternalVirtualStore(ast.NewQuery(pred), true)
+		}
+		return nil, false, nil
+	}
+	return nil, false, nil
+}
+
+func allOutputMode(mode []ast.ArgMode, arity int) bool {
+	if len(mode) != arity {
+		return false
+	}
+	for _, arg := range mode {
+		if arg != ast.ArgModeOutput {
+			return false
+		}
+	}
+	return true
 }
 
 // queryExternalVirtualStore resolves a direct query for an external predicate
