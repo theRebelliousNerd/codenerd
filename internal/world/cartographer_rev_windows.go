@@ -39,7 +39,7 @@ type fileIDExtdDirInfo struct {
 	FileNameLength  uint32
 	EaSize          uint32
 	ReparsePointTag uint32
-	FileID          [16]byte
+	FileID          [16]byte // GetFileInformationByHandleEx fills this in the FileIdExtdDirectoryInfo buffer.
 }
 
 // dirContentGens is fileContentGen's clock for every non-directory child,

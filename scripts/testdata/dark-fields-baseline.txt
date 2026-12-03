@@ -39,6 +39,7 @@ Turn.ExtractedAtoms	internal/context/types.go:336
 fileIDExtdDirInfo.ChangeTime	internal/world/cartographer_rev_windows.go:35
 fileIDExtdDirInfo.EndOfFile	internal/world/cartographer_rev_windows.go:36
 fileIDExtdDirInfo.FileAttributes	internal/world/cartographer_rev_windows.go:38
+fileIDExtdDirInfo.FileID	internal/world/cartographer_rev_windows.go:42
 fileIDExtdDirInfo.FileNameLength	internal/world/cartographer_rev_windows.go:39
 fileIDExtdDirInfo.LastWriteTime	internal/world/cartographer_rev_windows.go:34
 fileIDExtdDirInfo.NextEntryOffset	internal/world/cartographer_rev_windows.go:30
