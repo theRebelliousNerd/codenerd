@@ -97,6 +97,7 @@ const (
 	LangKotlin     = "kotlin"
 	LangSQL        = "sql"
 	LangBash       = "bash"
+	LangLua        = "lua"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -113,7 +114,7 @@ func IsScriptLang(lang string) bool {
 // but without CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua:
 		return true
 	}
 	return false
@@ -341,6 +342,8 @@ func LanguageOf(path string) string {
 		return LangSQL
 	case ".bash":
 		return LangBash
+	case ".lua":
+		return LangLua
 	}
 	return ""
 }
@@ -369,7 +372,7 @@ func Parse(path, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return ParseScript(path, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua:
 		return parseCompiled(path, src), true
 	case LangSQL:
 		return parseSQL(path, src), true
@@ -392,7 +395,7 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua:
 		return parseCompiled(path, src), true
 	case LangSQL:
 		return parseSQL(path, src), true

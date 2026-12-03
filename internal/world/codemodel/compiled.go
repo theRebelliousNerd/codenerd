@@ -18,6 +18,7 @@ import (
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
 	"github.com/smacker/go-tree-sitter/swift"
+	lua "github.com/tree-sitter-grammars/tree-sitter-lua/bindings/go"
 )
 
 // A dialect describes a declaration node without resolving names. Descend
@@ -32,6 +33,7 @@ type compiledDecl struct {
 	qualifier              string
 	ownerSuffix            string
 	keySuffix              string
+	keySeparator           string
 	absoluteOwner          bool
 	descend                bool
 	exported               bool
@@ -63,6 +65,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return kotlin.GetLanguage(), kotlinDeclarations
 	case LangBash:
 		return bash.GetLanguage(), bashDeclarations
+	case LangLua:
+		return sitter.NewLanguage(lua.Language()), luaDeclarations
 	}
 	return nil, nil
 }
@@ -174,7 +178,7 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 	decls := s.classify(n, s.source)
 	if len(decls) == 0 {
 		switch n.Type() {
-		case "source_file", "translation_unit", "compilation_unit", "program", "declaration_list",
+		case "source_file", "translation_unit", "compilation_unit", "program", "chunk", "declaration_list",
 			"field_declaration_list", "class_body", "interface_body", "enum_body", "enum_variant_list", "enumerator_list",
 			"enum_body_declarations", "annotation_type_body", "record_body",
 			"template_declaration", "linkage_specification", "export_declaration",
@@ -219,6 +223,9 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 			keyName = compiledNamespaceKey(name)
 		}
 		key := compiledOwner(parent, keyName+d.keySuffix)
+		if d.keySeparator != "" {
+			key = parent + d.keySeparator + keyName + d.keySuffix
+		}
 		if d.kind == KindExtension {
 			if s.extensionScopes == nil {
 				s.extensionScopes = make(map[string]int)

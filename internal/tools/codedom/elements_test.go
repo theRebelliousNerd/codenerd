@@ -141,7 +141,7 @@ func TestGetElements_BrokenFileStaysListedWithItsError(t *testing.T) {
 
 func TestGetElements_UnparsedLanguageSaysSo(t *testing.T) {
 	// A language without a declaration model still gets the coarse listing.
-	ctx, path := writeElementFixture(t, "x.lua", "function f()\nend\n")
+	ctx, path := writeElementFixture(t, "x.custom", "function f()\nend\n")
 	out, err := executeGetElements(ctx, map[string]any{"path": path})
 	if err != nil || !strings.Contains(out, "no parser for this language") || !strings.Contains(out, "function  f") {
 		t.Fatalf("%v\n%s", err, out)

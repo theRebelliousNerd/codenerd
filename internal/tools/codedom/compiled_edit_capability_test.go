@@ -88,3 +88,17 @@ func TestBashDeclarationModelRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed the source: %v, %v", file, err)
 	}
 }
+
+func TestLuaDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "function Service:read() return 1 end\n"
+	ctx, path := writeElementFixture(t, "service.lua", source)
+	ref := path + ":Service:read"
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": ref, "source": "function Service:read() return 2 end"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for lua") {
+		t.Fatalf("expected read-only Lua declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
+	}
+}

@@ -629,8 +629,6 @@ func detectLanguage(ext, path string) string {
 		return "haskell"
 	case ".ml":
 		return "ocaml"
-	case ".lua":
-		return "lua"
 	case ".r":
 		return "r"
 	case ".sql":
