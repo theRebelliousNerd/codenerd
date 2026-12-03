@@ -42,6 +42,7 @@ import (
 	"strings"
 
 	"codenerd/internal/sessionlog"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 	"codenerd/internal/tactile"
@@ -1838,10 +1839,8 @@ func initIntelligenceLayer(bctx *bootContext) error {
 		logging.Get(logging.CategoryContext).Info("Materialized default prompt corpus to %s", corpusPath)
 	}
 	if _, statErr := os.Stat(corpusPath); statErr == nil {
-		projectDB, dbErr := sql.Open("sqlite3", corpusPath+"?_txlock=immediate&_busy_timeout=15000")
+		projectDB, dbErr := openProjectPromptCorpus(corpusPath, sqlpragmas.ProfileHot)
 		if dbErr == nil {
-			projectDB.SetMaxOpenConns(1)
-			sqlpragmas.ApplyDefaultPragmas(projectDB, sqlpragmas.ProfileHot)
 			if err := bctx.atomLoader.EnsureSchema(bctx.ctx, projectDB); err != nil {
 				logging.Get(logging.CategoryContext).Warn("Failed to ensure project corpus schema: %v", err)
 				_ = projectDB.Close()
@@ -3100,14 +3099,11 @@ func IngestHybridPrompts(ctx context.Context, workspace string, kernel SystemKer
 		return 0, fmt.Errorf("failed to create prompts dir for hybrid corpus: %w", err)
 	}
 
-	db, err := sql.Open("sqlite3", corpusPath+"?_txlock=immediate&_busy_timeout=15000")
+	db, err := openProjectPromptCorpus(corpusPath, sqlpragmas.ProfileBulkBuild)
 	if err != nil {
 		return 0, fmt.Errorf("failed to open hybrid prompt corpus DB: %w", err)
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
-	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileBulkBuild)
-
 	if err := atomLoader.EnsureSchema(ctx, db); err != nil {
 		return 0, fmt.Errorf("failed to ensure hybrid prompt corpus schema: %w", err)
 	}
@@ -3132,6 +3128,20 @@ func IngestHybridPrompts(ctx context.Context, workspace string, kernel SystemKer
 	}
 
 	return stored, nil
+}
+
+func openProjectPromptCorpus(path string, profile sqlpragmas.PragmaProfile) (*sql.DB, error) {
+	dsn, err := sqlitepath.URI(path, "_txlock=immediate&_busy_timeout=15000")
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	sqlpragmas.ApplyDefaultPragmas(db, profile)
+	return db, nil
 }
 
 // profileRouter builds the clients shard profiles route serving's calls to:

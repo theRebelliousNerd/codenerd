@@ -15,6 +15,7 @@ import (
 
 	"codenerd/internal/embedding"
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 )
 
@@ -37,15 +38,22 @@ func NewMCPToolStore(dbPath string, embedder embedding.EmbeddingEngine) (*MCPToo
 	// Ensure the parent directory exists for on-disk databases. SQLite will not
 	// create missing directories, so a caller passing e.g. "<ws>/.nerd/x.db" on a
 	// fresh workspace would otherwise fail with "unable to open database file".
-	// In-memory databases ("file::memory:" / ":memory:") have no directory.
-	if !strings.Contains(dbPath, ":memory:") {
+	// Explicit SQLite DSNs, including shared in-memory databases, belong
+	// to the driver. Provision directories only for filesystem paths.
+	dsn := dbPath
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+		var err error
+		dsn, err = sqlitepath.URI(dbPath, "")
+		if err != nil {
+			return nil, fmt.Errorf("build MCP database URI: %w", err)
+		}
 		if dir := filepath.Dir(dbPath); dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return nil, fmt.Errorf("failed to create database directory %s: %w", dir, err)
 			}
 		}
 	}
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}

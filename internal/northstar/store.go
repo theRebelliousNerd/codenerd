@@ -2,6 +2,7 @@ package northstar
 
 import (
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"context"
 	"database/sql"
@@ -47,7 +48,11 @@ func NewStore(nerdDir string) (*Store, error) {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		return nil, fmt.Errorf("build northstar database URI: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}

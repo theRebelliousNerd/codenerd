@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/types"
 )
@@ -358,12 +359,16 @@ func LoadUserAgentDefinitions(workspace string) []UserAgentDefinition {
 }
 
 func countAgentAtoms(dbPath string) (int, error) {
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "mode=ro")
+	if err != nil {
+		return 0, err
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return 0, err
 	}
 	defer db.Close()
-	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileQuery)
+	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileReadOnly)
 
 	for _, query := range []string{"SELECT COUNT(*) FROM knowledge_atoms", "SELECT COUNT(*) FROM prompt_atoms"} {
 		var count int

@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 )
 
@@ -61,7 +63,17 @@ type PredicateFeedback struct {
 // NewContextFeedbackStore creates a new feedback store.
 // dbPath should be ".nerd/context_feedback.db"
 func NewContextFeedbackStore(dbPath string) (*ContextFeedbackStore, error) {
-	db, err := sql.Open("sqlite3", dbPath)
+	// An explicit SQLite DSN or an unnamed temporary database keeps its
+	// driver-defined semantics. Encode ordinary paths before opening them.
+	dsn := dbPath
+	if dbPath != "" && dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+		var err error
+		dsn, err = sqlitepath.URI(dbPath, "")
+		if err != nil {
+			return nil, fmt.Errorf("build feedback database URI: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open feedback database: %w", err)
 	}

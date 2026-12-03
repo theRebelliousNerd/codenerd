@@ -12,6 +12,7 @@ import (
 
 	"codenerd/internal/orient"
 	"codenerd/internal/prompt"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 	"codenerd/internal/types"
@@ -843,7 +844,12 @@ func (i *Initializer) persistEcosystemAtoms(ctx context.Context, atoms []*store.
 	if _, err := os.Stat(corpus); err != nil {
 		return
 	}
-	db, err := sqlpragmas.OpenWithPragmas("sqlite3", corpus, sqlpragmas.ProfileHot)
+	dsn, err := sqlitepath.URI(corpus, "")
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("prompt corpus path was not usable: %v", err))
+		return
+	}
+	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("prompt corpus was not opened: %v", err))
 		return

@@ -35,6 +35,7 @@ import (
 	"codenerd/internal/core"
 	"codenerd/internal/embedding"
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	storepkg "codenerd/internal/store"
 
@@ -708,13 +709,21 @@ func NewEmbeddedCorpusStoreWithCacheWithContext(ctx context.Context, dimensions 
 	}()
 
 	if cachePath != "" {
-		// Ensure parent directory exists
-		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-			logging.Get(logging.CategoryEmbedding).Warn("Failed to create cache directory: %v (cache disabled)", err)
-			return store, nil
+		dsn := cachePath
+		if cachePath != ":memory:" && !strings.HasPrefix(cachePath, "file:") {
+			var err error
+			dsn, err = sqlitepath.URI(cachePath, "")
+			if err != nil {
+				logging.Get(logging.CategoryEmbedding).Warn("Failed to resolve embedding cache path: %v (cache disabled)", err)
+				return store, nil
+			}
+			if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+				logging.Get(logging.CategoryEmbedding).Warn("Failed to create cache directory: %v (cache disabled)", err)
+				return store, nil
+			}
 		}
 
-		db, err := sqlpragmas.OpenWithPragmas("sqlite3", cachePath, sqlpragmas.ProfileHot)
+		db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
 		if err != nil {
 			logging.Get(logging.CategoryEmbedding).Warn("Failed to open embedding cache DB: %v (cache disabled)", err)
 			return store, nil

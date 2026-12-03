@@ -10,6 +10,7 @@ import (
 	"codenerd/internal/embedding"
 	"codenerd/internal/logging"
 	"codenerd/internal/prompt"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 	nerdsystem "codenerd/internal/system"
@@ -72,7 +73,11 @@ func (m Model) ingestAgentDocs(agentName, docPath string) tea.Cmd {
 		}
 
 		// Ensure prompt_atoms schema and store ingested content as prompt atoms for JIT selection.
-		db, err := sql.Open("sqlite3", kbPath)
+		dsn, err := sqlitepath.URI(kbPath, "")
+		if err != nil {
+			return responseMsg(fmt.Sprintf("Ingest failed: invalid agent DB path: %v", err))
+		}
+		db, err := sql.Open("sqlite3", dsn)
 		if err != nil {
 			return responseMsg(fmt.Sprintf("Ingest failed: open agent DB: %v", err))
 		}

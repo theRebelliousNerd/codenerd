@@ -7,6 +7,7 @@ import (
 	"codenerd/internal/prompt"
 	"codenerd/internal/session"
 	"codenerd/internal/sessionlog"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 	"context"
@@ -874,7 +875,11 @@ func (i *Initializer) initializePromptDatabase(ctx context.Context, nerdDir stri
 	}
 
 	// Open database
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		return fmt.Errorf("build prompt corpus URI: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return fmt.Errorf("failed to open database: %w", err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"codenerd/internal/logging"
 	"codenerd/internal/prompt"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 )
 
@@ -58,7 +59,11 @@ func NewFeedbackCollector(nerdDir string) (*FeedbackCollector, error) {
 		return nil, fmt.Errorf("failed to create evolution directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite3", storePath)
+	dsn, err := sqlitepath.URI(storePath, "")
+	if err != nil {
+		return nil, fmt.Errorf("build evolution database URI: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open evolution database: %w", err)
 	}

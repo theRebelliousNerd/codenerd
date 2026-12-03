@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 	"codenerd/internal/tools"
@@ -125,14 +126,20 @@ func ValidateAgentDB(dbPath string) (*ValidationResult, error) {
 	}
 
 	// Open database
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "mode=ro")
+	if err != nil {
+		result.Errors = append(result.Errors, fmt.Sprintf("Invalid database path: %v", err))
+		result.Valid = false
+		return result, nil
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("Failed to open database: %v", err))
 		result.Valid = false
 		return result, nil
 	}
 	defer db.Close()
-	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileQuery)
+	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileReadOnly)
 
 	// Check schema version
 	result.SchemaVersion = getSchemaVersion(db)

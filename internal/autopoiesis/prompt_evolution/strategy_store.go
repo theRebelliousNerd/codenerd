@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 
@@ -49,7 +50,11 @@ func NewStrategyStore(nerdDir string) (*StrategyStore, error) {
 		return nil, fmt.Errorf("failed to create strategies directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite3", storePath)
+	dsn, err := sqlitepath.URI(storePath, "")
+	if err != nil {
+		return nil, fmt.Errorf("build strategies database URI: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open strategies database: %w", err)
 	}
