@@ -137,6 +137,13 @@ func deterministicOpenSQLite(t *testing.T, path string) *sql.DB {
 	if err != nil {
 		t.Fatalf("open sqlite %s: %v", path, err)
 	}
+	// Close before the caller's temporary-directory cleanup. Callers can
+	// still close early when they need to rename or reopen a fixture.
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close sqlite %s: %v", path, err)
+		}
+	})
 	return db
 }
 
