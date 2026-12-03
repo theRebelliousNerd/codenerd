@@ -513,11 +513,9 @@ func (m Model) renderFooter() string {
 	// Add campaign indicator if active
 	campaignIndicator := ""
 	if m.activeCampaign != nil {
-		progress := 0.0
-		if m.activeCampaign.TotalTasks > 0 {
-			progress = float64(m.activeCampaign.CompletedTasks) / float64(m.activeCampaign.TotalTasks) * 100
-		}
-		campaignIndicator = fmt.Sprintf(" | Campaign: %.0f%%", progress)
+		completed, total := ui.CampaignTaskCounts(m.activeCampaign, m.campaignProgress)
+		label, _, _ := ui.CampaignTaskProgress(completed, total, 0)
+		campaignIndicator = " | Campaign: " + label
 	}
 
 	// Continuation progress indicator

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"codenerd/cmd/nerd/ui"
 	"codenerd/internal/articulation"
 	"codenerd/internal/campaign"
 	"codenerd/internal/config"
@@ -837,18 +838,12 @@ func runCampaignList(cmd *cobra.Command, args []string) error {
 
 // formatCampaignTaskProgress adds a bar when barWidth is positive.
 func formatCampaignTaskProgress(completed, total, barWidth int) string {
-	if total <= 0 {
-		if total == 0 && completed == 0 {
-			return "no tasks recorded"
-		}
-		return "task total unavailable"
-	}
-	fraction := float64(completed) / float64(total)
-	if barWidth <= 0 {
-		return fmt.Sprintf("%.0f%%", fraction*100)
+	label, fraction, known := ui.CampaignTaskProgress(completed, total, 0)
+	if !known || barWidth <= 0 {
+		return label
 	}
 	filled := int(min(1, max(0, fraction)) * float64(barWidth))
-	return fmt.Sprintf("[%s%s] %.0f%%", repeatChar('█', filled), repeatChar('░', barWidth-filled), fraction*100)
+	return fmt.Sprintf("[%s%s] %s", repeatChar('█', filled), repeatChar('░', barWidth-filled), label)
 }
 
 // repeatChar repeats a character n times

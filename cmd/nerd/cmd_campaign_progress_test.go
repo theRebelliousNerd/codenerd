@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,10 +29,14 @@ func TestCampaignCommands_ProgressWithAndWithoutRecordedTaskTotal(t *testing.T) 
 		name             string
 		completed, total int
 		progress, counts string
+		bar              string
 	}{
-		{"empty plan", 0, 0, "no tasks recorded", "0/0"},
-		{"missing total", 2, 0, "task total unavailable", "2/0"},
-		{"recorded total", 2, 4, "50%", "2/4"},
+		{"empty plan", 0, 0, "no tasks recorded", "0/0", ""},
+		{"missing total", 2, 0, "task total unavailable", "2/0", ""},
+		{"negative total", 2, -1, "task total unavailable", "2/-1", ""},
+		{"recorded total", 2, 4, "50%", "2/4", strings.Repeat("█", 20) + strings.Repeat("░", 20)},
+		{"negative completed", -1, 4, "-25%", "-1/4", strings.Repeat("░", 40)},
+		{"oversized completed", math.MaxInt, 1, fmt.Sprintf("%.0f%%", float64(math.MaxInt)*100), fmt.Sprintf("%d/1", math.MaxInt), strings.Repeat("█", 40)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -53,6 +59,13 @@ func TestCampaignCommands_ProgressWithAndWithoutRecordedTaskTotal(t *testing.T) 
 					!strings.Contains(output, "Tasks: "+tt.counts) ||
 					strings.Contains(output, "NaN%") || strings.Contains(output, "Inf%") {
 					t.Errorf("%s output = %q (err %v), want %q and %q", cmd.Name(), output, err, tt.progress, tt.counts)
+				}
+				want := "Progress: " + tt.progress
+				if cmd == campaignStatusCmd && tt.bar != "" {
+					want = "Progress: [" + tt.bar + "] " + tt.progress
+				}
+				if !strings.Contains(output, want) {
+					t.Errorf("%s output = %q, want %q", cmd.Name(), output, want)
 				}
 			}
 		})

@@ -3,6 +3,7 @@
 package chat
 
 import (
+	"codenerd/cmd/nerd/ui"
 	"codenerd/internal/broker"
 	"codenerd/internal/campaign"
 	"codenerd/internal/logging"
@@ -364,21 +365,20 @@ func (m Model) renderCampaignStatus() string {
 	}
 
 	c := m.activeCampaign
+	completed, total := ui.CampaignTaskCounts(c, m.campaignProgress)
 	var sb strings.Builder
 
 	sb.WriteString("## Campaign Status\n\n")
 	sb.WriteString(fmt.Sprintf("**Title**: %s\n", c.Title))
 	sb.WriteString(fmt.Sprintf("**Status**: %s\n", c.Status))
 	sb.WriteString(fmt.Sprintf("**Progress**: %d/%d phases, %d/%d tasks\n\n",
-		c.CompletedPhases, c.TotalPhases, c.CompletedTasks, c.TotalTasks))
+		c.CompletedPhases, c.TotalPhases, completed, total))
 
-	// Progress bar
-	progress := 0.0
-	if c.TotalTasks > 0 {
-		progress = float64(c.CompletedTasks) / float64(c.TotalTasks)
+	label, fraction, known := ui.CampaignTaskProgress(completed, total, 1)
+	if known {
+		label = renderProgressBar(fraction, 30) + " " + label
 	}
-	progressBar := renderProgressBar(progress, 30)
-	sb.WriteString(fmt.Sprintf("**Overall**: %s %.1f%%\n\n", progressBar, progress*100))
+	fmt.Fprintf(&sb, "**Overall**: %s\n\n", label)
 
 	// Phase details
 	sb.WriteString("### Phases\n\n")
@@ -422,11 +422,12 @@ func (m Model) renderCampaignList() string {
 	if m.activeCampaign != nil {
 		sb.WriteString("### Active Campaign\n\n")
 		c := m.activeCampaign
-		progress := 0.0
-		if c.TotalTasks > 0 {
-			progress = float64(c.CompletedTasks) / float64(c.TotalTasks) * 100
+		completed, total := ui.CampaignTaskCounts(c, m.campaignProgress)
+		label, _, known := ui.CampaignTaskProgress(completed, total, 1)
+		if known {
+			label += " complete"
 		}
-		sb.WriteString(fmt.Sprintf("- **%s** (%s) - %.1f%% complete\n\n", c.Title, c.Status, progress))
+		fmt.Fprintf(&sb, "- **%s** (%s) - %s (%d/%d tasks)\n\n", c.Title, c.Status, label, completed, total)
 	} else {
 		sb.WriteString("_No active campaign._\n\n")
 	}
@@ -435,8 +436,8 @@ func (m Model) renderCampaignList() string {
 	campaignsDir := filepath.Join(m.workspace, ".nerd", "campaigns")
 	if entries, err := os.ReadDir(campaignsDir); err == nil && len(entries) > 0 {
 		sb.WriteString("### Stored Campaigns\n\n")
-		sb.WriteString("| ID | Title | Status | Progress |\n")
-		sb.WriteString("|----|-------|--------|----------|\n")
+		sb.WriteString("| ID | Title | Status | Progress | Tasks |\n")
+		sb.WriteString("|----|-------|--------|----------|-------|\n")
 
 		for _, entry := range entries {
 			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
@@ -448,21 +449,14 @@ func (m Model) renderCampaignList() string {
 				if err := json.Unmarshal(data, &c); err != nil || c.ID == "" {
 					continue
 				}
-				progress := 0.0
-				if c.TotalTasks > 0 {
-					progress = float64(c.CompletedTasks) / float64(c.TotalTasks) * 100
-				}
+				label, _, _ := ui.CampaignTaskProgress(c.CompletedTasks, c.TotalTasks, 0)
 				status := string(c.Status)
 				if c.Status == campaign.StatusCompleted {
 					if confirmed, report := campaign.InspectCampaignCompletion(m.workspace, entry.Name(), c.ID, data); !confirmed {
 						status = "Completion unconfirmed (" + string(report.Class) + ")"
 					}
 				}
-				id := c.ID
-				if len(id) > 8 {
-					id = id[len(id)-8:]
-				}
-				fmt.Fprintf(&sb, "| %s | %s | %s | %.0f%% |\n", id, c.Title, status, progress)
+				fmt.Fprintf(&sb, "| %s | %s | %s | %s | %d/%d |\n", c.ID, c.Title, status, label, c.CompletedTasks, c.TotalTasks)
 			}
 		}
 	} else {
@@ -481,6 +475,7 @@ func (m Model) renderCampaignPanel() string {
 	}
 
 	c := m.activeCampaign
+	completed, total := ui.CampaignTaskCounts(c, m.campaignProgress)
 	var sb strings.Builder
 
 	// Header
@@ -488,14 +483,11 @@ func (m Model) renderCampaignPanel() string {
 	sb.WriteString(fmt.Sprintf("| %s\n", types.Ellipsize(c.Title, 22)))
 	sb.WriteString(fmt.Sprintf("| Status: %s\n", c.Status))
 
-	// Progress
-	progress := 0.0
-	if c.TotalTasks > 0 {
-		progress = float64(c.CompletedTasks) / float64(c.TotalTasks)
+	label, fraction, known := ui.CampaignTaskProgress(completed, total, 0)
+	if known {
+		label = renderProgressBar(fraction, 20) + " " + label
 	}
-	bar := renderProgressBar(progress, 20)
-	sb.WriteString(fmt.Sprintf("| %s %.0f%%\n", bar, progress*100))
-	sb.WriteString("|\n")
+	fmt.Fprintf(&sb, "| %s\n| Tasks: %d/%d\n|\n", label, completed, total)
 
 	// Phases
 	sb.WriteString("| Phases:\n")

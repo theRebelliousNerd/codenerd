@@ -190,16 +190,14 @@ func (m *CampaignPageModel) UpdateContent(prog *campaign.Progress, camp *campaig
 	m.totalPhases = len(camp.Phases)
 	m.calculateVisibleRange()
 
-	// Cache key components. Include scroll + visible range so we refresh on navigation.
-	var overallProgress float64
-	if prog != nil {
-		overallProgress = prog.OverallProgress
-	}
+	completed, total := CampaignTaskCounts(camp, prog)
 
+	// Cache key components. Include scroll + visible range so we refresh on navigation.
 	cacheKey := []any{
 		camp.RevisionNumber,
 		camp.Status,
-		overallProgress,
+		completed,
+		total,
 		m.totalPhases,
 		len(camp.Learnings),
 		m.visibleStartIdx,
@@ -215,19 +213,25 @@ func (m *CampaignPageModel) UpdateContent(prog *campaign.Progress, camp *campaig
 		var sb strings.Builder
 		sb.WriteString(m.renderHeader(camp))
 
-		if prog != nil {
-			sb.WriteString(m.styles.Text.Bold.Render("Overall Progress") + "\n")
-			sb.WriteString(m.progress.ViewAs(prog.OverallProgress) + "\n\n")
+		label, fraction, known := CampaignTaskProgress(completed, total, 0)
+		sb.WriteString(m.styles.Text.Bold.Render("Overall Progress") + "\n")
+		if known {
+			bar := m.progress
+			bar.ShowPercentage = false
+			label = bar.PercentageStyle.Inline(true).Render(fmt.Sprintf(" %4s", label))
+			bar.Width = max(0, bar.Width-lipgloss.Width(label))
+			label = bar.ViewAs(min(1, max(0, fraction))) + label
 		}
+		fmt.Fprintf(&sb, "%s\nTasks: %d/%d completed\n\n", label, completed, total)
 
 		hints := m.styles.Text.Muted.Render("Controls: [Space] Pause/Resume  [r] Replan  [c] Checkpoint  [v] Cycle View  [Esc] Back")
 		sb.WriteString(hints + "\n\n")
 
 		sb.WriteString(m.renderMetrics(camp))
 		if m.viewMode == 1 {
-			sb.WriteString(m.renderSummary(camp, prog))
+			sb.WriteString(m.renderSummary(camp, prog, completed, total))
 		} else if m.viewMode == 2 {
-			sb.WriteString(m.renderDashboard(camp, prog))
+			sb.WriteString(m.renderDashboard(camp, completed, total))
 		} else {
 			sb.WriteString(m.renderVirtualizedPhases(camp))
 		}
@@ -421,7 +425,7 @@ func (m *CampaignPageModel) renderTask(t *campaign.Task) string {
 }
 
 // renderSummary renders a high-level overview of the campaign
-func (m *CampaignPageModel) renderSummary(camp *campaign.Campaign, prog *campaign.Progress) string {
+func (m *CampaignPageModel) renderSummary(camp *campaign.Campaign, prog *campaign.Progress, completed, total int) string {
 	var sb strings.Builder
 
 	sb.WriteString(m.styles.Layout.Header.Render(" Campaign Summary ") + "\n\n")
@@ -464,7 +468,7 @@ func (m *CampaignPageModel) renderSummary(camp *campaign.Campaign, prog *campaig
 	sb.WriteString(m.styles.Text.Bold.Render("Statistics:") + "\n")
 	stats := []string{
 		fmt.Sprintf("Phases:     %d/%d Completed", camp.CompletedPhases, camp.TotalPhases),
-		fmt.Sprintf("Tasks:      %d/%d Completed", camp.CompletedTasks, camp.TotalTasks),
+		fmt.Sprintf("Tasks:      %d/%d Completed", completed, total),
 		fmt.Sprintf("Budget:     %.1f%% Utilized", camp.ContextUtilization*100),
 		fmt.Sprintf("Confidence: %.1f%%", camp.Confidence*100),
 	}
@@ -492,7 +496,7 @@ func (m *CampaignPageModel) renderSummary(camp *campaign.Campaign, prog *campaig
 }
 
 // renderDashboard renders a high-level metrics dashboard
-func (m *CampaignPageModel) renderDashboard(camp *campaign.Campaign, prog *campaign.Progress) string {
+func (m *CampaignPageModel) renderDashboard(camp *campaign.Campaign, completed, total int) string {
 	var sb strings.Builder
 
 	sb.WriteString(m.styles.Layout.Header.Render(" Metrics Dashboard ") + "\n\n")
@@ -500,10 +504,9 @@ func (m *CampaignPageModel) renderDashboard(camp *campaign.Campaign, prog *campa
 	// 1. Progress Metrics
 	sb.WriteString(m.styles.Text.Bold.Render("Progress & Execution:") + "\n")
 	sb.WriteString(fmt.Sprintf("  • Phases Completed: %d / %d\n", camp.CompletedPhases, camp.TotalPhases))
-	sb.WriteString(fmt.Sprintf("  • Tasks Completed:  %d / %d\n", camp.CompletedTasks, camp.TotalTasks))
-	if prog != nil {
-		sb.WriteString(fmt.Sprintf("  • Overall Progress: %.1f%%\n", prog.OverallProgress*100))
-	}
+	sb.WriteString(fmt.Sprintf("  • Tasks Completed:  %d / %d\n", completed, total))
+	label, _, _ := CampaignTaskProgress(completed, total, 1)
+	fmt.Fprintf(&sb, "  • Overall Progress: %s\n", label)
 	sb.WriteString("\n")
 
 	// 2. Resource Metrics

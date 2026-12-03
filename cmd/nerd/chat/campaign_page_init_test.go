@@ -17,11 +17,11 @@ func TestInitChat_CampaignPageShowsProgress(t *testing.T) {
 	page := m.campaignPage
 	page.SetSize(80, 20)
 
-	camp := &campaign.Campaign{ID: "/c", Title: "a campaign"}
+	camp := &campaign.Campaign{ID: "/c", Title: "a campaign", TotalTasks: 4}
 	for i := range 4 {
 		camp.Phases = append(camp.Phases, campaign.Phase{ID: fmt.Sprintf("/p%d", i), Name: fmt.Sprintf("phase %d", i)})
 	}
-	page.UpdateContent(&campaign.Progress{TotalPhases: len(camp.Phases)}, camp)
+	page.UpdateContent(&campaign.Progress{TotalPhases: len(camp.Phases), TotalTasks: camp.TotalTasks}, camp)
 
 	if view := page.View(); !strings.Contains(view, "0%") {
 		t.Fatalf("the chat's campaign page renders no progress bar:\n%s", view)
