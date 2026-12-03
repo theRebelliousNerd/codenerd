@@ -13,6 +13,7 @@ import (
 	"codeberg.org/TauCeti/mangle-go/ast"
 	"codeberg.org/TauCeti/mangle-go/builtin"
 	"codeberg.org/TauCeti/mangle-go/parse"
+	"codeberg.org/TauCeti/mangle-go/symbols"
 )
 
 // schemaDeclCache holds the schemas-derived portion of a validator inventory,
@@ -136,8 +137,8 @@ func NewSchemaValidator(schemasText, learnedText string) *SchemaValidator {
 
 // LoadDeclaredPredicates parses schemas.mg and extracts all Decl statements.
 // The schemas-derived scan is cached process-wide: every kernel booting the same
-// workspace shares one regex pass over the constitution, while the small
-// learnedText portion is still parsed per validator so healing stays exact.
+// workspace shares one inventory over the constitution. Learned heads are
+// still scanned per validator so healing stays exact.
 func (sv *SchemaValidator) LoadDeclaredPredicates() error {
 	// Parse schemas to extract declarations, reusing the process cache when the
 	// same constitution text was scanned before.
@@ -151,10 +152,9 @@ func (sv *SchemaValidator) LoadDeclaredPredicates() error {
 			}
 			sv.qualifiedArities = cached.qualified
 		} else {
-			if err := sv.extractDeclsFromText(sv.schemasText); err != nil {
+			if err := sv.extractSchemaDecls(sv.schemasText); err != nil {
 				return fmt.Errorf("failed to parse schemas: %w", err)
 			}
-			sv.inventoryQualifiedDecls(sv.schemasText)
 			storeSchemaDecls(sv.schemasText, sv.declaredPredicates, sv.predicateArities, sv.qualifiedArities)
 		}
 	}
@@ -193,33 +193,31 @@ func (sv *SchemaValidator) extractDeclsFromText(text string) error {
 	return nil
 }
 
-// inventoryQualifiedDecls reads declaration identities from the parser.
-// The candidate scan avoids parsing the ordinary unqualified schema again.
-func (sv *SchemaValidator) inventoryQualifiedDecls(text string) {
-	if !qualifiedDeclCandidate.MatchString(text) {
-		return
-	}
+// extractSchemaDecls inventories explicit declarations on valid source. Old
+// fragments without complete statements still use the lexical inventory.
+func (sv *SchemaValidator) extractSchemaDecls(text string) error {
 	unit, err := ParseUnit(strings.NewReader(text))
 	if err != nil {
-		return // The legacy unqualified inventory and its diagnostics still apply.
+		return sv.extractDeclsFromText(text)
 	}
-	arities := make(map[string][]int)
+	qualified := make(map[string][]int)
 	for _, decl := range unit.Decls {
 		predicate := decl.DeclaredAtom.Predicate
-		name := predicate.Symbol
-		if !strings.Contains(name, ".") {
+		if predicate == symbols.Package || predicate == symbols.Use || decl.IsSynthetic() {
 			continue
 		}
+		name := predicate.Symbol
 		sv.declaredPredicates[name] = true
 		sv.predicateArities[name] = predicate.Arity
-		if !slices.Contains(arities[name], predicate.Arity) {
-			arities[name] = append(arities[name], predicate.Arity)
+		if strings.Contains(name, ".") && !slices.Contains(qualified[name], predicate.Arity) {
+			qualified[name] = append(qualified[name], predicate.Arity)
 		}
 	}
-	for _, values := range arities {
+	for _, values := range qualified {
 		sort.Ints(values)
 	}
-	sv.qualifiedArities = arities
+	sv.qualifiedArities = qualified
+	return nil
 }
 
 // balancedArgs returns the argument list starting at the open paren that
@@ -533,8 +531,6 @@ var forbiddenLearnedHeads = map[string]string{
 }
 
 var declHeadPattern = regexp.MustCompile(`(?m)^Decl\s+([a-z_][a-z0-9_]*)\s*\(`)
-
-var qualifiedDeclCandidate = regexp.MustCompile(`\bDecl\s+[a-z][a-zA-Z0-9_:]*\.`)
 
 var headPattern = regexp.MustCompile(`(?m)^([a-z_][a-z0-9_]*)\s*\(`)
 

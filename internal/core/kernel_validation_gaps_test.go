@@ -324,3 +324,29 @@ func TestKernelValidation_QualifiedObservationOverloads(t *testing.T) {
 		})
 	}
 }
+
+func TestKernelValidation_OrdinaryInventoryMatchesNativeDeclarations(t *testing.T) {
+	const schema = "Decl sample_text(Text) bound [/string].\n" +
+		"  Decl\n  sample_metric(Sensor,\n Degrees) bound [/string, /number].\n" +
+		"Decl sample_overload(Value). Decl sample_overload(Value, Unit).\n" +
+		"# Decl comment_metric(Value).\n" +
+		"sample_text(`ordinary notes\nDecl literal_metric(Value).\n`).\n" +
+		"fact_only_metric(1).\n"
+	kernel := setupMockKernel(t)
+	kernel.SetPolicy("")
+	kernel.SetSchemas(schema)
+	for _, name := range []string{"literal_metric", "comment_metric", "fact_only_metric"} {
+		if kernel.IsPredicateDeclared(name) {
+			t.Errorf("non-declaration %q appeared in the kernel inventory", name)
+		}
+	}
+	if !kernel.IsPredicateDeclared("sample_metric") {
+		t.Error("kernel inventory missed the indented multiline declaration")
+	}
+	if err := kernel.ValidateLearnedRule(`sample_text(Sensor) :- sample_metric(Sensor, 20).`); err != nil {
+		t.Errorf("declared premise rejected: %v", err)
+	}
+	if err := kernel.ValidateLearnedRule(`sample_text("reading") :- literal_metric(1).`); err == nil || !strings.Contains(err.Error(), "literal_metric") {
+		t.Errorf("undeclared literal-text premise: %v", err)
+	}
+}

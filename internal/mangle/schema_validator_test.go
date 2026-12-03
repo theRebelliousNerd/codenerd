@@ -743,3 +743,46 @@ func TestSchemaValidator_QualifiedObservationOverloads(t *testing.T) {
 		})
 	}
 }
+
+func TestSchemaValidator_OrdinaryInventoryMatchesNativeDeclarations(t *testing.T) {
+	const schema = "Decl sample_text(Text) bound [/string].\n" +
+		"  Decl\n  sample_metric(Sensor,\n Degrees) bound [/string, /number].\n" +
+		"Decl sample_overload(Value). Decl sample_overload(Value, Unit).\n" +
+		"# Decl comment_metric(Value).\n" +
+		"sample_text(`ordinary notes\nDecl literal_metric(Value).\n`).\n" +
+		"fact_only_metric(1).\n"
+	unit, err := ParseUnit(strings.NewReader(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	native := map[string]int{}
+	for _, declaration := range unit.Decls {
+		symbol := declaration.DeclaredAtom.Predicate
+		native[symbol.Symbol] = symbol.Arity
+	}
+	if native["sample_metric"] != 2 || native["sample_overload"] != 2 {
+		t.Fatalf("native parser did not produce fixture declarations: %v", native)
+	}
+	for run := 0; run < 2; run++ {
+		validator := NewSchemaValidator(schema, "")
+		if err := validator.LoadDeclaredPredicates(); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"sample_text", "sample_metric", "sample_overload"} {
+			if !validator.IsDeclared(name) || validator.GetArity(name) != native[name] {
+				t.Errorf("inventory %s: declared=%v arity=%d, want native arity %d", name, validator.IsDeclared(name), validator.GetArity(name), native[name])
+			}
+		}
+		for _, name := range []string{"literal_metric", "comment_metric", "fact_only_metric", unit.Decls[0].DeclaredAtom.Predicate.Symbol} {
+			if validator.IsDeclared(name) || validator.GetArity(name) != -1 {
+				t.Errorf("non-declaration %q appeared in the inventory", name)
+			}
+		}
+		if err := validator.ValidateRule(`sample_text(Sensor) :- sample_metric(Sensor, 20).`); err != nil {
+			t.Errorf("declared premise rejected: %v", err)
+		}
+		if err := validator.ValidateRule(`sample_text("reading") :- literal_metric(1).`); err == nil || !strings.Contains(err.Error(), "literal_metric") {
+			t.Errorf("undeclared literal-text premise: %v", err)
+		}
+	}
+}
