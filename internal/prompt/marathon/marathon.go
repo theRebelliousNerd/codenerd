@@ -16,6 +16,7 @@ import (
 	"codenerd/internal/embedding"
 	"codenerd/internal/logging"
 	"codenerd/internal/prompt"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/types"
 )
@@ -286,7 +287,11 @@ func openCorpusDB(workspace string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return nil, fmt.Errorf("marathon: create prompts dir: %w", err)
 	}
-	db, err := sql.Open("sqlite3", path)
+	dsn, err := sqlitepath.URI(path, "")
+	if err != nil {
+		return nil, fmt.Errorf("marathon: open corpus db: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("marathon: open corpus db: %w", err)
 	}

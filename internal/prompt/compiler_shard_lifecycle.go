@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 )
 
@@ -51,7 +52,11 @@ func (c *JITPromptCompiler) AcquireShardDB(shardID, dbPath string) (func(), erro
 	key := shardDBKey(shardID)
 	registration := c.shardDBs[key]
 	if registration == nil || registration.db == nil {
-		db, err := sql.Open("sqlite3", dbPath)
+		dsn, err := sqlitepath.URI(dbPath, "")
+		if err != nil {
+			return nil, fmt.Errorf("open agent knowledge database %s: %w", dbPath, err)
+		}
+		db, err := sql.Open("sqlite3", dsn)
 		if err != nil {
 			return nil, fmt.Errorf("open agent knowledge database %s: %w", dbPath, err)
 		}

@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/store"
 )
 
@@ -98,11 +99,11 @@ func readCommittedPredicates(path string) (map[predicateKey]struct{}, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	// Opened through the store façade rather than sql.Open, so this read picks
-	// up the same pragmas every other site in the repo does.
-	// TestSQLOpenSites_WhenOpeningSQLite_ShouldApplyPragmasOrBeExempt enforces
-	// it, and caught this file on its first commit.
-	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro&immutable=1")
+	dsn, err := sqlitepath.URI(path, "mode=ro&immutable=1")
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
 	}

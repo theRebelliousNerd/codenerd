@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"codenerd/internal/core/defaults"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -131,21 +132,21 @@ func NewPredicateCorpus() (*PredicateCorpus, error) {
 	}
 
 	// Open database read-only
-	db, err := sql.Open("sqlite3", tempPath+"?mode=ro")
+	corpus, err := NewPredicateCorpusFromPath(tempPath)
+	if err != nil {
+		return nil, err
+	}
+	corpus.tempFile = tempPath
+	return corpus, nil
+}
+
+// NewPredicateCorpusFromPath opens a read-only corpus at a filesystem path.
+func NewPredicateCorpusFromPath(path string) (*PredicateCorpus, error) {
+	dsn, err := sqlitepath.URI(path, "mode=ro")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open corpus database: %w", err)
 	}
-	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileReadOnly)
-
-	return &PredicateCorpus{
-		db:       db,
-		tempFile: tempPath,
-	}, nil
-}
-
-// NewPredicateCorpusFromPath creates a PredicateCorpus from a file path (for testing).
-func NewPredicateCorpusFromPath(path string) (*PredicateCorpus, error) {
-	db, err := sql.Open("sqlite3", path+"?mode=ro")
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open corpus database: %w", err)
 	}

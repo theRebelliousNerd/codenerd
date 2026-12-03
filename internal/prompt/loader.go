@@ -15,6 +15,7 @@ import (
 
 	"codenerd/internal/embedding"
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -566,7 +567,11 @@ func RegisterAgentDBWithJIT(compiler *JITPromptCompiler, agentName, dbPath strin
 	}
 
 	// Open the database connection
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		return fmt.Errorf("failed to open agent knowledge database %s: %w", dbPath, err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return fmt.Errorf("failed to open agent knowledge database %s: %w", dbPath, err)
 	}

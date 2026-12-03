@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +28,7 @@ import (
 	"codenerd/cmd/tools/internal/corpusoutput"
 	"codenerd/internal/embedding"
 	"codenerd/internal/prompt"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 
@@ -209,18 +209,11 @@ func reconcilePromptSeed(ctx context.Context, outputPath string, atoms []*prompt
 	if !info.Mode().IsRegular() {
 		return counts, fmt.Errorf("existing corpus must be a regular file: %s", outputPath)
 	}
-	absolutePath, err := filepath.Abs(outputPath)
+	dsn, err := sqlitepath.URI(outputPath, "mode=rw&_foreign_keys=on")
 	if err != nil {
-		return counts, fmt.Errorf("resolve corpus path: %w", err)
+		return counts, fmt.Errorf("open existing corpus: %w", err)
 	}
-	databasePath := filepath.ToSlash(absolutePath)
-	if !strings.HasPrefix(databasePath, "/") {
-		databasePath = "/" + databasePath
-	}
-	databaseURL := url.URL{Scheme: "file", Path: databasePath}
-	parameters := url.Values{"mode": {"rw"}, "_foreign_keys": {"on"}}
-	databaseURL.RawQuery = parameters.Encode()
-	database, err := sql.Open("sqlite3", databaseURL.String())
+	database, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return counts, fmt.Errorf("open existing corpus: %w", err)
 	}
@@ -407,7 +400,11 @@ func createDatabase(outputPath string) (*sql.DB, error) {
 	}
 
 	// Open database
-	db, err := sql.Open("sqlite3", outputPath)
+	dsn, err := sqlitepath.URI(outputPath, "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}

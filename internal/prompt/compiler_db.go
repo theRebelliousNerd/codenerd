@@ -11,6 +11,7 @@ import (
 
 	"codenerd/internal/embedding"
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 )
@@ -149,15 +150,19 @@ func (c *JITPromptCompiler) appendTag(atom *PromptAtom, dim, tag string) {
 //   - "corpus": Sets the project-level corpus database (embedded atoms synced to SQLite)
 //   - "project": Alias for "corpus"
 //
-// The method opens the database file and registers it. The caller is responsible
-// for ensuring the file exists. Call Close() to release all DB connections.
+// dbPath is a filesystem path. The caller is responsible for ensuring the
+// file exists. Call Close() to release all DB connections.
 func (c *JITPromptCompiler) RegisterDB(name, dbPath string) error {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 	if c.closed {
 		return fmt.Errorf("prompt compiler is closed")
 	}
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		return fmt.Errorf("failed to open database %s: %w", dbPath, err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return fmt.Errorf("failed to open database %s: %w", dbPath, err)
 	}

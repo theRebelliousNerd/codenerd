@@ -152,15 +152,11 @@ func TestPredicateCorpus_ExtraCoverage(t *testing.T) {
 }
 
 func TestNewPredicateCorpusFromPath_Error(t *testing.T) {
-	// Test error path with invalid database file path containing null byte.
-	// sql.Open may or may not return an error depending on driver state/version, so we accept both.
 	c, err := NewPredicateCorpusFromPath("path\x00withnull")
 	if err == nil {
 		if c != nil {
 			c.Close()
 		}
-		t.Log("sql.Open returned nil error (expected on lazy connection open)")
-	} else {
-		t.Logf("Successfully got error: %v", err)
+		t.Fatal("invalid filename with NUL was accepted")
 	}
 }

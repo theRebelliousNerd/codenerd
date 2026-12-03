@@ -14,6 +14,7 @@ import (
 
 	"codenerd/internal/logging"
 	"codenerd/internal/prompt"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/types"
 
@@ -224,7 +225,11 @@ func (s *AgentSynchronizer) syncAgent(ctx context.Context, agentID string, yamlP
 
 	// 2. Open Shard Database
 	dbPath := types.AgentKnowledgeDBPath(filepath.Dir(s.shardsDir), agentID)
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		return false, fmt.Errorf("db open failed: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return false, fmt.Errorf("db open failed: %w", err)
 	}

@@ -23,6 +23,7 @@ import (
 	"codenerd/cmd/tools/internal/corpusoutput"
 	"codenerd/internal/core"
 	"codenerd/internal/embedding"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -597,7 +598,11 @@ func cleanRegexForEmbedding(pattern string) string {
 
 // createDatabase creates the SQLite database with schema.
 func createDatabase(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite3", path)
+	dsn, err := sqlitepath.URI(path, "")
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
