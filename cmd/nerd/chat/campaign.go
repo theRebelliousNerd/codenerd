@@ -432,7 +432,7 @@ func (m Model) renderCampaignList() string {
 	}
 
 	// Load stored campaigns from .nerd/campaigns/
-	campaignsDir := m.workspace + "/.nerd/campaigns"
+	campaignsDir := filepath.Join(m.workspace, ".nerd", "campaigns")
 	if entries, err := os.ReadDir(campaignsDir); err == nil && len(entries) > 0 {
 		sb.WriteString("### Stored Campaigns\n\n")
 		sb.WriteString("| ID | Title | Status | Progress |\n")
@@ -445,15 +445,24 @@ func (m Model) renderCampaignList() string {
 					continue
 				}
 				var c campaign.Campaign
-				if err := json.Unmarshal(data, &c); err != nil {
+				if err := json.Unmarshal(data, &c); err != nil || c.ID == "" {
 					continue
 				}
 				progress := 0.0
 				if c.TotalTasks > 0 {
 					progress = float64(c.CompletedTasks) / float64(c.TotalTasks) * 100
 				}
-				sb.WriteString(fmt.Sprintf("| %s | %s | %s | %.0f%% |\n",
-					c.ID[len(c.ID)-8:], c.Title, c.Status, progress))
+				status := string(c.Status)
+				if c.Status == campaign.StatusCompleted {
+					if confirmed, report := campaign.InspectCampaignCompletion(m.workspace, entry.Name(), c.ID, data); !confirmed {
+						status = "Completion unconfirmed (" + string(report.Class) + ")"
+					}
+				}
+				id := c.ID
+				if len(id) > 8 {
+					id = id[len(id)-8:]
+				}
+				fmt.Fprintf(&sb, "| %s | %s | %s | %.0f%% |\n", id, c.Title, status, progress)
 			}
 		}
 	} else {
