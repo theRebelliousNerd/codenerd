@@ -243,8 +243,15 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 					o.mu.Unlock()
 					return ctx.Err()
 				}
+				// Persist the terminal candidate before publishing live completion.
+				// The owner retains its live task outcomes if storage fails.
+				snapshot := *o.campaign
+				snapshot.Status = StatusCompleted
+				if err := o.persistCampaignSnapshot("campaign completion", &snapshot); err != nil {
+					o.mu.Unlock()
+					return fmt.Errorf("persist campaign completion: %w", err)
+				}
 				o.updateCampaignStatus(StatusCompleted)
-				o.persistCampaign("campaign completion")
 				o.mu.Unlock()
 				logging.Campaign("=== Campaign completed successfully: %s ===", o.campaign.ID)
 				logging.Campaign("Final stats: phases=%d/%d, tasks=%d/%d",

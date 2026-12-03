@@ -517,10 +517,8 @@ func startCampaignEventPrinter(eventChan chan campaign.OrchestratorEvent) {
 				// A soft risk finding: the campaign continues, and the
 				// operator still sees what the preflight found.
 				fmt.Printf("⚠️  %s\n", event.Message)
-			case "snapshot_write_failed":
-				// The campaign is running from memory only. Silence here is how
-				// an operator ends up believing finished phases were saved.
-				fmt.Printf("\u26A0\uFE0F  Campaign snapshot NOT written \u2014 progress is not on disk: %s\n", event.Message)
+			case campaign.EventSnapshotWriteFailed:
+				fmt.Printf("\u26A0\uFE0F  Campaign snapshot was not acknowledged: %s\n", event.Message)
 			}
 		}
 	}()

@@ -61,17 +61,21 @@ func (o *Orchestrator) SetCampaign(campaign *Campaign) error {
 
 // saveCampaign persists the campaign to disk.
 func (o *Orchestrator) saveCampaign() error {
-	if o.campaign == nil {
+	return o.saveCampaignSnapshot(o.campaign)
+}
+
+func (o *Orchestrator) saveCampaignSnapshot(snapshot *Campaign) error {
+	if snapshot == nil {
 		return fmt.Errorf("no campaign loaded")
 	}
-	logging.CampaignDebug("Saving campaign to disk: %s", o.campaign.ID)
+	logging.CampaignDebug("Saving campaign to disk: %s", snapshot.ID)
 	campaignsDir := filepath.Join(o.nerdDir, "campaigns")
 	if err := os.MkdirAll(campaignsDir, 0755); err != nil {
 		logging.Get(logging.CategoryCampaign).Error("Failed to create campaigns directory: %v", err)
 		return err
 	}
 
-	data, err := json.MarshalIndent(o.campaign, "", "  ")
+	data, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		logging.Get(logging.CategoryCampaign).Error("Failed to marshal campaign JSON: %v", err)
 		return err
@@ -82,9 +86,9 @@ func (o *Orchestrator) saveCampaign() error {
 	if err := o.appendJournalEventLocked(
 		"snapshot_write_requested",
 		map[string]any{
-			"status":          o.campaign.Status,
-			"completed_tasks": o.campaign.CompletedTasks,
-			"total_tasks":     o.campaign.TotalTasks,
+			"status":          snapshot.Status,
+			"completed_tasks": snapshot.CompletedTasks,
+			"total_tasks":     snapshot.TotalTasks,
 		},
 		snapshotChecksum,
 	); err != nil {
@@ -92,7 +96,7 @@ func (o *Orchestrator) saveCampaign() error {
 		return err
 	}
 
-	campaignPath := filepath.Join(campaignsDir, o.campaign.ID+".json")
+	campaignPath := filepath.Join(campaignsDir, snapshot.ID+".json")
 	if err := o.writeCampaignSnapshotAtomic(campaignPath, data); err != nil {
 		logging.Get(logging.CategoryCampaign).Error("Failed to write campaign file: %v", err)
 		return err
@@ -118,25 +122,30 @@ func (o *Orchestrator) saveCampaign() error {
 // it at all: a campaign kept running with completed phases, replans and
 // autosaves that existed only in memory, and a crash then rolled it back to the
 // last snapshot that happened to succeed. Persistence failure is not
-// recoverable in place — the in-memory campaign is still correct — so this
-// logs at Error and emits EventSnapshotWriteFailed, which is the only way the
-// CLI and TUI can tell the operator their progress is not on disk.
+// a reason to discard work already represented in memory. This logs at Error
+// and emits EventSnapshotWriteFailed so the CLI and TUI can show the operator
+// that storage could not acknowledge the checkpoint.
 //
 // Callers hold o.mu, as saveCampaign requires; emitEvent takes no lock.
 func (o *Orchestrator) persistCampaign(checkpoint string) {
-	if err := o.saveCampaign(); err != nil {
+	_ = o.persistCampaignSnapshot(checkpoint, o.campaign)
+}
+
+func (o *Orchestrator) persistCampaignSnapshot(checkpoint string, snapshot *Campaign) error {
+	if err := o.saveCampaignSnapshot(snapshot); err != nil {
 		campaignID := ""
 		if o.campaign != nil {
 			campaignID = o.campaign.ID
 		}
 		logging.Get(logging.CategoryCampaign).Error(
-			"Campaign snapshot at %q failed; campaign %s is running from memory only: %v",
+			"Campaign snapshot at %q failed; storage did not acknowledge campaign %s: %v",
 			checkpoint, campaignID, err)
 		o.emitEvent(EventSnapshotWriteFailed, "", "", checkpoint+": "+err.Error(), nil)
 		o.holdForStorage(checkpoint)
-		return
+		return err
 	}
 	o.releaseStorageHold()
+	return nil
 }
 
 // resetInProgress clears in-flight task/phase states after restarts so work can resume.
