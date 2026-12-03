@@ -187,8 +187,8 @@ func parseScriptAt(path, absPath, root, src string, structure bool) *File {
 	}
 	sc.collectErrors(rootNode)
 	sc.finish(f, rootNode)
-	if structure && lang == LangPython && f.Parsed {
-		f.pythonTokens = pythonTokenSpans(rootNode, src)
+	if structure && f.Parsed {
+		f.scriptTokens = scriptTokenSpans(lang, rootNode, src)
 	}
 	return f
 }

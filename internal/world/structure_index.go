@@ -258,7 +258,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		importNames: make(map[string]string),
 		idents:      make(map[string]int),
 	}
-	if f.lang != codemodel.LangGo && f.lang != codemodel.LangPython {
+	if f.lang != codemodel.LangGo && !codemodel.IsScriptLang(f.lang) {
 		f.contentFP = codemodel.Fingerprint(f.lang, string(data))
 	}
 	if codemodel.IsScriptLang(f.lang) {
@@ -357,7 +357,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 
 func symbolFromElement(e *codemodel.Element, model *codemodel.File, canonical, pkg, dir, lang string) StructSymbol {
 	var fingerprint string
-	if lang == codemodel.LangPython {
+	if codemodel.IsScriptLang(lang) {
 		fingerprint = model.StructureFingerprint(e)
 	} else {
 		fingerprint = codemodel.Fingerprint(lang, model.Text(e))
@@ -403,9 +403,7 @@ func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 	}
 	f.pkg = strings.TrimSuffix(filepath.Base(canonical), filepath.Ext(canonical))
 	f.parsed = model.Parsed
-	if f.lang == codemodel.LangPython {
-		f.contentFP = model.StructureFingerprint(nil)
-	}
+	f.contentFP = model.StructureFingerprint(nil)
 	for _, se := range model.Errors {
 		f.errors = append(f.errors, fmt.Sprintf("line %d:%d: %s", se.Line, se.Column, se.Msg))
 	}

@@ -294,7 +294,7 @@ type File struct {
 	Parsed bool
 
 	lineStarts   []int
-	pythonTokens []pythonTokenSpan
+	scriptTokens []scriptTokenSpan
 }
 
 // SyntaxError is one positioned parse error.
@@ -398,7 +398,7 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 	return parseRoot(path, absPath, root, src, false)
 }
 
-// ParseRootForStructure also captures the Python token evidence that the
+// ParseRootForStructure also captures the script token evidence that the
 // structure index needs while the native parse tree is available.
 func ParseRootForStructure(path, absPath, root, src string) (f *File, ok bool) {
 	return parseRoot(path, absPath, root, src, true)

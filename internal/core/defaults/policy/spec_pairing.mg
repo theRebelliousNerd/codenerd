@@ -38,6 +38,16 @@ spec_drift(SpecRef, CodeRef) :-
     :string:starts_with(NowPrint, "py1:"),
     !:string:starts_with(CodePrint, "py1:").
 
+# JavaScript-family code also needs review when its token version changes.
+# Keep the marker aligned with codemodel.ECMAFingerprintV1Prefix.
+spec_drift(SpecRef, CodeRef) :-
+    spec_link(SpecRef, CodeRef, _, _),
+    spec_confirmed(SpecRef, CodeRef, _, CodePrint, _),
+    spec_section(SpecRef, _, _, _),
+    spec_element(CodeRef, _, _, _, _, NowPrint),
+    :string:starts_with(NowPrint, "ecma1:"),
+    !:string:starts_with(CodePrint, "ecma1:").
+
 spec_stale_code(SpecRef, CodeRef) :-
     spec_link(SpecRef, CodeRef, _, _),
     spec_confirmed(SpecRef, CodeRef, SpecPrint, CodePrint, _),

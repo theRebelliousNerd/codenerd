@@ -11,15 +11,16 @@ import (
 
 // Fingerprint identifies source content with its supported layout folding.
 // Go uses native token boundaries and preserves literal and comment spelling.
-// Python also uses native token spans and retains indentation and line
-// structure. Other languages use legacy whitespace folding. Revision
+// Script languages use native token spans and retain physical line
+// boundaries. Python also retains its indentation. Other languages use
+// legacy whitespace folding. Revision
 // identifies exact source text under its existing newline convention.
 func Fingerprint(lang, text string) string {
 	if lang == LangGo {
 		return goFingerprint(text)
 	}
-	if lang == LangPython {
-		return pythonFingerprint(text)
+	if IsScriptLang(lang) {
+		return scriptFingerprint(lang, text)
 	}
 	h := sha256.New()
 	j := joiner{h: h}
@@ -63,7 +64,7 @@ func isWordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode
 // FingerprintVersionMismatch reports that a retained digest cannot be
 // compared in the current native source fingerprint format.
 func FingerprintVersionMismatch(retained, current string) bool {
-	for _, prefix := range []string{GoFingerprintV1Prefix, PythonFingerprintV1Prefix} {
+	for _, prefix := range []string{GoFingerprintV1Prefix, PythonFingerprintV1Prefix, ECMAFingerprintV1Prefix} {
 		if strings.HasPrefix(current, prefix) {
 			return !strings.HasPrefix(retained, prefix)
 		}
