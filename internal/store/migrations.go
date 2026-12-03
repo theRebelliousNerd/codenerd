@@ -524,92 +524,26 @@ func MigrateV3ToV4(db *sql.DB) error {
 	return nil
 }
 
-// BackfillContentHashes computes SHA256 hashes for all atoms missing content_hash.
+// BackfillContentHashes computes SHA256 hashes for atoms with missing hashes.
+// The returned count includes only changes committed by this call.
 func BackfillContentHashes(db *sql.DB) (int, error) {
 	timer := logging.StartTimer(logging.CategoryStore, "BackfillContentHashes")
 	defer timer.Stop()
 
-	logging.Store("Backfilling content hashes for existing atoms")
-
-	query := "SELECT id, concept, content FROM knowledge_atoms WHERE content_hash IS NULL OR content_hash = ''"
-	logging.StoreDebug("Querying atoms without content_hash")
-
-	rows, err := db.Query(query)
+	columns, err := migrationTableColumns(db, "knowledge_atoms")
 	if err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to query atoms for hash backfill: %v", err)
-		return 0, fmt.Errorf("failed to query atoms for hash backfill: %w", err)
+		return 0, fmt.Errorf("inspect knowledge_atoms for hash backfill: %w", err)
 	}
-	defer rows.Close()
-
-	updated := 0
-	skipped := 0
-
-	// Read all data into memory first to avoid holding the read lock (rows)
-	// while opening a write transaction (tx), which can fail or deadlock in SQLite.
-	type atomRecord struct {
-		id      int64
-		concept string
-		content string
-	}
-	var records []atomRecord
-	for rows.Next() {
-		var r atomRecord
-		if err := rows.Scan(&r.id, &r.concept, &r.content); err != nil {
-			skipped++
-			continue
-		}
-		records = append(records, r)
-	}
-
-	// Close rows explicitly before starting the transaction
-	if err := rows.Err(); err != nil {
-		logging.Get(logging.CategoryStore).Error("Error iterating atoms during backfill: %v", err)
-		return 0, fmt.Errorf("error iterating atoms: %w", err)
-	}
-	rows.Close()
-
-	if len(records) > 0 {
-		tx, err := db.Begin()
-		if err != nil {
-			logging.Get(logging.CategoryStore).Error("Failed to begin transaction for hash backfill: %v", err)
-			return 0, fmt.Errorf("failed to begin transaction: %w", err)
-		}
-		defer tx.Rollback() // Safe to call if committed
-
-		updateQuery := "UPDATE knowledge_atoms SET content_hash = ? WHERE id = ?"
-		stmt, err := tx.Prepare(updateQuery)
-		if err != nil {
-			logging.Get(logging.CategoryStore).Error("Failed to prepare statement for hash backfill: %v", err)
-			return 0, fmt.Errorf("failed to prepare statement: %w", err)
-		}
-		defer stmt.Close()
-
-		for _, r := range records {
-			hash := ComputeContentHash(r.concept, r.content)
-
-			if _, err := stmt.Exec(hash, r.id); err != nil {
-				logging.Get(logging.CategoryStore).Warn("Failed to update hash for atom %d: %v", r.id, err)
-				skipped++
-				continue
-			}
-			updated++
-		}
-
-		if err := tx.Commit(); err != nil {
-			logging.Get(logging.CategoryStore).Error("Failed to commit transaction for hash backfill: %v", err)
-			return updated, fmt.Errorf("failed to commit transaction: %w", err)
-		}
-	}
-
-	logging.Store("Backfilled content hashes: updated=%d, skipped=%d", updated, skipped)
-	return updated, nil
+	return backfillKnowledgeAtomHashes(db, columns["id"])
 }
 
 // ComputeContentHash generates a SHA256 hash for a knowledge atom.
 func ComputeContentHash(concept, content string) string {
-	combined := concept + "::" + content
-	hash := sha256.Sum256([]byte(combined))
-	return hex.EncodeToString(hash[:])
+	digest := sha256.New()
+	digest.Write([]byte(concept))
+	digest.Write([]byte("::"))
+	digest.Write([]byte(content))
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
 // RunAllMigrations runs all necessary migrations to bring the database to the target version.

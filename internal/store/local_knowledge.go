@@ -137,120 +137,28 @@ func (s *LocalStore) ensureContentHashes() error {
 	timer := logging.StartTimer(logging.CategoryStore, "ensureContentHashes")
 	defer timer.Stop()
 
-	// Check if knowledge_atoms table exists
-	var tableExists int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='knowledge_atoms'").Scan(&tableExists); err != nil || tableExists == 0 {
-		logging.StoreDebug("knowledge_atoms table does not exist, skipping backfill")
+	exists, err := tableExistsStrict(s.db, "knowledge_atoms")
+	if err != nil {
+		return fmt.Errorf("look for knowledge_atoms table: %w", err)
+	}
+	if !exists {
 		return nil
 	}
-
-	// Check if content_hash column exists. NOTE: do NOT use defer
-	// rows.Close() here — go-sqlite3 holds the underlying connection
-	// until rows.Close returns, and the QueryRow below would block
-	// waiting for that connection (caused a 9-minute deadlock in
-	// TestPersistFastSnapshotToDB_PreservesGlobalFacts before this was
-	// reverted). Close explicitly before the next query.
-	rows, err := s.db.Query("PRAGMA table_info(knowledge_atoms)")
+	columns, err := migrationTableColumns(s.db, "knowledge_atoms")
 	if err != nil {
-		return fmt.Errorf("failed to get table info: %w", err)
+		return fmt.Errorf("inspect knowledge_atoms for hash backfill: %w", err)
 	}
-	hasContentHash := false
-	hasTags := false
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull, pk int
-		var dfltValue any
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
-			continue
-		}
-		if name == "content_hash" {
-			hasContentHash = true
-		}
-		if name == "tags" {
-			hasTags = true
-		}
-	}
-	if err := rows.Close(); err != nil {
-		logging.Get(logging.CategoryStore).Warn("ensureContentHashes: rows.Close() failed: %v", err)
-	}
-
-	if hasTags {
+	if columns["tags"] {
 		if err := s.backfillKnowledgeAtomTags(); err != nil {
 			logging.Get(logging.CategoryStore).Warn("ensureContentHashes: backfillKnowledgeAtomTags failed: %v", err)
 		}
 	}
-
-	if !hasContentHash {
+	if !columns["content_hash"] {
 		logging.StoreDebug("content_hash column does not exist, skipping backfill")
 		return nil
 	}
-
-	// Count atoms missing content_hash
-	var missingCount int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM knowledge_atoms WHERE content_hash IS NULL OR content_hash = ''").Scan(&missingCount); err != nil {
-		return fmt.Errorf("failed to count missing hashes: %w", err)
-	}
-
-	if missingCount == 0 {
-		logging.StoreDebug("All atoms have content_hash, no backfill needed")
-		return nil
-	}
-
-	logging.Store("Backfilling content_hash for %d atoms", missingCount)
-
-	// Fetch and update atoms missing content_hash
-	atomRows, err := s.db.Query("SELECT id, concept, content FROM knowledge_atoms WHERE content_hash IS NULL OR content_hash = ''")
-	if err != nil {
-		return fmt.Errorf("failed to query atoms for backfill: %w", err)
-	}
-	defer atomRows.Close()
-
-	type pendingUpdate struct {
-		id   int64
-		hash string
-	}
-	var pending []pendingUpdate
-	for atomRows.Next() {
-		var id int64
-		var concept, content string
-		if err := atomRows.Scan(&id, &concept, &content); err != nil {
-			continue
-		}
-		pending = append(pending, pendingUpdate{
-			id:   id,
-			hash: ComputeContentHash(concept, content),
-		})
-	}
-	// Close the read cursor before writing to avoid SQLITE_BUSY/locked errors.
-	atomRows.Close()
-
-	updated := 0
-	if len(pending) > 0 {
-		tx, txErr := s.db.Begin()
-		if txErr != nil {
-			return fmt.Errorf("failed to begin backfill transaction: %w", txErr)
-		}
-		stmt, prepErr := tx.Prepare("UPDATE knowledge_atoms SET content_hash = ? WHERE id = ?")
-		if prepErr != nil {
-			tx.Rollback()
-			return fmt.Errorf("failed to prepare backfill update: %w", prepErr)
-		}
-		for _, u := range pending {
-			if _, err := stmt.Exec(u.hash, u.id); err != nil {
-				logging.Get(logging.CategoryStore).Warn("Failed to update hash for atom %d: %v", u.id, err)
-				continue
-			}
-			updated++
-		}
-		stmt.Close()
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit backfill: %w", err)
-		}
-	}
-
-	logging.Store("Backfilled content_hash for %d/%d atoms", updated, missingCount)
-	return nil
+	_, err = backfillKnowledgeAtomHashes(s.db, columns["id"])
+	return err
 }
 
 func (s *LocalStore) backfillKnowledgeAtomTags() error {
