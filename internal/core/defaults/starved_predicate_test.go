@@ -141,34 +141,17 @@ func mangleCorpus(t *testing.T, corpusDir string) (declared map[string]string, p
 	return declared, produced, consumed, externalDecl
 }
 
-// goStringLiterals returns every lowercase identifier appearing as a quoted
-// string in non-test Go under internal/ and cmd/.
+// goStringLiterals gathers predicate mentions and assertion literals from
+// non-test Go under internal/ and cmd/. The caller reads provider registrations
+// separately when it needs to distinguish inert registrations from producers.
 //
 // Deliberately over-approximate: a name mentioned anywhere in Go counts as
 // possibly produced. The cost of a false "produced" is one missed finding; the
 // cost of a false "starved" is a failing test that sends someone hunting for a
 // bug that is not there.
-//
-// There is one case where that is not over-approximation but a wrong answer, so
-// the pieces needed to judge it are returned too. The external predicate table
-// names providers that RealKernel binds only for declarations with external().
-// Against a plain Decl the handler never runs, yet the registration and the
-// handler body both put p's name in a Go string.
-//
-// Measured 2026-09-20: a dogfood run added four such registrations
-// (target_is_large, target_is_complex, target_word_count,
-// target_contains_multiple_files) against plain Decls, and this gate reported
-// all four as "no longer starved". Nothing had changed -- the rules they feed
-// still derive nothing, and the run's own verdict was /unverified.
-//
-// So `registered` is every provider name and `asserts` is every real kernel
-// assert (the same boundary-anchored literal the undeclared gate counts). A
-// predicate with a live production route -- a rule head, an Assert, or an
-// external() Decl -- is produced; an inert registration is not.
-func goStringLiterals(t *testing.T, root string) (all, registered, asserts map[string]struct{}) {
+func goStringLiterals(t *testing.T, root string) (all, asserts map[string]struct{}) {
 	t.Helper()
 	out := make(map[string]struct{}, 4096)
-	registered = goExternalRegistrations(t, root)
 	asserts = make(map[string]struct{})
 	for _, sub := range []string{"internal", "cmd"} {
 		err := filepath.WalkDir(filepath.Join(root, sub), func(path string, d os.DirEntry, err error) error {
@@ -208,11 +191,14 @@ func goStringLiterals(t *testing.T, root string) (all, registered, asserts map[s
 			t.Fatalf("walk %s: %v", sub, err)
 		}
 	}
-	return out, registered, asserts
+	return out, asserts
 }
 
 // Read the actual registration keys without importing core, which embeds this
 // package. Mentions elsewhere in the file are not provider registrations.
+// RealKernel binds registered providers only for declarations with external().
+// In the 2026-09-20 dogfood run, four registrations against plain declarations
+// looked like producers to the literal scan even though their handlers never ran.
 func goExternalRegistrations(t *testing.T, root string) map[string]struct{} {
 	t.Helper()
 	path := filepath.Join(root, "internal", "core", "external_predicates.go")
@@ -286,7 +272,8 @@ func currentStarvedPredicates(t *testing.T) []string {
 	root := repoRootFrom(t, cwd)
 
 	declared, produced, consumed, externalDecl := mangleCorpus(t, filepath.Join(root, "internal", "core", "defaults"))
-	goNames, registered, asserts := goStringLiterals(t, root)
+	registered := goExternalRegistrations(t, root)
+	goNames, asserts := goStringLiterals(t, root)
 
 	var starved []string
 	for pred := range consumed {
@@ -441,11 +428,14 @@ func TestGoStringLiterals_ShardManifestIsNotAProducer(t *testing.T) {
 	}
 	write("internal/shards/registration.go", "package shards\nvar owned = []string{\"only_homed\", \"also_asserted\"}\n")
 	write("internal/world/scan.go", "package world\nvar f = Fact{Predicate: \"also_asserted\"}\n")
-	all, _, _ := goStringLiterals(t, root)
+	all, asserts := goStringLiterals(t, root)
 	if _, ok := all["only_homed"]; ok {
 		t.Error("a predicate named only in the shard manifest counts as produced")
 	}
 	if _, ok := all["also_asserted"]; !ok {
 		t.Error("control: a predicate another file asserts must still count as produced")
+	}
+	if _, ok := asserts["also_asserted"]; !ok {
+		t.Error("control: the scan must still record an assertion outside the manifest")
 	}
 }
