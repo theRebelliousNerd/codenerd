@@ -58,6 +58,7 @@ feedback_name(/ready).
 		{"prose_before_decimal", "Résumé of the proposed relation.\n" + `feedback_out(Text) :- feedback_text(Text), feedback_number(1.25).` + "\nThis uses the observed value.", `feedback_out(Text) :- feedback_text(Text), feedback_number(1.25).`, `feedback_out("active")`},
 		{"prose_before_literal_period", "This is the relation.\n" + `feedback_out("v1.2") :- feedback_text("active.v1").` + "\nThe label is preserved.", `feedback_out("v1.2") :- feedback_text("active.v1").`, `feedback_out("v1.2")`},
 		{"prose_before_qualified_predicate", "This is the relation.\n" + `feedback_out("active") :- feedback.number(1.25).` + "\nThe qualified input is preserved.", `feedback_out("active") :- feedback.number(1.25).`, `feedback_out("active")`},
+		{"prose_before_qualified_rule_admitted", "This proposal uses the qualified observation.\n" + `feedback_out("qualified.v2") :- feedback.number(1.25), feedback_text("active.v1").` + "\nThe grounded label stays the same.", `feedback_out("qualified.v2") :- feedback.number(1.25), feedback_text("active.v1").`, `feedback_out("qualified.v2")`},
 		{"quoted_prose_decoy", "An example of the syntax is \"other(X) :- some.thing(X).\".\n" + `feedback_out("active") :- feedback_text("active").`, `feedback_out("active") :- feedback_text("active").`, `feedback_out("active")`},
 
 		{"single_quoted_escape", `feedback_out('a\\+b') :- feedback_text("active").`, `feedback_out('a\\+b') :- feedback_text("active").`, `feedback_out('a\\+b')`},
@@ -106,7 +107,7 @@ feedback_name(/ready).
 				}
 				return
 			}
-			require.NoError(t, err, "diagnostics: %.1000v", got.Errors)
+			require.NoError(t, err, "diagnostics: %.1000s", fmt.Sprint(got.Errors))
 			require.True(t, got.Valid)
 			require.Equal(t, 1, got.Attempts)
 			require.NoError(t, mangleEvaluationContains(t, schema+input+got.Rule, test.query))
