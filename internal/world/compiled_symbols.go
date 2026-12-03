@@ -3,7 +3,6 @@ package world
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"strconv"
 	"strings"
 
@@ -125,6 +124,18 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 	if db == nil || (len(changed) == 0 && len(deleted) == 0) {
 		return nil, nil, false, nil
 	}
+	candidates := make([]string, 0, len(changed)+len(deleted))
+	for _, group := range [][]string{changed, deleted} {
+		for _, path := range group {
+			if codemodel.LanguageOf(path) != codemodel.LangGo && IsDeepMappablePath(path) {
+				candidates = append(candidates, canonicalScanPath(root, path))
+			}
+		}
+	}
+	cached, err := db.LoadDeepWorldFiles(candidates)
+	if err != nil || len(cached) == 0 {
+		return nil, nil, false, err
+	}
 	hashes := make(map[string]string, len(updates))
 	for _, update := range updates {
 		hashes[update.Meta.Path] = update.Meta.Hash
@@ -132,25 +143,19 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 	var paths []string
 	var facts []core.Fact
 	corrupt := false
-	for _, path := range append(append([]string(nil), changed...), deleted...) {
-		lang := codemodel.LanguageOf(path)
-		if lang == codemodel.LangGo || !IsDeepMappablePath(path) {
+	for _, canonical := range candidates {
+		old, ok := cached[canonical]
+		if !ok {
 			continue
 		}
-		canonical := canonicalScanPath(root, path)
-		old, fingerprint, err := db.LoadWorldFactsForFile(canonical, "deep")
-		if errors.Is(err, store.ErrCorruptWorldCache) {
+		delete(cached, canonical) // Each owner is retired at most once.
+		if old.Corrupt {
 			corrupt = true
-		} else if err != nil {
-			return nil, nil, false, err
 		} else {
-			if len(old) == 0 {
-				continue
-			}
 			// The previous fast manifest is not evidence of what the deep
 			// mapper saw. Only a matching, current deep fingerprint proves
 			// these rows describe the observed bytes.
-			stamp, current := strings.CutPrefix(fingerprint, deepProjectionStamp(lang))
+			stamp, current := strings.CutPrefix(old.Fingerprint, deepProjectionStamp(codemodel.LanguageOf(canonical)))
 			if current {
 				if deep, ok := parseContentFingerprint(stamp); ok && deep.hash == hashes[canonical] {
 					continue
@@ -158,7 +163,7 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 			}
 		}
 		paths = append(paths, canonical)
-		for _, input := range old {
+		for _, input := range old.Facts {
 			facts = append(facts, core.Fact{Predicate: input.Predicate, Args: input.Args})
 		}
 	}
