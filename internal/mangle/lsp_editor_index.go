@@ -42,7 +42,9 @@ func lspTokens(content string, source []rune) []lspToken {
 
 	lexer := gen.NewMangleLexer(antlr.NewInputStream(content))
 	lexer.RemoveErrorListeners()
-	var tokens []lspToken
+	// Reserve a bounded estimate to avoid repeatedly copying the token
+	// slice on ordinary policy documents, including files with long literals.
+	tokens := make([]lspToken, 0, min(len(source)/2, 4096))
 	var offset, column int
 	for token := lexer.NextToken(); token.GetTokenType() != antlr.TokenEOF; token = lexer.NextToken() {
 		if token.GetChannel() != antlr.TokenDefaultChannel {

@@ -126,12 +126,13 @@ func NewLSPServer(engine *Engine) *LSPServer {
 func (s *LSPServer) clearFileEntriesLocked(filePath string) {
 	// Clear definitions
 	for symbol, defs := range s.definitions {
-		var filtered []Definition
+		filtered := defs[:0]
 		for _, d := range defs {
 			if d.FilePath != filePath {
 				filtered = append(filtered, d)
 			}
 		}
+		clear(defs[len(filtered):])
 		if len(filtered) > 0 {
 			s.definitions[symbol] = filtered
 		} else {
@@ -141,12 +142,13 @@ func (s *LSPServer) clearFileEntriesLocked(filePath string) {
 
 	// Clear references
 	for symbol, refs := range s.references {
-		var filtered []Reference
+		filtered := refs[:0]
 		for _, r := range refs {
 			if r.FilePath != filePath {
 				filtered = append(filtered, r)
 			}
 		}
+		clear(refs[len(filtered):])
 		if len(filtered) > 0 {
 			s.references[symbol] = filtered
 		} else {

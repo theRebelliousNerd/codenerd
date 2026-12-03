@@ -81,7 +81,12 @@ func (s *LSPServer) indexWorkspaceDocument(uri, content string) {
 }
 
 func (s *LSPServer) setDocumentLocked(uri, content string, version int, editorOpen bool) {
-	if s.documents[uri] != nil {
+	if prior := s.documents[uri]; prior != nil {
+		if prior.Content == content {
+			prior.Version = version
+			prior.editorOpen = editorOpen
+			return
+		}
 		s.clearFileEntriesLocked(uriToPath(uri))
 	}
 	doc := &Document{

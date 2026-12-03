@@ -78,3 +78,16 @@ func TestLSPNavigationHoverTracksDocumentOwnership(t *testing.T) {
 	require.Nil(t, lspAt(s, "hover", call, 0, 1).Result)
 	require.Empty(t, strings.TrimSpace(s.GetHover(call, 1, 1)))
 }
+
+func TestLSPNavigationReusesIdenticalContent(t *testing.T) {
+	s := NewLSPServer(nil)
+	const uri = "file:///test/identical.mg"
+	const text = "Decl item(X).\nitem(/one)."
+	lspOpen(t, s, uri, text)
+	prior := s.documents[uri]
+	require.Nil(t, s.handleRequest(lspRequest("textDocument/didChange",
+		fmt.Sprintf(`{"textDocument":{"uri":%q,"version":2},"contentChanges":[{"text":%q}]}`, uri, text))))
+	require.Same(t, prior, s.documents[uri])
+	require.Equal(t, 2, s.documents[uri].Version)
+	require.Len(t, lspAt(s, "references", uri, 1, 1).Result, 2)
+}
