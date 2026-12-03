@@ -150,10 +150,10 @@ func ParseScript(path, src string) *File {
 		f.Errors = []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}
 		return f
 	}
-	return parseScriptAt(path, path, "", src)
+	return parseScriptAt(path, path, "", src, false)
 }
 
-func parseScriptAt(path, absPath, root, src string) *File {
+func parseScriptAt(path, absPath, root, src string, structure bool) *File {
 	src = Normalize(src)
 	lang := LanguageOf(path)
 	f := newFile(path, lang, src)
@@ -186,7 +186,11 @@ func parseScriptAt(path, absPath, root, src string) *File {
 		}
 	}
 	sc.collectErrors(rootNode)
-	return sc.finish(f, rootNode)
+	sc.finish(f, rootNode)
+	if structure && lang == LangPython && f.Parsed {
+		f.pythonTokens = pythonTokenSpans(rootNode, src)
+	}
+	return f
 }
 
 func newScrape(path, abs, root, src, lang string) *scrape {

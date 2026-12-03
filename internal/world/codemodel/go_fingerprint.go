@@ -12,12 +12,6 @@ import (
 // GoFingerprintV1Prefix identifies Go fingerprints computed from native tokens.
 const GoFingerprintV1Prefix = "go1:"
 
-// GoFingerprintVersionMismatch reports that the retained hash cannot be
-// compared as Go source evidence to the current token fingerprint.
-func GoFingerprintVersionMismatch(retained, current string) bool {
-	return strings.HasPrefix(current, GoFingerprintV1Prefix) && !strings.HasPrefix(retained, GoFingerprintV1Prefix)
-}
-
 // GoFileFingerprint uses the index's existing syntax result. Broken Go files
 // need byte-wise identity because optional token layout assumes valid syntax.
 func GoFileFingerprint(text string, parsed bool) string {

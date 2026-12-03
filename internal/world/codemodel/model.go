@@ -292,7 +292,8 @@ type File struct {
 	// Parsed reports whether the language parser accepted the whole file.
 	Parsed bool
 
-	lineStarts []int
+	lineStarts   []int
+	pythonTokens []pythonTokenSpan
 }
 
 // SyntaxError is one positioned parse error.
@@ -391,6 +392,16 @@ func Parse(path, src string) (f *File, ok bool) {
 // file (the workspace-relative one the structure index addresses). When root
 // is empty, resolved files are absolute if absPath is.
 func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
+	return parseRoot(path, absPath, root, src, false)
+}
+
+// ParseRootForStructure also captures the Python token evidence that the
+// structure index needs while the native parse tree is available.
+func ParseRootForStructure(path, absPath, root, src string) (f *File, ok bool) {
+	return parseRoot(path, absPath, root, src, true)
+}
+
+func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok bool) {
 	if IsMarkdownPath(path) {
 		return ParseMarkdown(path, src), true
 	}
@@ -400,7 +411,7 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 	case LangMangle:
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
-		return parseScriptAt(path, absPath, root, src), true
+		return parseScriptAt(path, absPath, root, src, structure), true
 	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR:
 		return parseCompiled(path, src), true
 	case LangSQL:

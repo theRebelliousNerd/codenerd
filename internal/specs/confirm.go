@@ -84,7 +84,7 @@ func (c Confirmations) Keys() []LinkKey {
 //   - A link with no confirmation is confirmed at what it says now: a fresh
 //     checkout, or a link written today, has no drift to report.
 //   - Both sides differ from a comparable confirmed pair: the pair is confirmed
-//     again. A Go fingerprint version change requires an explicit review.
+//     again. A native fingerprint version change requires an explicit review.
 //   - One side differs: the confirmation stays, and the first scan to see that
 //     side differ is remembered, so the report can say since when.
 //   - A side back at its confirmed content is no longer changed.
@@ -109,7 +109,7 @@ func Reconcile(prev Confirmations, links []Link, sections, elements map[string]s
 		}
 		specMoved, codeMoved := old.SpecFingerprint != sf, old.CodeFingerprint != cf
 		switch {
-		case specMoved && codeMoved && !codemodel.GoFingerprintVersionMismatch(old.CodeFingerprint, cf):
+		case specMoved && codeMoved && !codemodel.FingerprintVersionMismatch(old.CodeFingerprint, cf):
 			out[key] = Confirmation{SpecFingerprint: sf, CodeFingerprint: cf, ConfirmedAt: now}
 		default:
 			c := old

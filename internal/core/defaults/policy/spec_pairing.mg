@@ -28,6 +28,16 @@ spec_drift(SpecRef, CodeRef) :-
     :string:starts_with(NowPrint, "go1:"),
     !:string:starts_with(CodePrint, "go1:").
 
+# Python retains the same review boundary for its native token version.
+# Keep the marker aligned with codemodel.PythonFingerprintV1Prefix.
+spec_drift(SpecRef, CodeRef) :-
+    spec_link(SpecRef, CodeRef, _, _),
+    spec_confirmed(SpecRef, CodeRef, _, CodePrint, _),
+    spec_section(SpecRef, _, _, _),
+    spec_element(CodeRef, _, _, _, _, NowPrint),
+    :string:starts_with(NowPrint, "py1:"),
+    !:string:starts_with(CodePrint, "py1:").
+
 spec_stale_code(SpecRef, CodeRef) :-
     spec_link(SpecRef, CodeRef, _, _),
     spec_confirmed(SpecRef, CodeRef, SpecPrint, CodePrint, _),

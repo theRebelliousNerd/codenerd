@@ -258,7 +258,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		importNames: make(map[string]string),
 		idents:      make(map[string]int),
 	}
-	if f.lang != codemodel.LangGo {
+	if f.lang != codemodel.LangGo && f.lang != codemodel.LangPython {
 		f.contentFP = codemodel.Fingerprint(f.lang, string(data))
 	}
 	if codemodel.IsScriptLang(f.lang) {
@@ -281,7 +281,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 			if e.Kind == codemodel.KindHeader {
 				continue
 			}
-			sym := symbolFromElement(e, model.Text(e), canonical, f.pkg, f.dir, f.lang)
+			sym := symbolFromElement(e, model, canonical, f.pkg, f.dir, f.lang)
 			sym.ID = compiledSymbolID(canonical, e)
 			f.symbols = append(f.symbols, sym)
 		}
@@ -295,7 +295,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		}
 		for i := range model.Elements {
 			e := &model.Elements[i]
-			sym := symbolFromElement(e, model.Text(e), canonical, "", f.dir, f.lang)
+			sym := symbolFromElement(e, model, canonical, "", f.dir, f.lang)
 			sym.ID = e.Key
 			sym.bodyPreds = codemodel.MangleBodyPredicates(model.Text(e))
 			f.symbols = append(f.symbols, sym)
@@ -322,7 +322,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		if e.Kind == codemodel.KindHeader {
 			continue
 		}
-		f.symbols = append(f.symbols, symbolFromElement(e, model.Text(e), canonical, f.pkg, f.dir, f.lang))
+		f.symbols = append(f.symbols, symbolFromElement(e, model, canonical, f.pkg, f.dir, f.lang))
 	}
 	if node == nil {
 		return f
@@ -355,13 +355,19 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 	return f
 }
 
-func symbolFromElement(e *codemodel.Element, text, canonical, pkg, dir, lang string) StructSymbol {
+func symbolFromElement(e *codemodel.Element, model *codemodel.File, canonical, pkg, dir, lang string) StructSymbol {
+	var fingerprint string
+	if lang == codemodel.LangPython {
+		fingerprint = model.StructureFingerprint(e)
+	} else {
+		fingerprint = codemodel.Fingerprint(lang, model.Text(e))
+	}
 	sym := StructSymbol{
 		Key: e.Key, Kind: string(e.Kind), File: canonical,
 		StartLine: e.StartLine, EndLine: e.EndLine,
 		startByte: e.Start, endByte: e.End,
 		Signature: e.Signature, Doc: e.Doc, Revision: e.Revision, Exported: e.Exported,
-		Fingerprint: codemodel.Fingerprint(lang, text),
+		Fingerprint: fingerprint,
 		name:        e.Name, receiver: e.Receiver, pkg: pkg, dir: dir, lang: lang,
 	}
 	if e.Kind == codemodel.KindSyntaxError {
@@ -389,7 +395,7 @@ func symbolFromElement(e *codemodel.Element, text, canonical, pkg, dir, lang str
 // sits inside its class, and the call belongs to the method.
 func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 	root := workspaceRootOf(fsPath, canonical)
-	model, ok := codemodel.ParseRoot(canonical, fsPath, root, src)
+	model, ok := codemodel.ParseRootForStructure(canonical, fsPath, root, src)
 	if !ok || model == nil {
 		f.parsed = false
 		f.errors = append(f.errors, "no element model for "+canonical)
@@ -397,6 +403,9 @@ func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 	}
 	f.pkg = strings.TrimSuffix(filepath.Base(canonical), filepath.Ext(canonical))
 	f.parsed = model.Parsed
+	if f.lang == codemodel.LangPython {
+		f.contentFP = model.StructureFingerprint(nil)
+	}
 	for _, se := range model.Errors {
 		f.errors = append(f.errors, fmt.Sprintf("line %d:%d: %s", se.Line, se.Column, se.Msg))
 	}
@@ -423,7 +432,7 @@ func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 		if e.Kind == codemodel.KindHeader {
 			continue
 		}
-		f.symbols = append(f.symbols, symbolFromElement(e, model.Text(e), canonical, f.pkg, f.dir, f.lang))
+		f.symbols = append(f.symbols, symbolFromElement(e, model, canonical, f.pkg, f.dir, f.lang))
 	}
 	for _, c := range model.Calls {
 		id, key := f.callOwner(c.Start, c.End)
