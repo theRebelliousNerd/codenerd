@@ -147,6 +147,55 @@ func TestEnsureModel_AutoPullsWhenMissing(t *testing.T) {
 	}
 }
 
+func TestEnsureModel_BootstrapDeadlineDoesNotPoisonLaterPull(t *testing.T) {
+	const model = "test-model"
+	var pulls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_ = json.NewEncoder(w).Encode(ollamaTagsResponse{Models: nil})
+		case "/api/pull":
+			var req ollamaPullRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name != model || req.Stream {
+				t.Errorf("unexpected pull: %+v, decode error: %v", req, err)
+				http.Error(w, "unexpected pull", http.StatusBadRequest)
+				return
+			}
+			pulls.Add(1)
+			_ = json.NewEncoder(w).Encode(ollamaPullStatus{Status: "success"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	engine, err := NewOllamaEngine(server.URL, model, 768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	expired, cancelExpired := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if err := engine.EnsureModel(expired); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired bootstrap EnsureModel = %v, want context.DeadlineExceeded", err)
+	}
+	if pulls.Load() != 0 || engine.modelReady || engine.pullAttempted {
+		t.Fatalf("expired bootstrap left pulls=%d ready=%t attempted=%t", pulls.Load(), engine.modelReady, engine.pullAttempted)
+	}
+
+	if err := engine.EnsureModel(ctx); err != nil {
+		t.Fatalf("EnsureModel after expired bootstrap: %v", err)
+	}
+	if !engine.modelReady || engine.Model() != model || pulls.Load() != 1 {
+		t.Fatalf("first healthy ensure left ready=%t model=%q pulls=%d, want ready %q after one pull",
+			engine.modelReady, engine.Model(), pulls.Load(), model)
+	}
+	if err := engine.EnsureModel(ctx); err != nil || pulls.Load() != 1 {
+		t.Fatalf("ready-model reuse: error=%v pulls=%d, want one total pull", err, pulls.Load())
+	}
+}
+
 func TestEnsureModel_BootstrapCancellationDoesNotPoisonLaterPull(t *testing.T) {
 	const model = "test-model"
 	var pullCalls atomic.Int32
