@@ -4,12 +4,17 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"codenerd/internal/config"
 	"codenerd/internal/core"
 	"codenerd/internal/perception"
 	"codenerd/internal/session"
@@ -26,7 +31,6 @@ type sekMockLLMClient struct {
 	responses []string
 	idx       int
 	mu        sync.Mutex
-	delay     time.Duration
 }
 
 func (m *sekMockLLMClient) Complete(ctx context.Context, prompt string) (string, error) {
@@ -36,14 +40,6 @@ func (m *sekMockLLMClient) CompleteWithSystem(ctx context.Context, systemPrompt,
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.delay > 0 {
-		select {
-		case <-time.After(m.delay):
-			// delay completed
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -58,9 +54,6 @@ func (m *sekMockLLMClient) CompleteWithSystem(ctx context.Context, systemPrompt,
 func (m *sekMockLLMClient) CompleteWithTools(ctx context.Context, systemPrompt, userInput string, tools []types.ToolDefinition) (*types.LLMToolResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.delay > 0 {
-		time.Sleep(m.delay)
-	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -459,27 +452,57 @@ func TestE2E_SessionKernel_Temporal_ContextCancellationDuringQuery(t *testing.T)
 	}
 }
 
+// sekDeadlineLLM observes the real generation context and finishes only once
+// its deadline cancels it. The virtual clock advances after it starts waiting.
+type sekDeadlineLLM struct {
+	sekMockLLMClient
+	started  bool
+	deadline time.Time
+}
+
+func (m *sekDeadlineLLM) waitForDeadline(ctx context.Context) error {
+	m.started = true
+	m.deadline, _ = ctx.Deadline()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (m *sekDeadlineLLM) CompleteWithSystem(ctx context.Context, _, _ string) (string, error) {
+	return "", m.waitForDeadline(ctx)
+}
+
+func (m *sekDeadlineLLM) CompleteWithTools(ctx context.Context, _, _ string, _ []types.ToolDefinition) (*types.LLMToolResponse, error) {
+	return nil, m.waitForDeadline(ctx)
+}
+
 func TestE2E_SessionKernel_Temporal_SlowLLM_SessionTimeout(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping slow test in short mode")
+	kernel, err := core.NewRealKernel()
+	if err != nil {
+		t.Fatal(err)
 	}
+	workspace := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		llm := &sekDeadlineLLM{}
+		executor := session.NewExecutor(kernel, nil, llm, nil, nil, &sekMockTransducer{})
+		cfg := session.DefaultExecutorConfig()
+		cfg.WorkspaceRoot = workspace
+		executor.SetConfig(cfg)
 
-	kernel, _ := core.NewRealKernel()
-	virtualStore := core.NewVirtualStore(nil)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
 
-	llm := &sekMockLLMClient{delay: 3 * time.Second} // Slower than tool timeout
-	cfg := session.DefaultExecutorConfig()
-	cfg.ToolTimeout = 1 * time.Second // Tight timeout
-
-	executor := session.NewExecutor(kernel, virtualStore, llm, nil, nil, &sekMockTransducer{})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	_, err := executor.Process(ctx, "trigger slow llm")
-	if err == nil {
-		t.Errorf("Expected context deadline exceeded error, but got nil")
-	}
+		result, err := executor.Process(ctx, "explain the workspace")
+		if !llm.started || !llm.deadline.Equal(deadline) {
+			t.Fatalf("generation started = %v with deadline %v, want caller's deadline %v", llm.started, llm.deadline, deadline)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Process returned result %+v and error %v, want deadline exceeded", result, err)
+		}
+		if result == nil || !errors.Is(result.Error, context.DeadlineExceeded) || result.Response != "" {
+			t.Fatalf("timed-out generation did not settle as a failed turn: %+v", result)
+		}
+	})
 }
 
 func TestE2E_SessionKernel_Temporal_RapidFactChurn(t *testing.T) {
@@ -744,28 +767,33 @@ func TestE2E_SessionKernel_VirtualStoreIsolationAndRouting(t *testing.T) {
 }
 
 func TestE2E_SessionKernel_InvalidConfigRejection(t *testing.T) {
-	// Tests behavior when an invalid configuration or nil config is passed
-	// to Executor, but safety gate is required.
-	kernel, _ := core.NewRealKernel()
-	_ = core.NewVirtualStore(nil)
-	llm := &sekMockLLMClient{}
-	transducer := &sekMockTransducer{}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"session":{"tool_timeout":"0s"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.LoadUserConfig(path)
+	var invalid *config.ConfigError
+	if loaded != nil || !errors.As(err, &invalid) {
+		t.Fatalf("LoadUserConfig returned config=%v, error=%v, want an invalid config error", loaded != nil, err)
+	}
+	if invalid.Path != path || len(invalid.Problems) != 1 || invalid.Problems[0].Path != "session.tool_timeout" {
+		t.Fatalf("invalid tool timeout was not identified in %s: %v", path, invalid)
+	}
+}
 
-	// Create with config that has impossible constraints
-	cfg := session.DefaultExecutorConfig()
-	cfg.ToolTimeout = 0 // Invalid
-	_ = cfg
-
-	executor := session.NewExecutor(kernel, nil, llm, nil, nil, transducer)
-	// Apply bad config conceptually here (NewExecutor doesn't take config directly in current refactor)
-	// But we can test Process behavior under extreme constraints.
-
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Millisecond)
+func TestE2E_SessionKernel_ExpiredDeadlineBeforeProcess(t *testing.T) {
+	kernel, err := core.NewRealKernel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	llm := &sekDeadlineLLM{}
+	executor := session.NewExecutor(kernel, nil, llm, nil, nil, &sekMockTransducer{})
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 
-	_, err := executor.Process(ctx, "instant timeout request")
-	if err == nil {
-		t.Errorf("Expected instant timeout error due to context constraints, got nil")
+	result, err := executor.Process(ctx, "explain the workspace")
+	if result != nil || !errors.Is(err, context.DeadlineExceeded) || llm.started {
+		t.Fatalf("expired Process returned result=%+v, error=%v, generation started=%v", result, err, llm.started)
 	}
 }
 
