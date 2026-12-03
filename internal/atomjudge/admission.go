@@ -119,8 +119,12 @@ func (a Admission) Check(ctx context.Context, candidate *prompt.PromptAtom, exis
 	if a.Asker == nil {
 		return AdmissionVerdict{Decision: Unjudged, Reason: "Jev is not configured"}, nil
 	}
-	compare := nearest(candidate, existing, a.Compare, true)
-	if err := checkComparisonRevisions(candidate, existing, compare); err != nil {
+	var compare []*prompt.PromptAtom
+	var err error
+	if a.Compare > 0 {
+		compare, err = admissionComparisons(candidate, existing, a.Compare)
+	}
+	if err != nil {
 		return AdmissionVerdict{Decision: Unjudged, Reason: err.Error()}, nil
 	}
 	at, err := JudgeAtomicity(ctx, a.Asker, candidate, compare)
@@ -128,6 +132,39 @@ func (a Admission) Check(ctx context.Context, candidate *prompt.PromptAtom, exis
 		return AdmissionVerdict{Decision: Unjudged, Reason: "no Jev reading: " + err.Error()}, nil
 	}
 	return a.decide(compare, at), nil
+}
+
+func admissionComparisons(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int) ([]*prompt.PromptAtom, error) {
+	pool := reachingAtoms(candidate, existing)
+	selected := Nearest(candidate, pool, k)
+	repeated, err := checkComparisonRevisions(pool, selected)
+	if err != nil {
+		return nil, err
+	}
+	if repeated {
+		selected = nearest(candidate, pool, k, true)
+		_, err = checkComparisonRevisions(pool, selected)
+	}
+	return selected, err
+}
+
+// Reuse the caller's pool when all atoms reach. Otherwise copy the eligible
+// entries in their original order so lexical ranking retains stable ties.
+func reachingAtoms(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom) []*prompt.PromptAtom {
+	var pool []*prompt.PromptAtom
+	for i, e := range existing {
+		if e == nil || Reaches(e, candidate) {
+			if pool != nil {
+				pool = append(pool, e)
+			}
+		} else if pool == nil {
+			pool = append(make([]*prompt.PromptAtom, 0, len(existing)-1), existing[:i]...)
+		}
+	}
+	if pool != nil {
+		return pool
+	}
+	return existing
 }
 
 func (a Admission) decide(compare []*prompt.PromptAtom, at *Atomicity) AdmissionVerdict {
@@ -211,9 +248,7 @@ func Nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int)
 	return nearest(candidate, existing, k, false)
 }
 
-// Admission ranks reaching atoms and reserves one slot per ID. The selected
-// IDs must still pass checkComparisonRevisions before they become evidence.
-func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int, admission bool) []*prompt.PromptAtom {
+func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int, distinctIDs bool) []*prompt.PromptAtom {
 	if k <= 0 || len(existing) == 0 {
 		return nil
 	}
@@ -239,7 +274,7 @@ func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int,
 	}
 	all := make([]scored, 0, capacity)
 	for _, e := range existing {
-		if e == nil || e.ID == candidate.ID || strings.TrimSpace(e.Content) == "" || (admission && !Reaches(e, candidate)) {
+		if e == nil || e.ID == candidate.ID || strings.TrimSpace(e.Content) == "" {
 			continue
 		}
 		clear(existingVector)
@@ -256,7 +291,7 @@ func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int,
 		if len(all) == k && order(entry, all[k-1]) >= 0 {
 			continue
 		}
-		if admission {
+		if distinctIDs {
 			sameID := slices.IndexFunc(all, func(previous scored) bool { return previous.atom.ID == e.ID })
 			if sameID >= 0 {
 				if order(entry, all[sameID]) >= 0 {
@@ -283,7 +318,7 @@ func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int,
 
 	limit := min(k, len(all))
 	out := make([]*prompt.PromptAtom, 0, limit)
-	if admission && !bounded {
+	if distinctIDs && !bounded {
 		seen := make(map[string]bool, limit)
 		for _, entry := range all {
 			if !seen[entry.atom.ID] {
@@ -304,23 +339,26 @@ func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int,
 
 // A lower-ranked reaching revision can make a shortlisted ID ambiguous even
 // when the other text has no lexical overlap. Check only the selected IDs.
-func checkComparisonRevisions(candidate *prompt.PromptAtom, existing, selected []*prompt.PromptAtom) error {
+func checkComparisonRevisions(pool, selected []*prompt.PromptAtom) (repeated bool, err error) {
 	if len(selected) == 0 {
-		return nil
+		return false, nil
 	}
 	text := make(map[string]string, len(selected))
 	for _, e := range selected {
+		if _, ok := text[e.ID]; ok {
+			repeated = true
+		}
 		text[e.ID] = e.Content
 	}
-	for _, e := range existing {
+	for _, e := range pool {
 		if e == nil {
 			continue
 		}
-		if content, ok := text[e.ID]; ok && content != e.Content && strings.TrimSpace(e.Content) != "" && Reaches(e, candidate) {
-			return ambiguousComparison(e.ID)
+		if content, ok := text[e.ID]; ok && content != e.Content && strings.TrimSpace(e.Content) != "" {
+			return repeated, ambiguousComparison(e.ID)
 		}
 	}
-	return nil
+	return repeated, nil
 }
 
 func wordVector(text string) map[string]float64 {

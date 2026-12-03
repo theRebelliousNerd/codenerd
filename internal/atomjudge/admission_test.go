@@ -146,6 +146,8 @@ func TestAdmission_ComparisonIdentity(t *testing.T) {
 	unselected.ID = "unselected"
 	unselectedRevision := unselected
 	unselectedRevision.Content = "examine documentation"
+	otherRevision := *other
+	otherRevision.Content = "examine documentation"
 
 	for _, test := range []struct {
 		name     string
@@ -158,6 +160,7 @@ func TestAdmission_ComparisonIdentity(t *testing.T) {
 		{"higher ranked revision arrives later", []*prompt.PromptAtom{&changed, first, other}, true},
 		{"zero-overlap revision", []*prompt.PromptAtom{first, &zeroScore, other}, true},
 		{"unselected conflict", []*prompt.PromptAtom{first, other, &unselected, &unselectedRevision}, false},
+		{"conflict enters on refill", []*prompt.PromptAtom{first, &twin, other, &otherRevision}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			for _, limit := range []int{2, 20} {
@@ -169,7 +172,7 @@ func TestAdmission_ComparisonIdentity(t *testing.T) {
 				}
 				if test.conflict {
 					if verdict.Decision != Unjudged || verdict.Atomicity != nil ||
-						!strings.Contains(verdict.Reason, `ambiguous comparison atom ID "same"`) || len(asker.states) != 0 {
+						!strings.Contains(verdict.Reason, "ambiguous comparison atom ID") || len(asker.states) != 0 {
 						t.Fatalf("limit %d: expected explicit ambiguity without asking Jev, got %+v", limit, verdict)
 					}
 					continue
@@ -188,12 +191,20 @@ func TestJudgeAtomicity_ComparisonIdentity(t *testing.T) {
 	first := atom("same", "wrap errors")
 	twin := *first
 	changed := atom(first.ID, "report returned errors")
+	second := atom("another", "wrap failures in a dedicated error type")
 
 	asker := readings(1, 0.3, 0.3, 0.1)
-	reading, err := JudgeAtomicity(t.Context(), asker, candidate, []*prompt.PromptAtom{first, &twin})
-	if err != nil || len(reading.Covered) != 1 || reading.Covered[first.ID] != 0.1 ||
-		len(asker.bodies) != 1 || len(asker.bodies[0]) != len(atomicityQuestions())+1 {
-		t.Fatalf("expected one coverage question and reading, got %+v, %v", reading, err)
+	defaultAnswer := asker.answer
+	asker.answer = func(name string, question typesafe.Question) string {
+		if name == questionCovers+"1" {
+			return `{"type":"noul","noul":0.9}`
+		}
+		return defaultAnswer(name, question)
+	}
+	reading, err := JudgeAtomicity(t.Context(), asker, candidate, []*prompt.PromptAtom{first, &twin, second})
+	if err != nil || len(reading.Covered) != 2 || reading.Covered[first.ID] != 0.1 || reading.Covered[second.ID] != 0.9 ||
+		len(asker.bodies) != 1 || len(asker.bodies[0]) != len(atomicityQuestions())+2 {
+		t.Fatalf("expected one indexed coverage reading per ID, got %+v, %v", reading, err)
 	}
 	conflicting := []*prompt.PromptAtom{first, changed}
 	if _, _, err := AtomicityRequest(candidate, conflicting); err == nil ||
@@ -591,6 +602,51 @@ func BenchmarkNearestShortlist(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
 					run.rank(candidate, pool, 3)
+				}
+			})
+		}
+	}
+}
+
+type admissionBenchmarkAsker struct {
+	response *typesafe.Response
+}
+
+func (a admissionBenchmarkAsker) Ask(context.Context, any, map[string]typesafe.Question) (*typesafe.Response, error) {
+	return a.response, nil
+}
+
+func BenchmarkAdmissionShortlist(b *testing.B) {
+	candidate := atom("candidate", "wrap returned errors with fmt errorf so callers can use errors.Is for recovery")
+	for _, size := range []int{32, 1024} {
+		for _, mixed := range []bool{false, true} {
+			pool := make([]*prompt.PromptAtom, size)
+			for i := range pool {
+				topic := []string{"retry after recovery", "wrap returned errors", "caller inspects errors", "validate individual facts"}[i%4]
+				pool[i] = atom(fmt.Sprintf("%06d", size-i), topic)
+				if mixed && i%3 != 0 {
+					pool[i].Languages = []string{"/rust"}
+				}
+			}
+			state, questions, err := AtomicityRequest(candidate, pool[:3])
+			if err != nil {
+				b.Fatal(err)
+			}
+			response, err := readings(1, 0.3, 0.3, 0.1).Ask(b.Context(), state, questions)
+			if err != nil {
+				b.Fatal(err)
+			}
+			admission := Admission{Asker: admissionBenchmarkAsker{response}, MaxChars: 1500, Yes: 0.7, Compare: 3}
+			scope := "homogeneous"
+			if mixed {
+				scope = "mixed"
+			}
+			b.Run(fmt.Sprintf("%d/%s", size, scope), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if verdict, err := admission.Check(b.Context(), candidate, pool); err != nil || verdict.Decision != Admitted {
+						b.Fatalf("unexpected admission verdict %s, %v", verdict, err)
+					}
 				}
 			})
 		}

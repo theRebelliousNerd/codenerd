@@ -139,8 +139,8 @@ func distinctComparisons(compare []*prompt.PromptAtom) ([]*prompt.PromptAtom, er
 		return nil, nil
 	}
 	text := make(map[string]string, len(compare))
-	unique := make([]*prompt.PromptAtom, 0, len(compare))
-	for _, atom := range compare {
+	var unique []*prompt.PromptAtom
+	for i, atom := range compare {
 		if atom == nil {
 			return nil, fmt.Errorf("atomjudge: nil comparison atom")
 		}
@@ -148,12 +148,20 @@ func distinctComparisons(compare []*prompt.PromptAtom) ([]*prompt.PromptAtom, er
 			if previous != atom.Content {
 				return nil, ambiguousComparison(atom.ID)
 			}
+			if unique == nil {
+				unique = append(make([]*prompt.PromptAtom, 0, len(compare)-1), compare[:i]...)
+			}
 			continue
 		}
 		text[atom.ID] = atom.Content
-		unique = append(unique, atom)
+		if unique != nil {
+			unique = append(unique, atom)
+		}
 	}
-	return unique, nil
+	if unique != nil {
+		return unique, nil
+	}
+	return compare, nil
 }
 
 func atomicityRequest(candidate *prompt.PromptAtom, compare []*prompt.PromptAtom) (map[string]any, map[string]typesafe.Question, error) {
@@ -190,11 +198,7 @@ func JudgeAtomicity(ctx context.Context, asker Asker, candidate *prompt.PromptAt
 	if asker == nil {
 		return nil, fmt.Errorf("atomjudge: no Jev client")
 	}
-	compare, err := distinctComparisons(compare)
-	if err != nil {
-		return nil, err
-	}
-	state, qs, err := atomicityRequest(candidate, compare)
+	state, qs, err := AtomicityRequest(candidate, compare)
 	if err != nil {
 		return nil, err
 	}
@@ -215,8 +219,12 @@ func JudgeAtomicity(ctx context.Context, asker Asker, candidate *prompt.PromptAt
 	}
 	if len(compare) > 0 {
 		out.Covered = make(map[string]float64, len(compare))
-		for i, a := range compare {
-			p, err := resp.Noul(fmt.Sprintf("%s%d", questionCovers, i))
+		for _, a := range compare {
+			if _, ok := out.Covered[a.ID]; ok {
+				continue
+			}
+			// Requests number the first occurrence of each comparison ID.
+			p, err := resp.Noul(fmt.Sprintf("%s%d", questionCovers, len(out.Covered)))
 			if err != nil {
 				return nil, fmt.Errorf("atomicity of %s against %s: %w", candidate.ID, a.ID, err)
 			}
