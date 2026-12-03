@@ -1,5 +1,5 @@
-# Per-task working context. Loaded beside the canonical context_compilation.mg
-# in a private evaluation scope; observations can never authorize an action.
+# Per-task working context. Evaluated in a private scope with the shared
+# config parameter rules and the holographic render policy.
 Decl working_observation(ID, Entity, Revision, Kind, Step) bound [/string, /string, /string, /string, /number].
 Decl working_revision(Entity, Revision) bound [/string, /string].
 # Digest of the observation body. Two requests can differ in their arguments

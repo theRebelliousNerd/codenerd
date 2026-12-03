@@ -31,14 +31,27 @@ type mockLLMClientWithControls struct {
 	mu          sync.Mutex
 	responses   []types.LLMToolResponse
 	callCount   int32
+	activeCalls atomic.Int32
+	peakCalls   atomic.Int32
 	blockChan   chan struct{} // blocks generation until closed
 	errToReturn error
 	simulateOOM bool
 	isPiggyback bool // If true, implements PiggybackToolProvider
 }
 
-func (m *mockLLMClientWithControls) CompleteWithSystem(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+func (m *mockLLMClientWithControls) startCall() {
 	atomic.AddInt32(&m.callCount, 1)
+	active := m.activeCalls.Add(1)
+	for peak := m.peakCalls.Load(); active > peak; peak = m.peakCalls.Load() {
+		if m.peakCalls.CompareAndSwap(peak, active) {
+			break
+		}
+	}
+}
+
+func (m *mockLLMClientWithControls) CompleteWithSystem(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	m.startCall()
+	defer m.activeCalls.Add(-1)
 
 	if m.blockChan != nil {
 		select {
@@ -73,7 +86,8 @@ func (m *mockLLMClientWithControls) CompleteWithSystem(ctx context.Context, syst
 }
 
 func (m *mockLLMClientWithControls) CompleteWithTools(ctx context.Context, systemPrompt, userPrompt string, tools []types.ToolDefinition) (*types.LLMToolResponse, error) {
-	atomic.AddInt32(&m.callCount, 1)
+	m.startCall()
+	defer m.activeCalls.Add(-1)
 
 	if m.blockChan != nil {
 		select {
@@ -348,7 +362,7 @@ func TestE2E_SchedulerSession_StateCorruption_HistoryRace(t *testing.T) {
 // =============================================================================
 
 // TestE2E_SchedulerSession_ResourceExhaustion_ThunderingHerd
-// Scenario 4: The 1,000 Shard Thundering Herd
+// Scenario 4: 1,000 concurrent turns contend for five provider slots.
 func TestE2E_SchedulerSession_ResourceExhaustion_ThunderingHerd(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping resource exhaustion in short mode")
@@ -364,47 +378,54 @@ func TestE2E_SchedulerSession_ResourceExhaustion_ThunderingHerd(t *testing.T) {
 	}
 
 	exec, scheduler := setupTestExecutorLLM(t, llm, maxSlots)
-
+	t.Cleanup(scheduler.Stop)
+	ctx := t.Context()
 	var wg sync.WaitGroup
 	startCh := make(chan struct{})
+	failures := make(chan error, numTasks)
 
-	// Pre-spawn 1000 goroutines waiting at the gate
 	for i := 0; i < numTasks; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			<-startCh // Wait for the gate to open
-			_, _ = exec.ProcessWithIntent(context.Background(), "task", &perception.Intent{Verb: "/general"})
-		}(i)
+		wg.Go(func() {
+			<-startCh
+			result, err := exec.ProcessWithIntent(ctx, "task", &perception.Intent{Verb: "/general"})
+			switch {
+			case err != nil:
+				failures <- fmt.Errorf("task %d: %w", i, err)
+			case result == nil:
+				failures <- fmt.Errorf("task %d: missing execution result", i)
+			case result.Error != nil:
+				failures <- fmt.Errorf("task %d: %w", i, result.Error)
+			case result.Response != "done":
+				failures <- fmt.Errorf("task %d: response %q, want done", i, result.Response)
+			}
+		})
 	}
 
-	// Release the herd
 	close(startCh)
-
-	// Give it a moment to queue up
-	time.Sleep(50 * time.Millisecond)
-
-	metrics := scheduler.GetMetrics()
-	if metrics.ActiveSlots > maxSlots {
-		t.Errorf("Resource Exhaustion Violated: Active slots %d > Max %d", metrics.ActiveSlots, maxSlots)
-	}
-
-	// It shouldn't deadlock. Wait for all to finish.
 	waitCh := make(chan struct{})
 	go func() {
 		wg.Wait()
+		close(failures)
 		close(waitCh)
 	}()
 
-	// A deadlock detector, not a performance bound. Each turn is a real one
-	// -- kernel, working store, policy -- and 1000 of them took 27.5s on a
-	// 16-core desktop (2026-09-23). The 15s this used to allow was measured
-	// when every turn was refused at once for want of a workspace.
+	// A deadlock detector, not a performance bound. Each turn constructs
+	// and evaluates its working policy and enters the scheduler via the
+	// local provider, with a stub for the workspace kernel.
 	select {
 	case <-waitCh:
-		// Success
 	case <-time.After(120 * time.Second):
 		t.Fatal("Thundering herd deadlocked or took too long")
+	}
+
+	if failed := len(failures); failed > 0 {
+		t.Errorf("%d of %d tasks did not complete successfully, first observed failure: %v", failed, numTasks, <-failures)
+	}
+	if calls := atomic.LoadInt32(&llm.callCount); calls != numTasks {
+		t.Errorf("provider received %d calls, want %d", calls, numTasks)
+	}
+	if peak := llm.peakCalls.Load(); peak == 0 || peak > maxSlots {
+		t.Errorf("provider peak concurrency %d outside [1, %d]", peak, maxSlots)
 	}
 
 	finalMetrics := scheduler.GetMetrics()

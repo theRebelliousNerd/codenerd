@@ -43,10 +43,6 @@ func NewWorkingSet(root, scope string, spans config.WorkingConfig) (*WorkingSet,
 	if err != nil {
 		return nil, err
 	}
-	schemas, _, err := core.DefaultCorpusText()
-	if err != nil {
-		return nil, err
-	}
 	params, err := core.GetDefaultContent("policy/config_params.mg")
 	if err != nil {
 		return nil, err
@@ -57,7 +53,13 @@ func NewWorkingSet(root, scope string, spans config.WorkingConfig) (*WorkingSet,
 	if err != nil {
 		return nil, err
 	}
-	if err = engine.LoadSchemaString(schemas + "\n" + params + "\n" + workingSetPolicy + "\n" + holographicRenderPolicy); err != nil {
+	// These private policies declare all their own predicates and share only
+	// the configuration parameter rules with the action kernel.
+	if err = engine.LoadSchemaSources(
+		mangle.SchemaSource{Name: "config_params.mg", Content: params},
+		mangle.SchemaSource{Name: "working_set.mg", Content: workingSetPolicy},
+		mangle.SchemaSource{Name: "holographic_render.mg", Content: holographicRenderPolicy},
+	); err != nil {
 		_ = engine.Close()
 		return nil, err
 	}
