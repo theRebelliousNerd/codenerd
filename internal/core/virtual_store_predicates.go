@@ -847,7 +847,7 @@ const (
 )
 
 func (v *VirtualStore) getQueryLearnedAtoms(query ast.Atom) ([]ast.Atom, error) {
-	predRaw, predName, ok := boundNameArg(query.Args, 0)
+	predArg, predName, ok := learnedPredicateArg(query.Args)
 	if ok {
 		facts, err := v.QueryLearned(predName)
 		if err != nil {
@@ -855,7 +855,7 @@ func (v *VirtualStore) getQueryLearnedAtoms(query ast.Atom) ([]ast.Atom, error) 
 		}
 		atoms := make([]ast.Atom, 0, len(facts))
 		for _, f := range facts {
-			atoms = appendAtom(atoms, "query_learned", predRaw, f.Args)
+			atoms = appendAtom(atoms, "query_learned", predArg, f.Args)
 		}
 		return atoms, nil
 	}
@@ -866,13 +866,13 @@ func (v *VirtualStore) getQueryLearnedAtoms(query ast.Atom) ([]ast.Atom, error) 
 	}
 	atoms := make([]ast.Atom, 0, len(facts))
 	for _, f := range facts {
-		atoms = appendAtom(atoms, "query_learned", f.Predicate, f.Args)
+		atoms = appendAtom(atoms, "query_learned", types.MangleString(f.Predicate), f.Args)
 	}
 	return atoms, nil
 }
 
 func (v *VirtualStore) getHasLearnedAtoms(query ast.Atom) ([]ast.Atom, error) {
-	predRaw, predName, ok := boundNameArg(query.Args, 0)
+	predArg, predName, ok := learnedPredicateArg(query.Args)
 	if ok {
 		learned, err := v.HasLearned(predName)
 		if err != nil {
@@ -882,7 +882,7 @@ func (v *VirtualStore) getHasLearnedAtoms(query ast.Atom) ([]ast.Atom, error) {
 			return nil, nil
 		}
 		atoms := make([]ast.Atom, 0, 1)
-		atoms = appendAtom(atoms, "has_learned", predRaw)
+		atoms = appendAtom(atoms, "has_learned", predArg)
 		return atoms, nil
 	}
 
@@ -897,13 +897,13 @@ func (v *VirtualStore) getHasLearnedAtoms(query ast.Atom) ([]ast.Atom, error) {
 			continue
 		}
 		seen[f.Predicate] = struct{}{}
-		atoms = appendAtom(atoms, "has_learned", f.Predicate)
+		atoms = appendAtom(atoms, "has_learned", types.MangleString(f.Predicate))
 	}
 	return atoms, nil
 }
 
 func (v *VirtualStore) getQuerySessionAtoms(query ast.Atom) ([]ast.Atom, error) {
-	sessionRaw, sessionID, ok := boundNameArg(query.Args, 0)
+	sessionID, ok := queryArgText(query.Args, 0)
 	if !ok {
 		return nil, nil
 	}
@@ -918,13 +918,13 @@ func (v *VirtualStore) getQuerySessionAtoms(query ast.Atom) ([]ast.Atom, error) 
 		if len(f.Args) < 3 {
 			continue
 		}
-		atoms = appendAtom(atoms, "query_session", sessionRaw, f.Args[1], f.Args[2])
+		atoms = appendAtom(atoms, "query_session", types.MangleString(sessionID), f.Args[1], types.MangleString(toString(f.Args[2])))
 	}
 	return atoms, nil
 }
 
 func (v *VirtualStore) getRecallSimilarAtoms(query ast.Atom) ([]ast.Atom, error) {
-	queryRaw, queryText, ok := boundNameArg(query.Args, 0)
+	queryText, ok := queryArgText(query.Args, 0)
 	if !ok {
 		return nil, nil
 	}
@@ -944,18 +944,21 @@ func (v *VirtualStore) getRecallSimilarAtoms(query ast.Atom) ([]ast.Atom, error)
 		if len(f.Args) < 2 {
 			continue
 		}
-		atoms = appendAtom(atoms, "recall_similar", queryRaw, topK, f.Args[1])
+		atoms = appendAtom(atoms, "recall_similar", types.MangleString(queryText), topK, types.MangleString(toString(f.Args[1])))
 	}
 	return atoms, nil
 }
 
 func (v *VirtualStore) getQueryKnowledgeGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
-	entityRaw, entity, ok := boundNameArg(query.Args, 0)
+	entity, ok := queryArgText(query.Args, 0)
 	if !ok {
 		return nil, nil
 	}
 
-	facts, err := v.QueryKnowledgeGraph(entity, "both")
+	// The first argument names the source of a directed edge. In fixpoint
+	// evaluation the engine keeps that input and uses only the returned
+	// outputs, so an incoming edge cannot be returned with the same input.
+	facts, err := v.QueryKnowledgeGraph(entity, "outgoing")
 	if err != nil {
 		return nil, err
 	}
@@ -965,11 +968,7 @@ func (v *VirtualStore) getQueryKnowledgeGraphAtoms(query ast.Atom) ([]ast.Atom, 
 		if len(f.Args) < 3 {
 			continue
 		}
-		entityOut := f.Args[0]
-		if entityRaw != "" && toString(entityOut) == entity {
-			entityOut = entityRaw
-		}
-		atoms = appendAtom(atoms, "query_knowledge_graph", entityOut, f.Args[1], f.Args[2])
+		atoms = appendAtom(atoms, "query_knowledge_graph", types.MangleString(entity), types.MangleString(toString(f.Args[1])), types.MangleString(toString(f.Args[2])))
 	}
 	return atoms, nil
 }
@@ -1085,27 +1084,46 @@ func boundNameArg(args []ast.BaseTerm, idx int) (string, string, bool) {
 	return raw, strings.TrimPrefix(raw, "/"), true
 }
 
+func learnedPredicateArg(args []ast.BaseTerm) (any, string, bool) {
+	if text, ok := queryArgText(args, 0); ok {
+		return types.MangleString(text), text, true
+	}
+	// Retain the legacy convenience for callers passing predicate names.
+	raw, name, ok := boundNameArg(args, 0)
+	return types.MangleAtom(raw), name, ok
+}
+
+// queryArgText tests the term type before reading the literal. A stored ID
+// can begin with a question mark or a slash, and may contain outer spaces.
+func queryArgText(args []ast.BaseTerm, idx int) (string, bool) {
+	if idx < 0 || idx >= len(args) {
+		return "", false
+	}
+	value, ok := args[idx].(ast.Constant)
+	return value.Symbol, ok && value.Type == ast.StringType
+}
+
 func queryArgStringRaw(args []ast.BaseTerm, idx int) (string, bool) {
 	if idx < 0 || idx >= len(args) {
 		return "", false
 	}
-	value := baseTermToValue(args[idx])
-	s, ok := value.(string)
-	if !ok {
+	value, ok := args[idx].(ast.Constant)
+	if !ok || (value.Type != ast.NameType && value.Type != ast.StringType) {
 		return "", false
 	}
-	s = strings.TrimSpace(s)
-	if s == "" || strings.HasPrefix(s, "?") {
-		return "", false
-	}
-	return s, true
+	s := strings.TrimSpace(value.Symbol)
+	return s, s != ""
 }
 
 func queryArgInt(args []ast.BaseTerm, idx int) (int, bool) {
 	if idx < 0 || idx >= len(args) {
 		return 0, false
 	}
-	value := baseTermToValue(args[idx])
+	constant, ok := args[idx].(ast.Constant)
+	if !ok {
+		return 0, false
+	}
+	value := baseTermToValue(constant)
 	switch v := value.(type) {
 	case int:
 		return v, true
@@ -1115,7 +1133,7 @@ func queryArgInt(args []ast.BaseTerm, idx int) (int, bool) {
 		return int(v), true
 	case string:
 		s := strings.TrimSpace(v)
-		if s == "" || strings.HasPrefix(s, "?") {
+		if s == "" {
 			return 0, false
 		}
 		parsed, err := strconv.Atoi(s)

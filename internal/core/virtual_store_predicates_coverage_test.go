@@ -644,6 +644,9 @@ func TestVirtualStorePredicates_GetAtoms(t *testing.T) {
 		}
 		return atom
 	}
+	unbound := func(pred string) ast.Atom {
+		return ast.NewAtom(pred, ast.Variable{Symbol: "X"})
+	}
 
 	tests := []struct {
 		name      string
@@ -651,21 +654,21 @@ func TestVirtualStorePredicates_GetAtoms(t *testing.T) {
 		wantCount int
 	}{
 		{"query_learned bound", getQueryAtom("query_learned", "/pred_foo"), 1},
-		{"query_learned unbound", getQueryAtom("query_learned", "?Pred"), 1},
+		{"query_learned unbound", unbound("query_learned"), 1},
 		{"has_learned bound", getQueryAtom("has_learned", "/pred_foo"), 1},
-		{"has_learned unbound", getQueryAtom("has_learned", "?Pred"), 1},
-		{"query_session unbound", getQueryAtom("query_session", "?Sess"), 0},
+		{"has_learned unbound", unbound("has_learned"), 1},
+		{"query_session unbound", unbound("query_session"), 0},
 		{"query_session bound", getQueryAtom("query_session", "sess_foo", 10), 1},
-		{"recall_similar unbound", getQueryAtom("recall_similar", "?Q"), 0},
+		{"recall_similar unbound", unbound("recall_similar"), 0},
 		{"recall_similar bound", getQueryAtom("recall_similar", "content", 5), 1},
-		{"query_knowledge_graph unbound", getQueryAtom("query_knowledge_graph", "?E"), 0},
+		{"query_knowledge_graph unbound", unbound("query_knowledge_graph"), 0},
 		{"query_knowledge_graph bound", getQueryAtom("query_knowledge_graph", "nA"), 1},
 		{"query_activations", getQueryAtom("query_activations"), 1},
-		{"query_traces unbound", getQueryAtom("query_traces", "?Shard"), 0},
+		{"query_traces unbound", unbound("query_traces"), 0},
 		{"query_traces bound", getQueryAtom("query_traces", "coder", 10), 1},
-		{"query_trace_stats unbound", getQueryAtom("query_trace_stats", "?Shard"), 0},
+		{"query_trace_stats unbound", unbound("query_trace_stats"), 0},
 		{"query_trace_stats bound", getQueryAtom("query_trace_stats", "coder"), 1},
-		{"query_strategic unbound", getQueryAtom("query_strategic", "?Cat"), 1},
+		{"query_strategic unbound", unbound("query_strategic"), 1},
 		{"query_strategic bound", getQueryAtom("query_strategic", "vision"), 1},
 	}
 

@@ -54,15 +54,15 @@ Decl compressed_context(SessionID, Summary) bound [/string, /string].
 Decl query_learned(Predicate, Args) descr [external(), mode('-', '-')] bound [/string, /string].
 
 # query_session(SessionID, TurnNumber, UserInput) - Queries session_history
-# External predicate: SessionID required as input
+# External predicate: SessionID is an exact stored string, required as input
 Decl query_session(SessionID, TurnNumber, UserInput) descr [external(), mode('+', '-', '-')] bound [/string, /number, /string].
 
 # recall_similar(Query, TopK, Results) - Semantic search on vectors table
-# External predicate: Query required as input
+# External predicate: Query is a bound search string
 Decl recall_similar(Query, TopK, Results) descr [external(), mode('+', '-', '-')] bound [/string, /number, /string].
 
-# query_knowledge_graph(EntityA, Relation, EntityB) - Entity relationships
-# External predicate: EntityA required as input
+# query_knowledge_graph(EntityA, Relation, EntityB) - Outgoing entity relationships
+# External predicate: exact stored EntityA string required as input
 Decl query_knowledge_graph(EntityA, Relation, EntityB) descr [external(), mode('+', '-', '-')] bound [/string, /string, /string].
 
 # query_graph(QueryType, Params, Result) - Generic world-graph dispatch
