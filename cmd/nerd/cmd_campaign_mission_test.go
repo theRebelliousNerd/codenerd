@@ -33,6 +33,7 @@ type missionCycleModel struct {
 	proposerRead bool
 	workerRound  int
 	roles        map[string]int
+	toolResults  map[string]string
 }
 
 func (c *missionCycleModel) report(ctx context.Context) {
@@ -118,11 +119,30 @@ func (c *missionCycleModel) CompleteWithTools(ctx context.Context, system, input
 
 func (c *missionCycleModel) CompleteWithToolResults(ctx context.Context, system string, history []types.Message, defs []types.ToolDefinition) (*types.LLMToolResponse, error) {
 	var b strings.Builder
+	c.mu.Lock()
 	for _, m := range history {
+		for _, result := range m.ToolResults {
+			if result.ToolUseID != "worker-1" && result.ToolUseID != "worker-2" {
+				continue
+			}
+			if c.toolResults == nil {
+				c.toolResults = make(map[string]string)
+			}
+			c.toolResults[result.ToolUseID] = fmt.Sprintf("error=%t output=%q", result.IsError, missionDiagnostic(result.Content))
+		}
 		b.WriteString(m.Text)
 		b.WriteByte('\n')
 	}
+	c.mu.Unlock()
 	return c.CompleteWithTools(ctx, system, b.String(), defs)
+}
+
+func missionDiagnostic(s string) string {
+	const max = 400
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	return s
 }
 
 func TestMissionRecurse_CommandAdapterThroughProductionCycle(t *testing.T) {
@@ -228,12 +248,26 @@ func TestMissionRecurse_CommandAdapterThroughProductionCycle(t *testing.T) {
 				return nil, err
 			}
 			err = orch.Run(ctx)
-			return orch.KeptWrites(), err
+			writes := orch.KeptWrites()
+			if err != nil {
+				t.Logf("mission worker: error=%q owned_writes=%d", missionDiagnostic(err.Error()), len(writes))
+				for _, phase := range orch.GetCampaign().Phases {
+					for _, task := range phase.Tasks {
+						if task.LastError != "" {
+							t.Logf("mission worker task %s (%s): %q", task.Type, task.Status, missionDiagnostic(task.LastError))
+						}
+					}
+				}
+			}
+			return writes, err
 		}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Kept != 1 || res.MissionStatus != "/cycles" || mission.State.Cycles != 1 {
+		client.mu.Lock()
+		t.Logf("mission fixture: worker_rounds=%d write_file=%s run_check=%s", client.workerRound, client.toolResults["worker-1"], client.toolResults["worker-2"])
+		client.mu.Unlock()
 		t.Fatalf("full cycle/bound failed: %+v %+v", res, mission.State)
 	}
 	if client.roles[deliberation.Proposer] == 0 || client.roles[deliberation.Challenger] == 0 || client.workerRound < 2 {
