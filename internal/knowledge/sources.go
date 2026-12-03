@@ -210,7 +210,7 @@ func (g GoDocSource) Available() bool {
 	if g.Run != nil {
 		return true
 	}
-	_, err := exec.LookPath("go")
+	_, err := goDocHostExecutable(context.Background())
 	return err == nil
 }
 
@@ -229,10 +229,13 @@ func (g GoDocSource) Acquire(ctx context.Context, s Subject) ([]Atom, error) {
 	}
 	run := g.Run
 	if run == nil {
-		if _, err := exec.LookPath("go"); err != nil {
-			return nil, fmt.Errorf("%w: no go toolchain to run go doc", ErrUnavailable)
+		path, err := goDocHostExecutable(ctx)
+		if err != nil {
+			return nil, err
 		}
-		run = ExecRun
+		run = func(ctx context.Context, dir, _ string, args ...string) ([]byte, error) {
+			return ExecRun(ctx, dir, path, args...)
+		}
 	}
 	version := ModuleVersion(ctx, run, g.Workspace, s.Module)
 	if err := ctx.Err(); err != nil {
