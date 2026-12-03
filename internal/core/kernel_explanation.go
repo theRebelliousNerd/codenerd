@@ -80,12 +80,22 @@ type ExplanationEnvelope struct {
 // opts. The goal's slice of the current evaluation is recorded on demand. An
 // underived goal yields an envelope without proofs, not an error.
 func (k *RealKernel) ExplainEnvelope(goal string, opts ExplainOptions) (*ExplanationEnvelope, error) {
+	return k.explainEnvelope(goal, opts, false)
+}
+
+// RecordExplanation explicitly records one goal without changing operator
+// provenance. If provenance is off, only this call owns the proof slice.
+func (k *RealKernel) RecordExplanation(goal string, opts ExplainOptions) (*ExplanationEnvelope, error) {
+	return k.explainEnvelope(goal, opts, true)
+}
+
+func (k *RealKernel) explainEnvelope(goal string, opts ExplainOptions, onDemand bool) (*ExplanationEnvelope, error) {
 	if err := k.ensureEvaluated(); err != nil {
 		return nil, fmt.Errorf("ExplainEnvelope: evaluation failed: %w", err)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if !k.provenanceOn {
+	if !k.provenanceOn && !onDemand {
 		return nil, ErrProvenanceDisabled
 	}
 	env := &ExplanationEnvelope{
@@ -100,7 +110,7 @@ func (k *RealKernel) ExplainEnvelope(goal string, opts ExplainOptions) (*Explana
 	}
 	env.RecorderGeneration = k.recorderEpoch.generation
 	env.RecordedThisEpoch = true
-	proofs, err := k.explainLocked(goal, opts)
+	proofs, err := k.explainLocked(goal, opts, k.provenanceOn)
 	if errors.Is(err, provenance.ErrNoProof) {
 		return env, nil
 	}
@@ -276,6 +286,16 @@ func (k *RealKernel) programDigestLocked() string {
 // returns the first that recorded a proof; otherwise the first shard's
 // envelope, which says why there is none.
 func (c *CortexKernel) ExplainEnvelope(goal string, opts ExplainOptions) (*ExplanationEnvelope, error) {
+	return c.explainEnvelope(goal, opts, false)
+}
+
+// RecordExplanation routes one explicit proof request to the same shards as
+// ExplainEnvelope, without changing provenance on any shard.
+func (c *CortexKernel) RecordExplanation(goal string, opts ExplainOptions) (*ExplanationEnvelope, error) {
+	return c.explainEnvelope(goal, opts, true)
+}
+
+func (c *CortexKernel) explainEnvelope(goal string, opts ExplainOptions, onDemand bool) (*ExplanationEnvelope, error) {
 	c.adoptionMu.RLock()
 	defer c.adoptionMu.RUnlock()
 	shards, _, err := c.readShards(goal)
@@ -284,7 +304,7 @@ func (c *CortexKernel) ExplainEnvelope(goal string, opts ExplainOptions) (*Expla
 	}
 	var first *ExplanationEnvelope
 	for _, s := range shards {
-		env, err := s.kernel.ExplainEnvelope(goal, opts)
+		env, err := s.kernel.explainEnvelope(goal, opts, onDemand)
 		if err != nil {
 			return nil, err
 		}

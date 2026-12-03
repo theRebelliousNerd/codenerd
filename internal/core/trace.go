@@ -54,7 +54,7 @@ func (k *RealKernel) traceResultsLocked(ctx context.Context, trace *mangle.Deriv
 			slice, known := slices[pred]
 			if !known {
 				// A replay error leaves the observed row with unknown support.
-				slice, _ = k.proofSliceLocked(goal)
+				slice, _ = k.proofSliceLocked(goal, true)
 				slices[pred] = slice
 			}
 			if slice != nil && slice.store.Contains(goal) {

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"codenerd/internal/types"
+	"github.com/stretchr/testify/require"
 )
 
 // twoShardCortex is a Cortex whose shards each own one base predicate and
@@ -212,4 +213,21 @@ func TestCortexKernel_TraceDeduplicatesOnlyEqualTypedRoots(t *testing.T) {
 	if len(want) > 0 {
 		t.Errorf("missing typed roots %v", want)
 	}
+}
+
+func TestCortexRecordExplanationFindsNonPrimaryProofWithInspectionDisabled(t *testing.T) {
+	c, primary, other := twoShardCortex(t)
+	// A mixed operator state must stay exactly as it was on each shard.
+	primary.kernel.EnableProvenance()
+	require.False(t, other.kernel.IsProvenanceEnabled())
+	env, err := c.RecordExplanation("gamma(/b)", ExplainOptions{})
+	require.NoError(t, err)
+	require.True(t, env.RecordedThisEpoch)
+	require.Len(t, env.Proofs, 1)
+	require.Equal(t, "gamma(/b)", env.Proofs[0].Fact.String())
+	require.True(t, primary.kernel.IsProvenanceEnabled())
+	require.False(t, other.kernel.IsProvenanceEnabled())
+	require.Empty(t, other.kernel.proofs.byPred)
+	_, err = c.ExplainEnvelope("gamma(/b)", ExplainOptions{})
+	require.ErrorIs(t, err, ErrProvenanceDisabled)
 }

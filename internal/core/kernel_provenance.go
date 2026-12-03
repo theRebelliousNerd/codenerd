@@ -80,16 +80,16 @@ func (k *RealKernel) Explain(goalStr string, opts ExplainOptions) ([]*provenance
 	// Exclusive: recording a slice fills the kernel's slice cache.
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.explainLocked(goalStr, opts)
-}
-
-// explainLocked builds the proofs of goalStr from the recorded slice of the
-// current evaluation, recording it first if needed. Caller holds k.mu
-// exclusively.
-func (k *RealKernel) explainLocked(goalStr string, opts ExplainOptions) ([]*provenance.ProofNode, error) {
 	if !k.provenanceOn {
 		return nil, ErrProvenanceDisabled
 	}
+	return k.explainLocked(goalStr, opts, true)
+}
+
+// explainLocked builds the proofs of goalStr from the recorded slice of the
+// current evaluation, recording it first if needed. The caller admits proof
+// recording and holds k.mu exclusively.
+func (k *RealKernel) explainLocked(goalStr string, opts ExplainOptions, cache bool) ([]*provenance.ProofNode, error) {
 	if k.store == nil {
 		return nil, fmt.Errorf("Explain: kernel store not initialized")
 	}
@@ -104,7 +104,7 @@ func (k *RealKernel) explainLocked(goalStr string, opts ExplainOptions) ([]*prov
 	if !goal.IsGround() {
 		return nil, fmt.Errorf("Explain: goal %q must be a ground atom", goalStr)
 	}
-	slice, err := k.proofSliceLocked(goal)
+	slice, err := k.proofSliceLocked(goal, cache)
 	if err != nil {
 		return nil, err
 	}

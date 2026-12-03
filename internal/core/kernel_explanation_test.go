@@ -151,3 +151,45 @@ func TestCapabilityManifest_StampsTheLoadedProgram(t *testing.T) {
 	require.NoError(t, k.Evaluate())
 	require.NotEqual(t, m.ProgramDigest, k.CapabilityManifest().ProgramDigest, "a new program is a new digest")
 }
+
+func TestRecordExplanationLeavesOperatorSettingAndTraceCacheIntact(t *testing.T) {
+	k := explanationKernel(t)
+	require.NoError(t, k.AssertString("edge(/a,/b)"))
+	trace, err := k.TraceQuery(t.Context(), "edge(/a,/b)")
+	require.NoError(t, err)
+	require.Len(t, trace.RootNodes, 1)
+
+	edge := ast.PredicateSym{Symbol: "edge", Arity: 2}
+	reach := ast.PredicateSym{Symbol: "reach", Arity: 2}
+	prior := k.proofs.byPred[edge]
+	require.NotNil(t, prior)
+	require.False(t, k.IsProvenanceEnabled())
+
+	const goal = "reach(/a,/b)"
+	env, err := k.RecordExplanation(goal, ExplainOptions{MaxNodes: 1})
+	require.NoError(t, err)
+	require.True(t, env.RecordedThisEpoch)
+	require.True(t, env.Truncated)
+	require.Len(t, env.Proofs, 1)
+	require.Equal(t, goal, env.Proofs[0].Fact.String())
+
+	missing, err := k.RecordExplanation("reach(/a,/c)", ExplainOptions{})
+	require.NoError(t, err)
+	require.Empty(t, missing.Proofs)
+	_, err = k.RecordExplanation("reach(", ExplainOptions{})
+	require.ErrorContains(t, err, "failed to parse goal")
+	require.Same(t, prior, k.proofs.byPred[edge])
+	require.NotContains(t, k.proofs.byPred, reach)
+	require.False(t, k.IsProvenanceEnabled())
+	_, err = k.Explain(goal, ExplainOptions{})
+	require.ErrorIs(t, err, ErrProvenanceDisabled)
+	_, err = k.ExplainEnvelope(goal, ExplainOptions{})
+	require.ErrorIs(t, err, ErrProvenanceDisabled)
+
+	k.EnableProvenance()
+	env, err = k.RecordExplanation(goal, ExplainOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, env.Proofs)
+	require.True(t, k.IsProvenanceEnabled())
+	require.NotNil(t, k.proofs.byPred[reach])
+}

@@ -64,14 +64,6 @@ func (s *Service) Run(ctx context.Context, t *Thread) (out Outcome, err error) {
 		facts = append(facts, f)
 		return nil
 	}
-	if p, ok := s.Kernel.(interface {
-		EnableProvenance()
-		DisableProvenance()
-		IsProvenanceEnabled() bool
-	}); ok && !p.IsProvenanceEnabled() {
-		p.EnableProvenance()
-		defer p.DisableProvenance()
-	}
 	if err = add(types.Fact{Predicate: "deliberation_mode", Args: []any{t.ID, types.MangleAtom("/" + strings.TrimPrefix(t.Mode, "/"))}}); err != nil {
 		return out, err
 	}

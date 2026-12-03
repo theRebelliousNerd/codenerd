@@ -67,9 +67,9 @@ type proofSliceCache struct {
 }
 
 // proofSliceLocked returns the recorded slice for goal's predicate, recording
-// it if this evaluation has none yet. The kernel must be evaluated. Caller
-// holds k.mu exclusively.
-func (k *RealKernel) proofSliceLocked(goal ast.Atom) (*proofSlice, error) {
+// it if this evaluation has none yet. A one-off caller can bypass the cache.
+// The kernel must be evaluated and the caller holds k.mu exclusively.
+func (k *RealKernel) proofSliceLocked(goal ast.Atom, cache bool) (*proofSlice, error) {
 	if !k.proofReplayReadyLocked() {
 		return nil, ErrProofPendingEvaluation
 	}
@@ -79,11 +79,14 @@ func (k *RealKernel) proofSliceLocked(goal ast.Atom) (*proofSlice, error) {
 	if !k.store.Contains(goal) {
 		return nil, provenance.ErrNoProof
 	}
+	pred := goal.Predicate
+	if !cache {
+		return k.recordProofSliceLocked(pred)
+	}
 	gen := k.generation.Load()
 	if k.proofs.generation != gen || k.proofs.program != k.programInfo || k.proofs.byPred == nil {
 		k.proofs = proofSliceCache{generation: gen, program: k.programInfo, byPred: make(map[ast.PredicateSym]*proofSlice)}
 	}
-	pred := goal.Predicate
 	if s, ok := k.proofs.byPred[pred]; ok {
 		return s, nil
 	}

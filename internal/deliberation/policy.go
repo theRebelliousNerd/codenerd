@@ -40,17 +40,23 @@ func (s *Service) assertRound(id string, r *Round, add func(types.Fact) error) e
 }
 
 func (s *Service) prove(f types.Fact, r *Round) error {
-	p, ok := s.Kernel.(interface {
-		ExplainEnvelope(string, core.ExplainOptions) (*core.ExplanationEnvelope, error)
-	})
-	if !ok {
-		return fmt.Errorf("deliberation requires kernel proof support")
-	}
 	goal, err := f.ToAtom()
 	if err != nil {
 		return err
 	}
-	env, err := p.ExplainEnvelope(goal.String(), s.Explain)
+	var env *core.ExplanationEnvelope
+	switch p := s.Kernel.(type) {
+	case interface {
+		RecordExplanation(string, core.ExplainOptions) (*core.ExplanationEnvelope, error)
+	}:
+		env, err = p.RecordExplanation(goal.String(), s.Explain)
+	case interface {
+		ExplainEnvelope(string, core.ExplainOptions) (*core.ExplanationEnvelope, error)
+	}:
+		env, err = p.ExplainEnvelope(goal.String(), s.Explain)
+	default:
+		return fmt.Errorf("deliberation requires kernel proof support")
+	}
 	if err != nil {
 		return err
 	}
