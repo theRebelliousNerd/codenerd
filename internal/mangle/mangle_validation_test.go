@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1007,46 +1008,79 @@ func termToValue(term ast.BaseTerm) any {
 	}
 }
 
-// TestEngineWithRealPolicy tests the Engine wrapper with actual policy files.
-// Note: schemas and policies are now modular, using representative files.
+// TestEngineWithRealPolicy checks the standalone Engine's evaluation of the
+// tracked TDD module over its execution and intent declarations.
 func TestEngineWithRealPolicy(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.AutoEval = true
-
-	eng, err := NewEngine(cfg, nil)
-	if err != nil {
-		t.Fatalf("Failed to create engine: %v", err)
+	var sources []SchemaSource
+	for _, name := range []string{"schemas_execution.mg", "schemas_intent.mg", "policy/tdd_loop.mg"} {
+		path := findMangleFile(t, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		sources = append(sources, SchemaSource{Name: name, Content: string(data)})
 	}
 
-	// Load a modular schema file
-	schemasPath := findMangleFile(t, "schemas_execution.mg")
-	if err := eng.LoadSchema(schemasPath); err != nil {
-		t.Skipf("Skipping: schemas_execution.mg not found (schemas are modular): %v", err)
-		return
-	}
+	for _, tc := range []struct {
+		name  string
+		facts []Fact
+		want  []string
+	}{
+		{
+			name: "below_retry_limit",
+			facts: []Fact{
+				{Predicate: "test_state", Args: []any{"/failing"}},
+				{Predicate: "retry_count", Args: []any{int64(2)}},
+			},
+			want: []string{"next_action(/read_error_log)"},
+		},
+		{
+			name: "at_retry_limit",
+			facts: []Fact{
+				{Predicate: "test_state", Args: []any{"/failing"}},
+				{Predicate: "retry_count", Args: []any{int64(3)}},
+			},
+			want: []string{"next_action(/escalate_to_user)"},
+		},
+		{
+			name: "explicit_test_intent",
+			facts: []Fact{
+				{Predicate: "test_state", Args: []any{"/unknown"}},
+				{Predicate: "user_intent", Args: []any{"/current_intent", "/mutation", "/test", "fixture", "none"}},
+			},
+			want: []string{"next_action(/run_tests)"},
+		},
+		{
+			name: "unrelated_intent",
+			facts: []Fact{
+				{Predicate: "test_state", Args: []any{"/unknown"}},
+				{Predicate: "user_intent", Args: []any{"/current_intent", "/query", "/explain", "fixture", "none"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.AutoEval = true
+			eng, err := NewEngine(cfg, nil)
+			if err != nil {
+				t.Fatalf("create engine: %v", err)
+			}
+			defer eng.Close()
 
-	// Load a modular policy file
-	policyPath := findMangleFile(t, "policy/tdd_loop.mg")
-	if err := eng.LoadSchema(policyPath); err != nil {
-		t.Skipf("Skipping: policy/tdd_loop.mg not found (policies are modular): %v", err)
-		return
-	}
-
-	// Add test facts
-	err = eng.AddFacts([]Fact{
-		{Predicate: "test_state", Args: []any{"/failing"}},
-		{Predicate: "retry_count", Args: []any{int64(1)}},
-	})
-	if err != nil {
-		t.Fatalf("Failed to add facts: %v", err)
-	}
-
-	// Query for next_action using GetFacts
-	facts, err := eng.GetFacts("next_action")
-	if err != nil {
-		t.Logf("GetFacts error (may be expected): %v", err)
-	} else {
-		t.Logf("next_action facts: %v", facts)
+			if err := eng.LoadSchemaSources(sources...); err != nil {
+				t.Fatalf("load TDD module and its declarations: %v", err)
+			}
+			if err := eng.AddFacts(tc.facts); err != nil {
+				t.Fatalf("add TDD inputs: %v", err)
+			}
+			got, err := eng.AtomStrings("next_action")
+			if err != nil {
+				t.Fatalf("read derived actions: %v", err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("derived actions = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
