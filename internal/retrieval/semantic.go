@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -183,11 +184,11 @@ func (s *EmbeddingSemanticSearcher) Warm(ctx context.Context) (WarmReport, error
 
 // WarmReport is what one Warm pass did.
 type WarmReport struct {
-	// Eligible files in the corpus have text to embed; Covered of them hold
-	// a vector now.
+	// Eligible includes files with text and source candidates whose contents
+	// could not be confirmed. Covered counts files that hold a vector now.
 	Eligible, Covered int
-	// Embedded files reached the engine; Stored came from the persistent
-	// store; Pruned rows of files that no longer exist were removed.
+	// Embedded is distinct heads successfully embedded, Stored counts files
+	// served by the persistent store, and Pruned counts removed cache rows.
 	Embedded, Stored, Pruned int
 }
 
@@ -227,9 +228,12 @@ func (s *EmbeddingSemanticSearcher) SimilarFiles(ctx context.Context, query stri
 	}
 
 	cv, err := s.vectorsFor(ctx, paths, false)
+	result.Eligible = cv.heads
+	result.Pending = cv.pending
 	var reasons []string
 	if err != nil {
 		if len(cv.vecs) == 0 {
+			result.Incomplete = err.Error()
 			return result, err
 		}
 		// A budget can expire with most of the corpus embedded. Ranking the
@@ -237,9 +241,6 @@ func (s *EmbeddingSemanticSearcher) SimilarFiles(ctx context.Context, query stri
 		// nothing; the remainder is embedded by the next caller.
 		reasons = append(reasons, err.Error())
 	}
-	result.Eligible = cv.heads
-	result.Pending = cv.pending
-
 	result.Matches, result.Covered, result.Incomplete = rankSemanticFiles(queryVec, cv.vecs, limit, cv.unusable, reasons)
 	if result.Covered < result.Eligible {
 		logging.Context("TieredContextBuilder: semantic tier ranked %d/%d files (%d still embedding in the background) %s", result.Covered, result.Eligible, result.Pending, result.Incomplete)
@@ -345,7 +346,7 @@ func (s *EmbeddingSemanticSearcher) corpus(ctx context.Context) ([]string, error
 	var paths []string
 	err = filepath.WalkDir(s.workDir, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil
+			return walkErr
 		}
 		if ctx.Err() != nil {
 			return filepath.SkipAll
@@ -377,8 +378,8 @@ type corpusVectors struct {
 	// digests is every current head digest read, embedded or not: the set a
 	// complete pass keeps in the store.
 	digests map[string]bool
-	// heads counts the paths with text to embed (a blank or binary file has
-	// nothing to represent and is not part of the corpus).
+	// heads counts files with text and source candidates whose contents could
+	// not be confirmed (known blank and binary files are excluded).
 	heads int
 	// pending counts heads another caller was embedding that this one did
 	// not wait for.
@@ -402,9 +403,28 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 	// Read every head first, outside the lock: the digest is the cache key.
 	type head struct{ path, text, digest string }
 	heads := make([]head, 0, len(paths))
-	for _, p := range paths {
+	var firstReadErr error
+	var failedReads int
+	readError := func() error {
+		if firstReadErr == nil {
+			return nil
+		}
+		return fmt.Errorf("read %d semantic source heads: %w", failedReads, firstReadErr)
+	}
+	for i, p := range paths {
+		if err := ctx.Err(); err != nil {
+			cv.heads = len(heads) + failedReads + len(paths) - i
+			return cv, errors.Join(readError(), err)
+		}
 		text, err := readHead(p, s.headBytes)
-		if err != nil || strings.TrimSpace(text) == "" {
+		if err != nil {
+			failedReads++
+			if firstReadErr == nil {
+				firstReadErr = fmt.Errorf("%s: %w", p, err)
+			}
+			continue
+		}
+		if strings.TrimSpace(text) == "" {
 			continue
 		}
 		sum := sha256.Sum256([]byte(text))
@@ -412,7 +432,7 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 		heads = append(heads, h)
 		cv.digests[h.digest] = true
 	}
-	cv.heads = len(heads)
+	cv.heads = len(heads) + failedReads
 
 	var owned, waits []head
 	s.mu.Lock()
@@ -435,11 +455,9 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 	}
 	s.mu.Unlock()
 
-	// release ends this caller's claim on hs, whether it stored a vector for
-	// them or not, and wakes whoever waits on them.
+	// release ends this caller's claim on hs and wakes waiters. The caller
+	// holds s.mu, just as it does for keep.
 	release := func(hs []head) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		for _, h := range hs {
 			key := vectorKey{h.path, h.digest, space}
 			if ch, ok := s.inflight[key]; ok {
@@ -453,58 +471,81 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 		cv.vecs[h.path] = vec
 	}
 
+	// Group owned paths by digest within this pass. Inflight ownership stays
+	// per path so concurrent searches and warm-ups still observe each file.
+	var groups [][]head
+	groupIndex := make(map[string]int, len(owned))
+	for i, h := range owned {
+		index, ok := groupIndex[h.digest]
+		if !ok {
+			groupIndex[h.digest] = len(groups)
+			// Borrow the representative's slot until another path shares
+			// this digest. The capped slice prevents overwriting owned.
+			groups = append(groups, owned[i:i+1:i+1])
+			continue
+		}
+		groups[index] = append(groups[index], h)
+	}
+
 	// The persistent store answers what any earlier process embedded.
-	if s.store != nil && space != "" && len(owned) > 0 {
-		digests := make([]string, 0, len(owned))
-		for _, h := range owned {
-			digests = append(digests, h.digest)
+	if s.store != nil && space != "" && len(groups) > 0 {
+		digests := make([]string, 0, len(groups))
+		for _, group := range groups {
+			digests = append(digests, group[0].digest)
 		}
 		stored, err := s.store.Load(ctx, space, digests)
 		if err != nil {
 			logging.Get(logging.CategoryContext).Warn("semantic tier: file vector store unreadable, embedding instead: %v", err)
 		}
-		var hits, misses []head
+		misses := groups[:0]
 		s.mu.Lock()
-		for _, h := range owned {
-			if vec, ok := stored[h.digest]; ok && len(vec) > 0 {
-				keep(h, vec)
-				hits = append(hits, h)
+		for _, group := range groups {
+			if vec, ok := stored[group[0].digest]; ok {
+				for _, h := range group {
+					keep(h, vec)
+				}
+				cv.stored += len(group)
+				release(group)
 			} else {
-				misses = append(misses, h)
+				misses = append(misses, group)
 			}
 		}
 		s.mu.Unlock()
-		cv.stored = len(hits)
-		release(hits)
-		owned = misses
+		groups = misses
 	}
 
 	var embedErr error
-	for start := 0; start < len(owned); start += semanticEmbedChunkSize {
-		end := min(start+semanticEmbedChunkSize, len(owned))
-		chunk := owned[start:end]
+	for start := 0; start < len(groups); start += semanticEmbedChunkSize {
+		end := min(start+semanticEmbedChunkSize, len(groups))
+		chunk := groups[start:end]
 		texts := make([]string, 0, len(chunk))
-		for _, h := range chunk {
-			texts = append(texts, h.text)
+		for _, group := range chunk {
+			texts = append(texts, group[0].text)
 		}
 		vecs, err := s.engine.EmbedBatch(ctx, texts)
 		if err == nil && len(vecs) != len(texts) {
-			err = fmt.Errorf("embedding backend returned %d vectors for %d files", len(vecs), len(texts))
+			err = fmt.Errorf("embedding backend returned %d vectors for %d distinct heads", len(vecs), len(texts))
 		}
 		if err != nil {
-			embedErr = fmt.Errorf("embedding workspace files %d-%d of %d: %w", start, end-1, len(owned), err)
-			release(owned[start:])
+			embedErr = fmt.Errorf("embedding workspace heads %d-%d of %d: %w", start, end-1, len(groups), err)
+			s.mu.Lock()
+			for _, group := range groups[start:] {
+				release(group)
+			}
+			s.mu.Unlock()
 			break
 		}
 		fresh := make(map[string][]float32, len(chunk))
 		s.mu.Lock()
-		for i, h := range chunk {
+		for i, group := range chunk {
 			if !usableSemanticVector(vecs[i]) {
-				cv.unusable++
+				cv.unusable += len(group)
 				continue
 			}
-			keep(h, vecs[i])
-			fresh[h.digest] = vecs[i]
+			for _, h := range group {
+				keep(h, vecs[i])
+			}
+			fresh[group[0].digest] = vecs[i]
 		}
 		s.mu.Unlock()
 		cv.embedded += len(fresh)
@@ -513,7 +554,11 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 				logging.Get(logging.CategoryContext).Warn("semantic tier: %d vectors not persisted, the next process embeds them again: %v", len(fresh), err)
 			}
 		}
-		release(chunk)
+		s.mu.Lock()
+		for _, group := range chunk {
+			release(group)
+		}
+		s.mu.Unlock()
 	}
 
 	for _, h := range waits {
@@ -524,7 +569,7 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 			select {
 			case <-ch:
 			case <-ctx.Done():
-				return cv, errors.Join(embedErr, ctx.Err())
+				return cv, errors.Join(readError(), embedErr, ctx.Err())
 			}
 		}
 		s.mu.Lock()
@@ -535,7 +580,7 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 		}
 		s.mu.Unlock()
 	}
-	return cv, embedErr
+	return cv, errors.Join(readError(), embedErr)
 }
 
 func readHead(path string, n int) (string, error) {
@@ -546,12 +591,9 @@ func readHead(path string, n int) (string, error) {
 	defer f.Close()
 
 	buf := make([]byte, n)
-	read, err := f.Read(buf)
-	if read <= 0 {
-		if err != nil {
-			return "", err
-		}
-		return "", nil
+	read, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", err
 	}
 	buf = buf[:read]
 	if isBinaryContent(buf) {

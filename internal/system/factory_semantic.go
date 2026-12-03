@@ -51,13 +51,13 @@ func warmSemanticCorpus(ctx context.Context, s *retrieval.EmbeddingSemanticSearc
 	report, err := s.Warm(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			logging.Context("semantic corpus warm-up stopped at shutdown: %d of %d files hold vectors (%d embedded, %d from the store)", report.Covered, report.Eligible, report.Embedded, report.Stored)
+			logging.Context("semantic corpus warm-up stopped at shutdown: %d of %d files hold vectors (%d distinct heads embedded, %d files from the store)", report.Covered, report.Eligible, report.Embedded, report.Stored)
 			return
 		}
 		logging.Get(logging.CategoryContext).Warn("semantic corpus warm-up incomplete after %s: %d of %d files hold vectors: %v", time.Since(start).Round(time.Millisecond), report.Covered, report.Eligible, err)
 		return
 	}
-	logging.Context("semantic corpus warmed in %s: %d of %d files (%d embedded, %d from the store, %d stale rows pruned)", time.Since(start).Round(time.Millisecond), report.Covered, report.Eligible, report.Embedded, report.Stored, report.Pruned)
+	logging.Context("semantic corpus warmed in %s: %d of %d files (%d distinct heads embedded, %d files from the store, %d stale rows pruned)", time.Since(start).Round(time.Millisecond), report.Covered, report.Eligible, report.Embedded, report.Stored, report.Pruned)
 }
 
 // closeSemanticSearcher stops the warm-up, waits for it, and closes the

@@ -241,7 +241,7 @@ func (f *partialEmbedder) EmbedBatch(_ context.Context, texts []string) ([][]flo
 func TestEmbeddingSemanticSearcher_WhenBudgetExpiresMidCorpus_ShouldRankPartialAndKeepProgress(t *testing.T) {
 	dir := t.TempDir()
 	for i := range semanticEmbedChunkSize + 8 {
-		body := "package p\n// filler\n"
+		body := fmt.Sprintf("package p\n// filler %d\n", i)
 		if i == 0 {
 			body = "package p\n// zebra\n"
 		}

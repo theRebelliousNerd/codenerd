@@ -3,6 +3,7 @@ package retrieval
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math"
 	"math/bits"
@@ -123,6 +124,93 @@ func TestSemanticVectors_ReembedMalformedPersistedRows(t *testing.T) {
 				t.Fatalf("reusing repaired store: %+v, %v", report, err)
 			}
 		})
+	}
+}
+
+func TestSemanticVectors_IncompleteReadRetainsCachedHeads(t *testing.T) {
+	work := t.TempDir()
+	ctx := context.Background()
+	st := openTestVectorStore(t, t.TempDir())
+	engine := &countingEmbedder{}
+	s := NewEmbeddingSemanticSearcher(engine, work, st)
+	t.Cleanup(func() { s.Close() })
+
+	oldText := []byte("package unreadable\n")
+	target := writeFile(t, work, "a.go", oldText)
+	writeFile(t, work, "b.go", []byte("package readable\n"))
+	writeFile(t, work, "empty.go", nil)
+	writeFile(t, work, "blank.go", []byte("   \n"))
+	if warm, err := s.Warm(ctx); err != nil || warm.Eligible != 2 {
+		t.Fatalf("initial warm = %+v, %v", warm, err)
+	}
+
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	// A file that vanished after enumeration is deterministic and exercises
+	// the same reader on hosts where symlinks are unavailable.
+	cv, err := s.vectorsFor(ctx, []string{target, filepath.Join(work, "empty.go")}, true)
+	if !errors.Is(err, os.ErrNotExist) || cv.heads != 1 || len(cv.vecs) != 0 {
+		t.Fatalf("post-enumeration disappearance = %+v, %v", cv, err)
+	}
+	t.Run("with admitted unreadable path", func(t *testing.T) {
+		// A source-looking symlink whose target is a directory keeps the path
+		// admitted but yields an I/O error through the public Warm and search.
+		if err := os.Symlink(t.TempDir(), target); err != nil {
+			t.Skipf("symlink fixture unavailable: %v", err)
+		}
+		if warm, err := s.Warm(ctx); err == nil || !strings.Contains(err.Error(), "read 1 semantic source heads") ||
+			warm.Eligible != 2 || warm.Covered != 1 || warm.Pruned != 0 {
+			t.Fatalf("incomplete warm = %+v, %v", warm, err)
+		}
+		if result, err := s.SimilarFiles(ctx, "query", 5); err != nil ||
+			result.Eligible != 2 || result.Covered != 1 || !strings.Contains(result.Incomplete, "read 1 semantic source heads") {
+			t.Fatalf("incomplete search = %+v, %v", result, err)
+		}
+		digest := fmt.Sprintf("%x", sha256.Sum256(oldText))
+		if cached, err := st.Load(ctx, engine.Name(), []string{digest}); err != nil || len(cached) != 1 {
+			t.Fatalf("previous vector removed after an incomplete pass: %v, %v", cached, err)
+		}
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+		if warm, err := s.Warm(ctx); err != nil || warm.Eligible != 1 || warm.Covered != 1 || warm.Pruned != 1 {
+			t.Fatalf("completed warm after removal = %+v, %v", warm, err)
+		}
+	})
+}
+
+func TestSemanticVectors_DeduplicateProviderInputsAcrossChunks(t *testing.T) {
+	work := t.TempDir()
+	ctx := context.Background()
+	st := openTestVectorStore(t, t.TempDir())
+	engine := &countingEmbedder{}
+	s := NewEmbeddingSemanticSearcher(engine, work, st)
+	t.Cleanup(func() { s.Close() })
+
+	const unique = semanticEmbedChunkSize + 1
+	for i := range unique {
+		writeFile(t, work, fmt.Sprintf("middle%02d.go", i), []byte(fmt.Sprintf("package fixture // %d\n", i)))
+	}
+	for _, name := range []string{"a.go", "aa.go", "z.go"} {
+		writeFile(t, work, name, []byte("package copied // zebra\n"))
+	}
+	paths := unique + 3
+	report, err := s.Warm(ctx)
+	if err != nil || report.Eligible != paths || report.Covered != paths ||
+		report.Embedded != unique+1 || engine.texts.Load() != int64(unique+1) {
+		t.Fatalf("warm = %+v, %v; provider received %d heads", report, err, engine.texts.Load())
+	}
+
+	fresh := NewEmbeddingSemanticSearcher(&countingEmbedder{}, work, st)
+	report, err = fresh.Warm(ctx)
+	if err != nil || report.Stored != paths || report.Embedded != 0 {
+		t.Fatalf("warm from the store = %+v, %v", report, err)
+	}
+	result, err := fresh.SimilarFiles(ctx, "zebra", 2)
+	if err != nil || result.Covered != paths || len(result.Matches) != 2 ||
+		filepath.Base(result.Matches[0].FilePath) != "a.go" || filepath.Base(result.Matches[1].FilePath) != "aa.go" {
+		t.Fatalf("search = %+v, %v", result, err)
 	}
 }
 
