@@ -215,87 +215,6 @@ func (s *LSPServer) addReference(symbol, filePath string, line, col, arity int, 
 // Diagnostics
 // ============================================================================
 
-// diagnoseLine runs the shared per-line checks: missing terminator,
-// unbalanced parentheses, and empty rule bodies. Both the document
-// indexer and the ad-hoc code validator use it so shard-facing
-// diagnostics can never drift from editor diagnostics.
-func diagnoseLine(filePath string, lineNum int, trimmed string) []Diagnostic {
-	var out []Diagnostic
-
-	// Missing period at end of facts/rules. Continuation lines (",", ":-",
-	// "{", aggregation pipelines) are not statements and stay quiet.
-	if !strings.HasSuffix(trimmed, ".") && !strings.HasSuffix(trimmed, ",") &&
-		!strings.HasSuffix(trimmed, ":-") && !strings.HasSuffix(trimmed, "{") &&
-		!strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "//") &&
-		!strings.Contains(trimmed, "|>") {
-		if strings.Contains(trimmed, "(") && strings.Contains(trimmed, ")") &&
-			!strings.Contains(trimmed, ":-") {
-			out = append(out, Diagnostic{
-				FilePath: filePath,
-				Line:     lineNum,
-				Column:   len(trimmed),
-				Severity: DiagWarning,
-				Message:  "Statement may be missing terminating period '.'",
-				Code:     "missing-period",
-				Source:   "mangle-lsp",
-			})
-		}
-	}
-
-	// Unbalanced parentheses.
-	opens := strings.Count(trimmed, "(")
-	closes := strings.Count(trimmed, ")")
-	if opens != closes {
-		out = append(out, Diagnostic{
-			FilePath: filePath,
-			Line:     lineNum,
-			Column:   0,
-			Severity: DiagError,
-			Message:  fmt.Sprintf("Unbalanced parentheses: %d open, %d close", opens, closes),
-			Code:     "unbalanced-parens",
-			Source:   "mangle-lsp",
-		})
-	}
-
-	// Rule with no body predicates.
-	if strings.Contains(trimmed, ":-") {
-		bodyStart := strings.Index(trimmed, ":-")
-		body := strings.TrimSpace(trimmed[bodyStart+2:])
-		body = strings.TrimSuffix(body, ".")
-		if body == "" {
-			out = append(out, Diagnostic{
-				FilePath: filePath,
-				Line:     lineNum,
-				Column:   bodyStart + 2,
-				Severity: DiagError,
-				Message:  "Rule has empty body",
-				Code:     "empty-body",
-				Source:   "mangle-lsp",
-			})
-		}
-	}
-
-	return out
-}
-
-// runDiagnosticsLocked runs diagnostics on a document.
-func (s *LSPServer) runDiagnosticsLocked(uri string, content string) {
-	filePath := uriToPath(uri)
-	var diagnostics []Diagnostic
-
-	lines := strings.Split(content, "\n")
-
-	for lineNum, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		diagnostics = append(diagnostics, diagnoseLine(filePath, lineNum+1, trimmed)...)
-	}
-
-	s.diagnostics[uri] = diagnostics
-}
-
 // GetDiagnostics returns diagnostics for a document.
 func (s *LSPServer) GetDiagnostics(uri string) []Diagnostic {
 	s.mu.RLock()
@@ -674,8 +593,7 @@ func (s *LSPServer) notificationsFor(req LSPRequest) []any {
 	diags := make([]map[string]any, 0)
 	if req.Method != "textDocument/didClose" {
 		for _, d := range s.GetDiagnostics(uri) {
-			// The line checks know a column, not an extent, so the range is a
-			// point; editors mark the position.
+			// The parser reports a point, without a token extent.
 			pos := map[string]int{"line": d.Line - 1, "character": d.Column}
 			diags = append(diags, map[string]any{
 				"range":    map[string]any{"start": pos, "end": pos},

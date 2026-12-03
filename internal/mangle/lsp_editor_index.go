@@ -98,6 +98,7 @@ func (s *LSPServer) indexDocumentLocked(doc *Document) {
 	// The normal path pays for one grammar parse. When an edit leaves only
 	// a broken suffix, the terminated prefix can still be parsed together.
 	unit, err := ParseUnit(strings.NewReader(doc.Content))
+	defer s.runDiagnosticsLocked(doc.URI, doc.Content, err)
 	if err != nil && offset > 0 && offset < len(source) {
 		unit, err = ParseUnit(strings.NewReader(string(source[:offset])))
 	}
@@ -113,7 +114,6 @@ func (s *LSPServer) indexDocumentLocked(doc *Document) {
 					unit.Clauses = unit.Clauses[1:]
 				}
 			}
-			s.runDiagnosticsLocked(doc.URI, doc.Content)
 			return
 		}
 	}
@@ -133,7 +133,6 @@ func (s *LSPServer) indexDocumentLocked(doc *Document) {
 			s.indexLSPStatement(doc, path, source, span.tokens, nil, &unit.Clauses[0])
 		}
 	}
-	s.runDiagnosticsLocked(doc.URI, doc.Content)
 }
 
 func lspStatementDecls(unit parse.SourceUnit) []ast.Decl {
