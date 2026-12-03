@@ -297,7 +297,9 @@ func (c *CodeSearch) Hydrate(handle string, w Window) (Hydrated, error) {
 
 	selected := s.Match
 	if file := strings.TrimSpace(w.File); file != "" {
-		filtered := make([]Match, 0, len(s.Match))
+		// This call owns the decoded rows. Compact them in place, then
+		// copy only the requested page into the result below.
+		filtered := s.Match[:0]
 		for _, m := range s.Match {
 			if m.File == file {
 				filtered = append(filtered, m)
