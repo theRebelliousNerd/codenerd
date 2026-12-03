@@ -261,11 +261,16 @@ func readDeepSource(path string, initial os.FileInfo, stamp contentStamp) ([]byt
 	if err != nil {
 		return nil, stamp, err
 	}
+	matchedReadID := !stamp.genOK || deepReadHandleMatches(f, stamp.readID)
 	source, err := readDeepBytes(f, opened.Size())
 	if err != nil {
 		return nil, stamp, err
 	}
-	return source, deepSourceStamp(path, initial, opened, len(source), stamp), nil
+	observed := deepSourceStamp(path, initial, opened, len(source), stamp)
+	if !matchedReadID {
+		observed.genOK = false
+	}
+	return source, observed, nil
 }
 
 // readDeepBytes reserves one extra byte so a stable regular file fits in

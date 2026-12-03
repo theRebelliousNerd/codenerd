@@ -47,7 +47,7 @@ type fileIDExtdDirInfo struct {
 // pass does not open each file; opening each file for ChangeTime made a warm
 // pass over internal/ take 12s (2026-09-29).
 func dirContentGens(dir string) (map[string]fileGen, bool) {
-	entries, err := windowsDirEntries(dir)
+	entries, err := windowsDirEntries(dir, true)
 	if err != nil {
 		return nil, false
 	}
@@ -55,7 +55,7 @@ func dirContentGens(dir string) (map[string]fileGen, bool) {
 }
 
 func windowsDirRevs(dir string) ([]goFileRev, error) {
-	entries, err := windowsDirEntries(dir)
+	entries, err := windowsDirEntries(dir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func windowsDirRevs(dir string) ([]goFileRev, error) {
 	return out, nil
 }
 
-func windowsDirEntries(dir string) (map[string]fileGen, error) {
+func windowsDirEntries(dir string, identify bool) (map[string]fileGen, error) {
 	p16, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return nil, err
@@ -95,6 +95,11 @@ func windowsDirEntries(dir string) (map[string]fileGen, error) {
 		return nil, err
 	}
 	defer windows.CloseHandle(h)
+	var directoryID fileReadID
+	var volumeKnown bool
+	if identify {
+		directoryID, volumeKnown = windowsReadID(h)
+	}
 
 	header := int(unsafe.Sizeof(fileIDExtdDirInfo{}))
 	buf := make([]byte, 64*1024)
@@ -127,12 +132,17 @@ func windowsDirEntries(dir string) (map[string]fileGen, error) {
 				// An omitted ChangeTime is not a clock. Reparse-point metadata
 				// describes the directory entry, not the bytes a read may follow.
 				gen, genOK := windowsChangeGeneration(info.ChangeTime)
+				var readID fileReadID
+				if volumeKnown && info.FileID != ([16]byte{}) {
+					readID = fileReadID{volume: directoryID.volume, file: info.FileID}
+				}
 				out[name] = fileGen{
 					size:       info.EndOfFile,
 					mtime:      info.LastWriteTime.Nanoseconds(),
 					gen:        gen,
 					genOK:      genOK && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0,
 					genIsClock: true,
+					readID:     readID,
 				}
 			}
 			if info.NextEntryOffset == 0 {
@@ -154,9 +164,19 @@ func windowsDirEntries(dir string) (map[string]fileGen, error) {
 // A same-tick rewrite that moves neither clock is rejected by
 // symbolStampQuantum, not by this value.
 func fileContentGen(path string, _ os.FileInfo) (int64, bool, bool) {
+	g := windowsFileGeneration(path, false)
+	return g.gen, g.genOK, g.genIsClock
+}
+
+func fileContentObservation(path string, _ os.FileInfo) fileGen {
+	return windowsFileGeneration(path, true)
+}
+
+func windowsFileGeneration(path string, identify bool) fileGen {
+	g := fileGen{genIsClock: true}
 	p16, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return 0, false, true
+		return g
 	}
 	h, err := windows.CreateFile(
 		p16,
@@ -168,7 +188,7 @@ func fileContentGen(path string, _ os.FileInfo) (int64, bool, bool) {
 		0,
 	)
 	if err != nil {
-		return 0, false, true
+		return g
 	}
 	defer windows.CloseHandle(h)
 	var basic struct {
@@ -186,10 +206,31 @@ func fileContentGen(path string, _ os.FileInfo) (int64, bool, bool) {
 		uint32(unsafe.Sizeof(basic)),
 	)
 	if err != nil {
-		return 0, false, true
+		return g
 	}
-	gen, ok := windowsChangeGeneration(basic.ChangeTime)
-	return gen, ok, true
+	g.gen, g.genOK = windowsChangeGeneration(basic.ChangeTime)
+	if g.genOK && identify {
+		g.readID, _ = windowsReadID(h)
+	}
+	return g
+}
+
+// FileIdInfo returns the same 128-bit ID as FileIdExtdDirectoryInfo,
+// together with its volume. Never treat an unavailable ID as proof.
+func windowsReadID(handle windows.Handle) (fileReadID, bool) {
+	var id fileReadID
+	err := windows.GetFileInformationByHandleEx(
+		handle, windows.FileIdInfo, (*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id)),
+	)
+	if err != nil || id.file == ([16]byte{}) {
+		return fileReadID{}, false
+	}
+	return id, true
+}
+
+func deepReadHandleMatches(f *os.File, expected fileReadID) bool {
+	actual, ok := windowsReadID(windows.Handle(f.Fd()))
+	return ok && actual == expected
 }
 
 // Windows filesystems can leave an unsupported timestamp at zero rather than

@@ -31,6 +31,7 @@ type contentStamp struct {
 	genOK      bool
 	genIsClock bool
 	hash       string
+	readID     fileReadID
 }
 
 // fileGen is one directory entry from dirContentGens.
@@ -40,6 +41,14 @@ type fileGen struct {
 	gen        int64
 	genOK      bool
 	genIsClock bool
+	readID     fileReadID
+}
+
+// fileReadID ties a Windows metadata observation to an open read handle.
+// This in-process witness is not part of the persisted content fingerprint.
+type fileReadID struct {
+	volume uint64
+	file   [16]byte
 }
 
 // dirGenSnapshot remembers one directory query per directory for the scan
@@ -76,21 +85,30 @@ func (s *dirGenSnapshot) of(dir string) map[string]fileGen {
 	return g
 }
 
+func matchingBulkGeneration(info os.FileInfo, bulk map[string]fileGen) (fileGen, bool) {
+	g, ok := bulk[info.Name()]
+	return g, ok && g.genOK && g.size == info.Size() && g.mtime == info.ModTime().UnixNano()
+}
+
 func contentGeneration(path string, info os.FileInfo, bulk map[string]fileGen) (int64, bool, bool) {
-	if g, ok := bulk[info.Name()]; ok && g.genOK && g.size == info.Size() && g.mtime == info.ModTime().UnixNano() {
+	if g, ok := matchingBulkGeneration(info, bulk); ok {
 		return g.gen, g.genOK, g.genIsClock
 	}
 	return fileContentGen(path, info)
 }
 
 func stampFromInfo(path string, info os.FileInfo, bulk map[string]fileGen) contentStamp {
-	gen, ok, isClock := contentGeneration(path, info, bulk)
+	g, ok := matchingBulkGeneration(info, bulk)
+	if !ok {
+		g = fileContentObservation(path, info)
+	}
 	return contentStamp{
 		size:       info.Size(),
 		mtime:      info.ModTime().UnixNano(),
-		gen:        gen,
-		genOK:      ok,
-		genIsClock: isClock,
+		gen:        g.gen,
+		genOK:      g.genOK,
+		genIsClock: g.genIsClock,
+		readID:     g.readID,
 	}
 }
 
