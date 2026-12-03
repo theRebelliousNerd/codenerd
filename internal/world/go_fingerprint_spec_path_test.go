@@ -39,6 +39,33 @@ func TestStructureIndexSpecSnapshotGoLiteralWhitespace(t *testing.T) {
 	}
 }
 
+func TestStructureIndexMalformedGoHeaderDoesNotShareValidFingerprint(t *testing.T) {
+	const valid = "package core\nfunc F() { call(1) }\n"
+	const broken = "package core\nfunc F() { call(1;) }\n"
+	stamp := time.Now().Add(-time.Hour)
+	root := specWorkspace(t, map[string]string{fingerprintFixturePath: valid}, stamp, stamp)
+	index := NewStructureIndex(root)
+	header := func() string {
+		t.Helper()
+		elements, _, _, _, err := index.SpecSnapshot(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, elem := range elements {
+			if elem.Ref == fingerprintFixturePath+":header" {
+				return elem.Fingerprint
+			}
+		}
+		t.Fatal("no Go header")
+		return ""
+	}
+	before := header()
+	writeSpecFile(t, root, fingerprintFixturePath, broken, stamp, stamp)
+	if after := header(); after == before {
+		t.Fatalf("syntactically broken Go function call reused valid header %q", before)
+	}
+}
+
 func TestSpecGoFingerprintVersionRetainsHistoricalConfirmation(t *testing.T) {
 	for _, changedSpec := range []bool{false, true} {
 		name := "unchanged spec"

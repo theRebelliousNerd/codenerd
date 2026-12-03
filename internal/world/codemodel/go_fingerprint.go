@@ -18,6 +18,20 @@ func GoFingerprintVersionMismatch(retained, current string) bool {
 	return strings.HasPrefix(current, GoFingerprintV1Prefix) && !strings.HasPrefix(retained, GoFingerprintV1Prefix)
 }
 
+// GoFileFingerprint uses the index's existing syntax result. Broken Go files
+// need byte-wise identity because optional token layout assumes valid syntax.
+func GoFileFingerprint(text string, parsed bool) string {
+	if !parsed {
+		return exactGoFingerprint(text)
+	}
+	return goFingerprint(text)
+}
+
+func exactGoFingerprint(text string) string {
+	sum := sha256.Sum256(append([]byte{1}, text...))
+	return GoFingerprintV1Prefix + hex.EncodeToString(sum[:8])
+}
+
 func goFingerprint(text string) string {
 	var lexer scanner.Scanner
 	file := token.NewFileSet().AddFile("", -1, len(text))
@@ -38,8 +52,7 @@ func goFingerprint(text string) string {
 		if lexer.ErrorCount > 0 {
 			// The scanner can recover with partial tokens. Only exact text
 			// can identify a lexically incomplete or invalid fragment.
-			sum := sha256.Sum256(append([]byte{1}, text...))
-			return GoFingerprintV1Prefix + hex.EncodeToString(sum[:8])
+			return exactGoFingerprint(text)
 		}
 		if kind == token.EOF {
 			break

@@ -258,7 +258,9 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		importNames: make(map[string]string),
 		idents:      make(map[string]int),
 	}
-	f.contentFP = codemodel.Fingerprint(f.lang, string(data))
+	if f.lang != codemodel.LangGo {
+		f.contentFP = codemodel.Fingerprint(f.lang, string(data))
+	}
 	if codemodel.IsScriptLang(f.lang) {
 		indexScriptFile(f, modelPath, canonical, string(data))
 		return f
@@ -301,7 +303,11 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		return f
 	}
 
-	model, fset, node := codemodel.ParseGoAST(canonical, string(data))
+	source := string(data)
+	model, fset, node := codemodel.ParseGoAST(canonical, source)
+	if f.lang == codemodel.LangGo {
+		f.contentFP = codemodel.GoFileFingerprint(source, model.Parsed)
+	}
 	f.pkg = model.Package
 	f.parsed = model.Parsed
 	for _, se := range model.Errors {
