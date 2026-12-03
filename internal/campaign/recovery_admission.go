@@ -123,6 +123,28 @@ func InspectCampaignRecovery(workspace, campaignID string) *RecoveryReport {
 	return inspectCampaignRecovery(filepath.Join(workspace, ".nerd", "campaigns"), campaignID)
 }
 
+// InspectCampaignCompletion checks the completion claim in an already-read
+// named snapshot against recovery evidence for those exact bytes. An older
+// snapshot without a journal keeps its historical status.
+func InspectCampaignCompletion(workspace, snapshotName, campaignID string, data []byte) (confirmed bool, report *RecoveryReport) {
+	name := strings.TrimPrefix(campaignID, "/") + ".json"
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name != snapshotName {
+		return false, &RecoveryReport{Class: RecoveryConflict, Detail: "snapshot name does not match a valid campaign ID"}
+	}
+	report = InspectCampaignRecovery(workspace, campaignID)
+	if report.CandidatePath == report.SnapshotPath && report.SnapshotChecksum == checksumBytes(data) {
+		switch report.Class {
+		case RecoveryCommittedMatch, RecoveryPreviousGeneration, RecoveryLegacyUnjournaled:
+			return true, report
+		}
+		return false, report
+	}
+	if report.SnapshotChecksum != "" {
+		return false, &RecoveryReport{Class: RecoveryConflict, Detail: "the inspected generation differs from the displayed snapshot; check status again"}
+	}
+	return false, report
+}
+
 type recoveryCandidate struct {
 	path string
 	data []byte
