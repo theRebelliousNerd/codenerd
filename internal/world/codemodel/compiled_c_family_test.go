@@ -265,6 +265,9 @@ HeaderOwner::operator bool() const { return true; }
 struct Conditional { int run(); };
 #endif
 int Conditional::run() { return 1; }
+namespace { struct Collision { int run(); }; }
+namespace Collision { int run(); }
+int ::Collision::run() { return 1; }
 `
 	model, ok := Parse("member.cpp", source)
 	if !ok || !model.Parsed {
@@ -284,6 +287,7 @@ int Conditional::run() { return 1; }
 		{"HeaderOwner.qualified", "HeaderOwner", "qualified", "int HeaderOwner::qualified() const { return 1; }", KindMethod},
 		{"HeaderOwner.operator bool", "HeaderOwner", "operator bool", "HeaderOwner::operator bool() const { return true; }", KindMethod},
 		{"Conditional.run#2", "Conditional", "run", "int Conditional::run() { return 1; }", KindFunction},
+		{"Collision.run#3", "Collision", "run", "int ::Collision::run() { return 1; }", KindFunction},
 	} {
 		e := model.Element(tc.key)
 		if e == nil || e.Kind != tc.kind || e.Receiver != tc.owner || model.Text(e) != tc.text ||

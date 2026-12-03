@@ -222,7 +222,7 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 		}
 		if d.kind != "" && (s.file.Parsed || !n.HasError()) {
 			if s.file.Language == LangCPP {
-				if d.cppTypeOwner && !cppConditionalDeclaration(n) {
+				if d.cppTypeOwner && cppVisibleTypeOwner(n) {
 					if s.cppTypeOwners == nil {
 						s.cppTypeOwners = make(map[string]struct{})
 					}

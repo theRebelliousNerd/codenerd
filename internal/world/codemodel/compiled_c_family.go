@@ -233,17 +233,21 @@ func cFamilyInsideType(n *sitter.Node) bool {
 	return false
 }
 
-// A complete class at an unconditional source position is local evidence for
-// an ordinary qualified definition. A conditional definition cannot resolve
-// the owner on behalf of an unrelated preprocessor configuration.
-func cppConditionalDeclaration(n *sitter.Node) bool {
+// A complete class in an unconditional, named source scope is evidence for
+// an ordinary qualified definition. Anonymous namespaces have no component
+// in our source key, so their classes may share a key with a named namespace.
+func cppVisibleTypeOwner(n *sitter.Node) bool {
 	for p := n.Parent(); p != nil; p = p.Parent() {
 		switch p.Type() {
 		case "preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else":
-			return true
+			return false
+		case "namespace_definition":
+			if p.ChildByFieldName("name") == nil {
+				return false
+			}
 		}
 	}
-	return false
+	return true
 }
 
 // These forms require a class owner even when its definition is in a header.
