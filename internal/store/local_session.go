@@ -3,7 +3,7 @@ package store
 import (
 	"codenerd/internal/logging"
 	"database/sql"
-	"time"
+	"fmt"
 )
 
 // =============================================================================
@@ -65,7 +65,7 @@ func (s *LocalStore) GetRecentActivations(limit int, minScore float64) (map[stri
 		var factID string
 		var score float64
 		if err := rows.Scan(&factID, &score); err != nil {
-			continue
+			return nil, fmt.Errorf("read activation row: %w", err)
 		}
 		activations[factID] = score
 	}
@@ -157,18 +157,23 @@ func (s *LocalStore) GetSessionHistory(sessionID string, limit int) ([]map[strin
 	var history []map[string]any
 	for rows.Next() {
 		var turnNumber int
-		var userInput, intentJSON, response, atomsJSON string
-		var createdAt time.Time
+		var userInput string
+		var intentJSON, response, atomsJSON sql.NullString
+		var createdAt sql.NullTime
 		if err := rows.Scan(&turnNumber, &userInput, &intentJSON, &response, &atomsJSON, &createdAt); err != nil {
-			continue
+			return nil, fmt.Errorf("read session history row: %w", err)
+		}
+		var timestamp any
+		if createdAt.Valid {
+			timestamp = createdAt.Time
 		}
 		history = append(history, map[string]any{
 			"turn_number": turnNumber,
 			"user_input":  userInput,
-			"intent":      intentJSON,
-			"response":    response,
-			"atoms":       atomsJSON,
-			"timestamp":   createdAt,
+			"intent":      intentJSON.String,
+			"response":    response.String,
+			"atoms":       atomsJSON.String,
+			"timestamp":   timestamp,
 		})
 	}
 	if err := rows.Err(); err != nil {
