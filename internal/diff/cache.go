@@ -95,11 +95,11 @@ func newDiffCache(maxEntries int, maxBytes int64) *diffCache {
 // that edited a returned hunk silently corrupted what every later caller saw.
 func (c *diffCache) get(key cacheKey, oldContent, newContent string) *FileDiff {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	elem, ok := c.entries[key]
 	if !ok {
 		c.misses++
+		c.mu.Unlock()
 		return nil
 	}
 	entry := elem.Value.(*cacheEntry)
@@ -112,12 +112,16 @@ func (c *diffCache) get(key cacheKey, oldContent, newContent string) *FileDiff {
 		c.order.Remove(elem)
 		delete(c.entries, key)
 		c.bytes -= entry.size
+		c.mu.Unlock()
 		return nil
 	}
 
 	c.order.MoveToFront(elem)
 	c.hits++
-	return entry.diff.Clone()
+	// Entries can be replaced or evicted, but each stored diff is immutable.
+	snapshot := entry.diff
+	c.mu.Unlock()
+	return snapshot.Clone()
 }
 
 // put stores a deep copy of fd, evicting least-recently-used entries until both
@@ -127,13 +131,19 @@ func (c *diffCache) put(key cacheKey, fd *FileDiff, oldContent, newContent strin
 	if fd == nil {
 		return
 	}
-	stored := fd.Clone()
-	size := stored.approxSize()
+	size := fd.approxSize()
 	if verify {
 		// Retained content is real resident memory and must be charged to the
 		// byte budget, or verification would silently double the cache.
-		size += int64(len(oldContent) + len(newContent))
+		size += int64(len(oldContent)) + int64(len(newContent))
 	}
+
+	// An oversized result cannot stay resident. Leave existing entries
+	// intact and skip the otherwise throwaway deep copy.
+	if size > c.maxBytes {
+		return
+	}
+	stored := fd.Clone()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -151,12 +161,6 @@ func (c *diffCache) put(key cacheKey, fd *FileDiff, oldContent, newContent strin
 		c.bytes += size
 		c.order.MoveToFront(elem)
 		c.evictLocked()
-		return
-	}
-
-	// A single diff larger than the whole budget would evict everything and
-	// then still not fit. Skip caching it rather than thrashing the LRU.
-	if size > c.maxBytes {
 		return
 	}
 

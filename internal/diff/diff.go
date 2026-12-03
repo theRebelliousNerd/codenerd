@@ -278,6 +278,7 @@ func (e *Engine) ComputeDiff(oldPath, newPath, oldContent, newContent string) *F
 	}
 
 	contextLines := e.opts.contextLines()
+	identical := oldContent == newContent
 
 	// Check cache. The key includes contextLines because hunk grouping depends
 	// on it: two engines sharing content but not context width must not read
@@ -285,7 +286,10 @@ func (e *Engine) ComputeDiff(oldPath, newPath, oldContent, newContent string) *F
 	var key cacheKey
 	if !e.opts.DisableCache {
 		oldFP := fingerprint(oldContent)
-		newFP := fingerprint(newContent)
+		newFP := oldFP
+		if !identical {
+			newFP = fingerprint(newContent)
+		}
 		key = cacheKey{
 			oldHash: oldFP.primary, oldHash2: oldFP.secondary, oldLen: oldFP.length,
 			newHash: newFP.primary, newHash2: newFP.secondary, newLen: newFP.length,
@@ -300,16 +304,18 @@ func (e *Engine) ComputeDiff(oldPath, newPath, oldContent, newContent string) *F
 		}
 	}
 
-	// Compute diffs using sergi/go-diff
-	// Use a line-level reduction to avoid newline boundary artifacts when converting to line ops.
 	e.cache.markCompute()
-	a, b, lineArray := e.dmp.DiffLinesToChars(oldContent, newContent)
-	diffs := e.dmp.DiffMain(a, b, false)
-	diffs = e.dmp.DiffCleanupSemantic(diffs)
-	diffs = e.dmp.DiffCharsToLines(diffs, lineArray)
-
-	// Convert to hunks (configured context, clamped to safe bounds)
-	fileDiff.Hunks = e.convertToHunks(diffs, contextLines)
+	// Text with no changes has no hunks. Keep nil distinct from the
+	// empty slice returned for binary content.
+	fileDiff.Hunks = nil
+	if !identical {
+		// Reduce to lines first to avoid boundary artifacts in line ops.
+		a, b, lineArray := e.dmp.DiffLinesToChars(oldContent, newContent)
+		diffs := e.dmp.DiffMain(a, b, false)
+		diffs = e.dmp.DiffCleanupSemantic(diffs)
+		diffs = e.dmp.DiffCharsToLines(diffs, lineArray)
+		fileDiff.Hunks = e.convertToHunks(diffs, contextLines)
+	}
 
 	// Cache a copy; the caller keeps sole ownership of fileDiff.
 	if !e.opts.DisableCache {
