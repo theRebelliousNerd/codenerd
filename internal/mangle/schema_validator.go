@@ -12,6 +12,7 @@ import (
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
 	"codeberg.org/TauCeti/mangle-go/builtin"
+	"codeberg.org/TauCeti/mangle-go/parse"
 )
 
 // schemaDeclCache holds the schemas-derived portion of a validator inventory,
@@ -107,21 +108,20 @@ func (p LearnedHeadProtection) protectedHead(head string) error {
 	return nil
 }
 
-// learnedHeads returns every predicate the learned text defines: the head the
-// line opens with, and the head of every clause the parser finds in it. The
-// regex alone saw only the first statement, so "ok(X) :- a(X). bad(1)." was
-// judged by ok alone and persisted whole.
-func (sv *SchemaValidator) learnedHeads(text string) []string {
-	var heads []string
-	if head := sv.extractHeadPredicate(text); head != "" {
-		heads = append(heads, head)
-	}
-	if unit, err := ParseUnit(strings.NewReader(text)); err == nil {
-		for _, clause := range unit.Clauses {
-			heads = append(heads, clause.Head.Predicate.Symbol)
+// checkLearnedHeads checks the lexical head first and then every parsed
+// clause. The lexical witness still protects incomplete or malformed source.
+func checkLearnedHeads(head string, clauses []ast.Clause, protection LearnedHeadProtection) error {
+	if head != "" {
+		if err := protection.protectedHead(head); err != nil {
+			return err
 		}
 	}
-	return heads
+	for _, clause := range clauses {
+		if err := protection.protectedHead(clause.Head.Predicate.Symbol); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // NewSchemaValidator creates a validator with the system schemas.
@@ -270,12 +270,17 @@ func (sv *SchemaValidator) ValidateRule(ruleText string) error {
 		return nil
 	}
 
-	var undefined []string
 	source := strings.TrimSpace(ruleText)
 	if !strings.HasSuffix(source, ".") {
 		source += "."
 	}
-	if unit, err := ParseUnit(strings.NewReader(source)); err == nil {
+	unit, err := ParseUnit(strings.NewReader(source))
+	return sv.validateRuleBody(body, unit, err)
+}
+
+func (sv *SchemaValidator) validateRuleBody(body string, unit parse.SourceUnit, parseErr error) error {
+	var undefined []string
+	if parseErr == nil {
 		for _, clause := range unit.Clauses {
 			for _, premise := range clause.Premises {
 				for _, predicate := range premisePredicates(premise) {
@@ -334,7 +339,11 @@ func (sv *SchemaValidator) ValidateLearnedRule(ruleText string) error {
 // ruleText. Also validates that head predicates match declared arities and that learned
 // facts only assert into declared predicates (schema drift prevention).
 func (sv *SchemaValidator) ValidateLearnedRuleProtected(ruleText string, p LearnedHeadProtection) error {
-	trimmed := strings.TrimSpace(ruleText)
+	return sv.validateLearnedRule(strings.TrimSpace(ruleText), p, nil)
+}
+
+func (sv *SchemaValidator) validateLearnedRule(source string, p LearnedHeadProtection, parsed *parse.SourceUnit) error {
+	trimmed := source
 	// The lexer ends a hash comment at a newline. Skip only leading
 	// comment lines so hashes inside the statement remain literal.
 	for strings.HasPrefix(trimmed, "#") {
@@ -346,12 +355,21 @@ func (sv *SchemaValidator) ValidateLearnedRuleProtected(ruleText string, p Learn
 	}
 
 	head := sv.extractHeadPredicate(trimmed)
-	_, isRule := splitRuleBody(trimmed)
+	body, isRule := splitRuleBody(trimmed)
 
-	for _, h := range sv.learnedHeads(trimmed) {
-		if err := p.protectedHead(h); err != nil {
-			return err
-		}
+	var unit parse.SourceUnit
+	var parseErr error
+	if parsed != nil && trimmed == source {
+		unit = *parsed
+	} else {
+		unit, parseErr = ParseUnit(strings.NewReader(trimmed))
+	}
+	var clauses []ast.Clause
+	if parseErr == nil {
+		clauses = unit.Clauses
+	}
+	if err := checkLearnedHeads(head, clauses, p); err != nil {
+		return err
 	}
 	if p.GrantPathErr != nil {
 		return fmt.Errorf("learned rule not admitted: %w", p.GrantPathErr)
@@ -385,7 +403,15 @@ func (sv *SchemaValidator) ValidateLearnedRuleProtected(ruleText string, p Learn
 		}
 	}
 
-	return sv.ValidateRule(trimmed)
+	if !isRule {
+		return nil
+	}
+	// Premise validation has historically accepted a missing terminator.
+	// Preserve that view of the source without using it for head protection.
+	if !strings.HasSuffix(trimmed, ".") {
+		unit, parseErr = ParseUnit(strings.NewReader(trimmed + "."))
+	}
+	return sv.validateRuleBody(body, unit, parseErr)
 }
 
 // HotLoadRule validates a single rule via syntax parsing and schema checks.
@@ -398,10 +424,11 @@ func (sv *SchemaValidator) HotLoadRule(rule string) error {
 	if !strings.HasSuffix(trimmed, ".") {
 		trimmed += "."
 	}
-	if _, err := ParseUnit(strings.NewReader(trimmed)); err != nil {
+	unit, err := ParseUnit(strings.NewReader(trimmed))
+	if err != nil {
 		return fmt.Errorf("parse error: %w", err)
 	}
-	return sv.ValidateLearnedRule(trimmed)
+	return sv.validateLearnedRule(trimmed, LearnedHeadProtection{}, &unit)
 }
 
 // validateHeadArity checks that the head predicate's argument count matches the schema.
