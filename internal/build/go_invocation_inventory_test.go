@@ -2,6 +2,7 @@ package build
 
 import (
 	"go/ast"
+	"go/doc/comment"
 	"go/parser"
 	"go/token"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/module"
 )
 
 // This file is the adoption mandate for internal/build, expressed as a test
@@ -140,14 +143,7 @@ func TestBuildImporters_WhenNewConsumerAppears_ShouldBeDocumented(t *testing.T) 
 	if file.Doc == nil {
 		t.Fatal("internal/build has no package documentation in env.go")
 	}
-	documented := map[string]bool{}
-	for line := range strings.SplitSeq(file.Doc.Text(), "\n") {
-		name, _, ok := strings.Cut(line, " — ")
-		pkg := strings.TrimSpace(name)
-		if ok && (strings.HasPrefix(pkg, "internal/") || strings.HasPrefix(pkg, "cmd/")) {
-			documented[pkg] = true
-		}
-	}
+	documented := documentedBuildImporters(file.Doc.Text())
 
 	seen := map[string][]string{}
 	for _, file := range scanBuildImporters(t, root) {
@@ -167,6 +163,60 @@ func TestBuildImporters_WhenNewConsumerAppears_ShouldBeDocumented(t *testing.T) 
 		if len(seen[pkg]) == 0 {
 			t.Errorf("documented consumer %q no longer imports internal/build: update the package comment and wiring document", pkg)
 		}
+	}
+}
+
+// An inventory row starts at the first column of a GoDoc block with the
+// package directory followed by a dash. Indented continuations stay out of
+// the inventory. A qualified path also works in an unindented comment.
+func documentedBuildImporters(doc string) map[string]bool {
+	documented := map[string]bool{}
+	addEntries := func(text string, allowSingleComponent bool) {
+		for line := range strings.SplitSeq(text, "\n") {
+			if line == "" || line[0] == ' ' || line[0] == '\t' {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 2 || !slices.Contains([]string{"-", "–", "—"}, fields[1]) {
+				continue
+			}
+			pkg := fields[0]
+			if !allowSingleComponent && !strings.Contains(pkg, "/") {
+				continue
+			}
+			if pkg == "." || module.CheckImportPath(pkg) == nil {
+				documented[pkg] = true
+			}
+		}
+	}
+	addEntries(doc, false)
+	for _, block := range new(comment.Parser).Parse(doc).Content {
+		if code, ok := block.(*comment.Code); ok {
+			addEntries(code.Text, true)
+		}
+	}
+	return documented
+}
+
+func TestDocumentedBuildImportersRecognizesFirstColumnPaths(t *testing.T) {
+	const doc = `Package build works with internal/prose — that is ordinary prose.
+pkg/direct - a valid unindented row
+Examples — this single word is a paragraph heading.
+tools/mention appears in prose without an entry separator.
+
+    internal/legacy — an em dash
+    pkg/future - an ASCII dash
+    libs/worker.v2 – an en dash
+    runtime-tools - a top-level package directory
+    . - the root package
+        other/continuation - this text continues the root row
+    ./invalid - includes a non-canonical dot segment
+    /absolute/path - not a repository-relative directory
+`
+	got := slices.Sorted(mapKeys(documentedBuildImporters(doc)))
+	want := []string{".", "internal/legacy", "libs/worker.v2", "pkg/direct", "pkg/future", "runtime-tools"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("documented directories = %q, want %q", got, want)
 	}
 }
 
