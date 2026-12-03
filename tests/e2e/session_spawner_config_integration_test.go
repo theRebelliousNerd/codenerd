@@ -147,10 +147,11 @@ type mockRealLLM struct {
 	idx       int
 	// blockCh, when non-nil, parks every completion until it closes or the
 	// context ends, simulating a long-running model for stop/cancel tests.
-	blockCh        chan struct{}
-	enteredModel   chan struct{}
-	modelStopped   chan error
-	observeResults func([]types.Message)
+	blockCh           chan struct{}
+	enteredModel      chan struct{}
+	modelStopped      chan error
+	observeResults    func([]types.Message)
+	beforeToolResults func(context.Context, []types.Message) error
 	// toolQueue scripts native function-calling turns. When empty,
 	// CompleteWithTools falls back to the text responses so prose-only
 	// fixtures behave identically on the native path.
@@ -282,6 +283,11 @@ func (m *mockRealLLM) CompleteWithTools(ctx context.Context, system, prompt stri
 func (m *mockRealLLM) CompleteWithToolResults(ctx context.Context, system string, history []types.Message, tools []types.ToolDefinition) (*types.LLMToolResponse, error) {
 	if m.observeResults != nil {
 		m.observeResults(history)
+	}
+	if m.beforeToolResults != nil {
+		if err := m.beforeToolResults(ctx, history); err != nil {
+			return nil, err
+		}
 	}
 	if err := m.awaitUnblock(ctx); err != nil {
 		return nil, err
