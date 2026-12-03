@@ -2,9 +2,14 @@ package lsp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +24,7 @@ type fakeServer struct {
 	conn       net.Conn
 	t          *testing.T
 	diagURI    string
-	gotInit    chan struct{}
+	gotInit    chan string
 	gotDidOpen chan string
 }
 
@@ -30,7 +35,7 @@ func startFakeServer(t *testing.T, diagURI string) (*Client, *fakeServer) {
 		conn:       serverSide,
 		t:          t,
 		diagURI:    diagURI,
-		gotInit:    make(chan struct{}, 1),
+		gotInit:    make(chan string, 1),
 		gotDidOpen: make(chan string, 1),
 	}
 	go fs.serve()
@@ -63,8 +68,10 @@ func (f *fakeServer) serve() {
 		}
 		switch msg.Method {
 		case "initialize":
+			var p struct{ RootURI string }
+			_ = json.Unmarshal(msg.Params, &p)
 			select {
-			case f.gotInit <- struct{}{}:
+			case f.gotInit <- p.RootURI:
 			default:
 			}
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"capabilities": map[string]any{}}})
@@ -158,4 +165,45 @@ func TestLSPClient_WhenClosedWithRequestInFlight_ShouldNotBlockForever(t *testin
 		t.Fatal("Initialize never returned after the server disconnected")
 	}
 	_ = c.Close()
+}
+
+func TestLSPClientMatchesReservedFilenameDiagnostics(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "workspace # %20 雪")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(root, "file # %20 雪.go")
+	if err := os.WriteFile(filename, []byte("package sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectedURI := func(name string) string {
+		p := filepath.ToSlash(name)
+		if runtime.GOOS == "windows" {
+			p = "/" + strings.ToUpper(p[:1]) + p[1:]
+		}
+		return (&url.URL{Scheme: "file", Path: p}).String()
+	}
+	openURI := expectedURI(filename)
+	// The server can vary the URI authority spelling and percent-hex case.
+	diagURI := strings.Replace(openURI, "file://", "file://localhost", 1)
+	diagURI = strings.NewReplacer("%E9", "%e9", "%9B", "%9b", "%AA", "%aa").Replace(diagURI)
+	client, server := startFakeServer(t, diagURI)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := client.Initialize(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-server.gotInit; got != expectedURI(root) {
+		t.Fatalf("initialize rootUri = %q, want %q", got, expectedURI(root))
+	}
+	if err := client.DidOpen(filename, "go", "package sample\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-server.gotDidOpen; got != openURI {
+		t.Fatalf("didOpen URI = %q, want %q", got, openURI)
+	}
+	diagnostics, err := client.WaitForDiagnostics(ctx, filename)
+	if err != nil || len(diagnostics) != 1 || diagnostics[0].URI != diagURI || diagnostics[0].Line != 5 {
+		t.Fatalf("diagnostics = %+v, %v", diagnostics, err)
+	}
 }

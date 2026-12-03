@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 
 	"codenerd/internal/logging"
@@ -96,9 +97,14 @@ func (m *Manager) ServeStdio(ctx context.Context) error {
 // Utility Functions
 // ============================================================================
 
-// pathToURI converts a filesystem path to a file:// URI.
+// pathToURI resolves relative paths against the client's working directory.
 func pathToURI(path string) string {
-	// This should match the implementation in mangle.LSPServer
-	// For now, simple implementation
-	return "file://" + path
+	if path == "" {
+		return ""
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	return mangle.FileURI(absolute)
 }

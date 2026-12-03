@@ -8,13 +8,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/mangle"
 )
 
 // Generic LSP client.
@@ -318,13 +318,16 @@ func (c *Client) notify(method string, params any) error {
 
 // Initialize performs the LSP handshake for a workspace root.
 func (c *Client) Initialize(ctx context.Context, root string) error {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		abs = root
+	if root == "" {
+		root = "."
 	}
-	_, err = c.call(ctx, "initialize", map[string]any{
+	uri := pathToURI(root)
+	if uri == "" {
+		return fmt.Errorf("invalid LSP workspace path %q", root)
+	}
+	_, err := c.call(ctx, "initialize", map[string]any{
 		"processId": os.Getpid(),
-		"rootUri":   pathToURI(abs),
+		"rootUri":   uri,
 		"capabilities": map[string]any{
 			"textDocument": map[string]any{
 				"publishDiagnostics": map[string]any{"relatedInformation": false},
@@ -342,9 +345,13 @@ func (c *Client) Initialize(ctx context.Context, root string) error {
 // DidOpen tells the server about a file's contents. Servers only publish
 // diagnostics for documents they have been told about.
 func (c *Client) DidOpen(path, languageID, text string) error {
+	uri := pathToURI(path)
+	if uri == "" {
+		return fmt.Errorf("invalid LSP document path %q", path)
+	}
 	return c.notify("textDocument/didOpen", map[string]any{
 		"textDocument": map[string]any{
-			"uri":        pathToURI(path),
+			"uri":        uri,
 			"languageId": languageID,
 			"version":    1,
 			"text":       text,
@@ -366,6 +373,9 @@ func (c *Client) Shutdown(ctx context.Context) error {
 // without a wait the caller races the server and usually projects nothing.
 func (c *Client) WaitForDiagnostics(ctx context.Context, path string) ([]Diagnostic, error) {
 	uri := pathToURI(path)
+	if uri == "" {
+		return nil, fmt.Errorf("invalid LSP document path %q", path)
+	}
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -402,6 +412,10 @@ func (c *Client) handleDiagnostics(params json.RawMessage) {
 		logging.WorldWarn("LSP: bad publishDiagnostics payload: %v", err)
 		return
 	}
+	key := mangle.CanonicalFileURI(payload.URI)
+	if key == "" {
+		return
+	}
 	out := make([]Diagnostic, 0, len(payload.Diagnostics))
 	for _, d := range payload.Diagnostics {
 		out = append(out, Diagnostic{
@@ -414,7 +428,7 @@ func (c *Client) handleDiagnostics(params json.RawMessage) {
 		})
 	}
 	c.diagsMu.Lock()
-	c.diags[payload.URI] = out
+	c.diags[key] = out
 	c.diagsMu.Unlock()
 }
 

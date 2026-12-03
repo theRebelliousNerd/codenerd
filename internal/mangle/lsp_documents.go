@@ -14,7 +14,8 @@ func windowsDrivePath(p string) bool {
 		p[1] == ':' && (p[2] == '/' || p[2] == '\\')
 }
 
-func pathToURI(filename string) string {
+// FileURI encodes an absolute filesystem path as a local LSP file URI.
+func FileURI(filename string) string {
 	if windowsDrivePath(filename) {
 		drive := strings.ToUpper(filename[:1]) + ":"
 		suffix := path.Clean(strings.ReplaceAll(filename[2:], `\`, "/"))
@@ -57,13 +58,14 @@ func uriToPath(uri string) string {
 	return filepath.FromSlash(path.Clean(u.Path))
 }
 
-func canonicalDocumentURI(uri string) string {
-	return pathToURI(uriToPath(uri))
+// CanonicalFileURI normalizes a local file URI for document identity.
+func CanonicalFileURI(uri string) string {
+	return FileURI(uriToPath(uri))
 }
 
 // OpenDocument opens or updates a document.
 func (s *LSPServer) OpenDocument(uri, content string, version int) {
-	uri = canonicalDocumentURI(uri)
+	uri = CanonicalFileURI(uri)
 	if uri == "" {
 		return
 	}
@@ -100,7 +102,7 @@ func (s *LSPServer) setDocumentLocked(uri, content string, version int, editorOp
 
 // CloseDocument removes a document from the server.
 func (s *LSPServer) CloseDocument(uri string) {
-	uri = canonicalDocumentURI(uri)
+	uri = CanonicalFileURI(uri)
 	if uri == "" {
 		return
 	}
@@ -139,7 +141,7 @@ func (s *LSPServer) handleDocumentNotification(req LSPRequest) bool {
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return false
 	}
-	uri := canonicalDocumentURI(params.TextDocument.URI)
+	uri := CanonicalFileURI(params.TextDocument.URI)
 	if uri == "" {
 		return false
 	}

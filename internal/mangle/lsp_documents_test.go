@@ -17,11 +17,11 @@ import (
 
 func TestLSPFileURIUsesNativePathIdentity(t *testing.T) {
 	const encoded = "/folder%20space/%23%25%E9%9B%AA.mg"
-	if got := pathToURI("/folder space/#%雪.mg"); got != "file://"+encoded {
+	if got := FileURI("/folder space/#%雪.mg"); got != "file://"+encoded {
 		t.Fatalf("POSIX URI: %q", got)
 	}
 	for _, drive := range []string{`c:\folder space\#%雪.mg`, `C:/folder space/#%雪.mg`} {
-		if got := pathToURI(drive); got != "file:///C:"+encoded {
+		if got := FileURI(drive); got != "file:///C:"+encoded {
 			t.Fatalf("drive URI for %q: %q", drive, got)
 		}
 	}

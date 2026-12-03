@@ -157,7 +157,7 @@ func (s *LSPServer) clearFileEntriesLocked(filePath string) {
 	}
 
 	// Clear diagnostics
-	delete(s.diagnostics, pathToURI(filePath))
+	delete(s.diagnostics, FileURI(filePath))
 }
 
 func (s *LSPServer) addDefinition(symbol, filePath string, line, col int, kind SymbolKind, arity int, declaration string) {
@@ -193,7 +193,7 @@ func (s *LSPServer) addReference(symbol, filePath string, line, col, arity int, 
 func (s *LSPServer) GetDiagnostics(uri string) []Diagnostic {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]Diagnostic(nil), s.diagnostics[canonicalDocumentURI(uri)]...)
+	return append([]Diagnostic(nil), s.diagnostics[CanonicalFileURI(uri)]...)
 }
 
 // ============================================================================
@@ -205,7 +205,7 @@ func (s *LSPServer) GoToDefinition(uri string, line, col int) []Definition {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[canonicalDocumentURI(uri)]
+	doc, ok := s.documents[CanonicalFileURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -227,7 +227,7 @@ func (s *LSPServer) FindReferences(uri string, line, col int, includeDeclaration
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[canonicalDocumentURI(uri)]
+	doc, ok := s.documents[CanonicalFileURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -286,7 +286,7 @@ func (s *LSPServer) GetHover(uri string, line, col int) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[canonicalDocumentURI(uri)]
+	doc, ok := s.documents[CanonicalFileURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return ""
 	}
@@ -361,7 +361,7 @@ func (s *LSPServer) GetCompletions(uri string, line, col int) []CompletionItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[canonicalDocumentURI(uri)]
+	doc, ok := s.documents[CanonicalFileURI(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -494,7 +494,7 @@ func (s *LSPServer) IndexWorkspace(ctx context.Context, rootPath string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s.indexWorkspaceDocument(pathToURI(path), string(content))
+		s.indexWorkspaceDocument(FileURI(path), string(content))
 		return nil
 	})
 	if err != nil {
@@ -629,7 +629,7 @@ func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 		locations := make([]map[string]any, 0, len(refs))
 		for _, ref := range refs {
 			locations = append(locations, map[string]any{
-				"uri": pathToURI(ref.FilePath),
+				"uri": FileURI(ref.FilePath),
 				"range": map[string]any{
 					"start": map[string]int{"line": ref.Line - 1, "character": ref.Column},
 					"end":   map[string]int{"line": ref.Line - 1, "character": ref.Column + len(ref.Symbol)},
@@ -684,7 +684,7 @@ func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"uri": pathToURI(defs[0].FilePath),
+				"uri": FileURI(defs[0].FilePath),
 				"range": map[string]any{
 					"start": map[string]int{"line": defs[0].Line - 1, "character": defs[0].Column},
 					"end":   map[string]int{"line": defs[0].Line - 1, "character": defs[0].Column + len(defs[0].Symbol)},
