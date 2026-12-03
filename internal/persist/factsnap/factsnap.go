@@ -321,26 +321,16 @@ func Read(path string) ([]types.Fact, error) {
 	codec := resolveReadCodec(path, data)
 	var facts []types.Fact
 	switch codec {
-	case CodecGzip:
-		store, derr := factstore.NewSimpleColumnStoreFromGzipBytes(data)
-		if derr != nil {
-			return nil, fmt.Errorf("factsnap: gzip decode %s: %w", path, derr)
+	case CodecGzip, CodecZstd:
+		facts, err = decodeColumns(data, codec)
+		if err != nil {
+			return nil, fmt.Errorf("factsnap: %s decode %s: %w", CodecName(codec), path, err)
 		}
-		facts, err = collectFacts(store)
-	case CodecZstd:
-		store, derr := factstore.NewSimpleColumnStoreFromZstdBytes(data)
-		if derr != nil {
-			return nil, fmt.Errorf("factsnap: zstd decode %s: %w", path, derr)
-		}
-		facts, err = collectFacts(store)
 	default:
 		facts, err = decodeLegacyFacts(data)
 		if err != nil {
 			return nil, fmt.Errorf("factsnap: legacy json decode %s: %w", path, err)
 		}
-	}
-	if err != nil {
-		return nil, err
 	}
 	logging.PersistDebug("factsnap: read %d facts from %s codec=%s bytes=%d in %s",
 		len(facts), path, CodecName(codec), len(data), time.Since(start).Round(time.Millisecond))
@@ -546,43 +536,6 @@ func detectCodec(path string) Codec {
 		// Treat anything else as legacy JSON.
 		return -1
 	}
-}
-
-func collectFacts(store *factstore.SimpleColumnStore) ([]types.Fact, error) {
-	if store == nil {
-		return nil, errors.New("factsnap: nil store")
-	}
-	preds := store.ListPredicates()
-	var out []types.Fact
-	for _, p := range preds {
-		if err := store.GetFacts(ast.NewQuery(p), func(a ast.Atom) error {
-			fact, err := atomToFact(a)
-			if err != nil {
-				return err
-			}
-			out = append(out, fact)
-			return nil
-		}); err != nil {
-			return nil, fmt.Errorf("factsnap: collect facts for %s/%d: %w", p.Symbol, p.Arity, err)
-		}
-	}
-	return out, nil
-}
-
-// atomToFact retains the argument types that Fact.ToAtom will reassert.
-func atomToFact(a ast.Atom) (types.Fact, error) {
-	args := make([]any, len(a.Args))
-	for i, term := range a.Args {
-		value, err := baseTermToValue(term)
-		if err != nil {
-			return types.Fact{}, fmt.Errorf("argument %d: %w", i+1, err)
-		}
-		args[i] = value
-	}
-	return types.Fact{
-		Predicate: a.Predicate.Symbol,
-		Args:      args,
-	}, nil
 }
 
 // baseTermToValue is the snapshot-side twin of core.baseTermToValue
