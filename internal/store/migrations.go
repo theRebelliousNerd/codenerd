@@ -343,9 +343,7 @@ func getSchemaVersion(db *sql.DB) (int, error) {
 		return 0, err
 	}
 	if exists {
-		var version int
-		query := "SELECT version FROM schema_versions ORDER BY applied_at DESC LIMIT 1"
-		err := db.QueryRow(query).Scan(&version)
+		version, err := readRecordedSchemaVersion(db)
 		if err == nil {
 			logging.StoreDebug("Schema version from schema_versions table: %d", version)
 			return version, nil
@@ -357,6 +355,15 @@ func getSchemaVersion(db *sql.DB) (int, error) {
 	}
 
 	return inferSchemaVersion(db)
+}
+
+func readRecordedSchemaVersion(db *sql.DB) (int, error) {
+	// SQLite's default timestamp is only precise to the second. Migration
+	// versions increase, so use the version to order records with tied times.
+	const query = "SELECT version FROM schema_versions ORDER BY applied_at DESC, version DESC LIMIT 1"
+	var version int
+	err := db.QueryRow(query).Scan(&version)
+	return version, err
 }
 
 // inferSchemaVersion determines schema version by examining table structure.
@@ -644,7 +651,7 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 		return nil, fmt.Errorf("failed to inspect schema version: %w", err)
 	}
 	result.FromVersion = currentVersion
-	result.ToVersion = targetVersion
+	result.ToVersion = currentVersion
 
 	logging.Store("Database at version %d, target version %d", currentVersion, targetVersion)
 
@@ -687,18 +694,13 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect knowledge_atoms table: %w", err)
 	}
-	if currentVersion == 0 && !knowledgeAtomsExists {
+	skipKnowledgeMigrations := currentVersion == 0 && !knowledgeAtomsExists
+	if skipKnowledgeMigrations {
 		logging.Store("Skipping knowledge migrations for non-knowledge DB (no knowledge_atoms): %s", dbPath)
-		if err := SetSchemaVersion(db, targetVersion); err != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("stamp version: %v", err))
-		}
-		migrationSuccess = true
-		result.Duration = time.Since(startTime)
-		return result, nil
 	}
 
 	// Run migrations sequentially
-	for v := currentVersion; v < targetVersion; v++ {
+	for v := currentVersion; !skipKnowledgeMigrations && v < targetVersion; v++ {
 		nextVersion := v + 1
 		logging.Store("Running migration v%d -> v%d", v, nextVersion)
 
@@ -727,16 +729,21 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 		result.MigrationsRun++
 	}
 
+	if err := SetSchemaVersion(db, targetVersion); err != nil {
+		return nil, fmt.Errorf("stamp schema version v%d: %w", targetVersion, err)
+	}
+	recordedVersion, err := readRecordedSchemaVersion(db)
+	if err != nil {
+		return nil, fmt.Errorf("verify schema version v%d: %w", targetVersion, err)
+	}
+	if recordedVersion != targetVersion {
+		return nil, fmt.Errorf("verify schema version v%d: read v%d from schema_versions", targetVersion, recordedVersion)
+	}
+	result.ToVersion = recordedVersion
 	migrationSuccess = true
 
-	// Record schema version
-	if err := SetSchemaVersion(db, targetVersion); err != nil {
-		logging.Get(logging.CategoryStore).Warn("Failed to record schema version: %v", err)
-		result.Warnings = append(result.Warnings, fmt.Sprintf("Failed to record schema version: %v", err))
-	}
-
 	// Backfill content hashes if we migrated to v4
-	if targetVersion >= 4 && currentVersion < 4 {
+	if !skipKnowledgeMigrations && targetVersion >= 4 && currentVersion < 4 {
 		logging.StoreDebug("Backfilling content hashes for v4 migration")
 		hashCount, err := BackfillContentHashes(db)
 		if err != nil {
