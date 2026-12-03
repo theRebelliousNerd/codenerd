@@ -589,15 +589,7 @@ func runCampaignStatus(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("   Created: %s\n", latestCampaign.CreatedAt.Format(time.RFC822))
 
-	// Progress bar
-	progress := float64(latestCampaign.CompletedTasks) / float64(latestCampaign.TotalTasks)
-	barWidth := 40
-	filled := int(progress * float64(barWidth))
-	bar := fmt.Sprintf("[%s%s] %.0f%%",
-		repeatChar('█', filled),
-		repeatChar('░', barWidth-filled),
-		progress*100)
-	fmt.Printf("\n   Progress: %s\n", bar)
+	fmt.Printf("\n   Progress: %s\n", formatCampaignTaskProgress(latestCampaign.CompletedTasks, latestCampaign.TotalTasks, 40))
 	fmt.Printf("   Tasks: %d/%d completed\n", latestCampaign.CompletedTasks, latestCampaign.TotalTasks)
 	fmt.Printf("   Phases: %d/%d completed\n", latestCampaign.CompletedPhases, latestCampaign.TotalPhases)
 
@@ -829,9 +821,9 @@ func runCampaignList(cmd *cobra.Command, args []string) error {
 				statusIcon = "📝"
 			}
 
-			progress := float64(c.CompletedTasks) / float64(c.TotalTasks) * 100
+			progress := formatCampaignTaskProgress(c.CompletedTasks, c.TotalTasks, 0)
 			fmt.Printf("%s %s\n", statusIcon, c.Title)
-			fmt.Printf("   ID: %s | Progress: %.0f%% | Tasks: %d/%d\n",
+			fmt.Printf("   ID: %s | Progress: %s | Tasks: %d/%d\n",
 				c.ID, progress, c.CompletedTasks, c.TotalTasks)
 			if completion != nil {
 				fmt.Printf("   Completion not confirmed (%s)\n", completion.Detail)
@@ -841,6 +833,22 @@ func runCampaignList(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// formatCampaignTaskProgress adds a bar when barWidth is positive.
+func formatCampaignTaskProgress(completed, total, barWidth int) string {
+	if total <= 0 {
+		if total == 0 && completed == 0 {
+			return "no tasks recorded"
+		}
+		return "task total unavailable"
+	}
+	fraction := float64(completed) / float64(total)
+	if barWidth <= 0 {
+		return fmt.Sprintf("%.0f%%", fraction*100)
+	}
+	filled := int(min(1, max(0, fraction)) * float64(barWidth))
+	return fmt.Sprintf("[%s%s] %.0f%%", repeatChar('█', filled), repeatChar('░', barWidth-filled), fraction*100)
 }
 
 // repeatChar repeats a character n times
