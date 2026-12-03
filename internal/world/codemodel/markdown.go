@@ -36,6 +36,8 @@ import (
 // What is ignored: `#` lines inside fenced code blocks, front matter and
 // HTML comments are not headings. Indented code and HTML blocks are not
 // modelled; a `#` line indented four or more spaces is not a heading.
+// Top-level fences may open and close after up to three leading spaces.
+// Four spaces or a leading tab make a fence-shaped line indented code.
 
 const (
 	// KindSection is a Markdown heading with its body and nested sections.
@@ -69,12 +71,12 @@ func pathExt(path string) string {
 }
 
 var (
-	mdATX        = regexp.MustCompile(`^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$`)
-	mdSetext     = regexp.MustCompile(`^ {0,3}(=+|-+)[ \t]*$`)
-	mdFenceOpen  = regexp.MustCompile("^([ \t]*)(`{3,}|~{3,})(.*)$")
-	mdTableDelim = regexp.MustCompile(`^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$`)
-	mdListMarker = regexp.MustCompile(`^[ \t]*([-*+]|\d{1,9}[.)])([ \t]|$)`)
-	mdOrdinal    = regexp.MustCompile(`#\d+$`)
+	mdATX         = regexp.MustCompile(`^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$`)
+	mdSetext      = regexp.MustCompile(`^ {0,3}(=+|-+)[ \t]*$`)
+	mdFencePrefix = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
+	mdTableDelim  = regexp.MustCompile(`^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$`)
+	mdListMarker  = regexp.MustCompile(`^[ \t]*([-*+]|\d{1,9}[.)])([ \t]|$)`)
+	mdOrdinal     = regexp.MustCompile(`#\d+$`)
 )
 
 type mdLine struct{ start, end int } // end excludes the newline
@@ -151,9 +153,9 @@ func scanMarkdown(src string) *mdScan {
 			i++
 			continue
 		}
-		if m := mdFenceOpen.FindStringSubmatch(line); m != nil && !(m[2][0] == '`' && strings.Contains(m[3], "`")) {
-			end := s.fenceEnd(i, m[2])
-			s.blocks = append(s.blocks, mdBlock{kind: KindCodeBlock, info: strings.TrimSpace(m[3]), startLine: i, endLine: end})
+		if fence, info := mdOpeningFence(line); fence != "" {
+			end := s.fenceEnd(i, fence)
+			s.blocks = append(s.blocks, mdBlock{kind: KindCodeBlock, info: strings.TrimSpace(info), startLine: i, endLine: end})
 			para = nil
 			i = end + 1
 			continue
@@ -188,7 +190,10 @@ func scanMarkdown(src string) *mdScan {
 		}
 		if i+1 < n && s.tableStart(i) {
 			end := i + 1
-			for end+1 < n && !s.blank(end+1) && mdATX.FindStringSubmatch(s.text(end+1)) == nil && mdFenceOpen.FindStringSubmatch(s.text(end+1)) == nil {
+			for end+1 < n && !s.blank(end+1) && !mdATX.MatchString(s.text(end+1)) {
+				if fence, _ := mdOpeningFence(s.text(end + 1)); fence != "" {
+					break
+				}
 				end++
 			}
 			s.blocks = append(s.blocks, mdBlock{kind: KindTable, startLine: i, endLine: end})
@@ -206,13 +211,20 @@ func scanMarkdown(src string) *mdScan {
 	return s
 }
 
+func mdOpeningFence(line string) (markers, info string) {
+	m := mdFencePrefix.FindStringSubmatch(line)
+	if m == nil || m[1][0] == '`' && strings.Contains(m[2], "`") {
+		return "", ""
+	}
+	return m[1], m[2]
+}
+
 // fenceEnd is the line of the fence that closes the one opened at line open,
 // or the last line when it is never closed (as CommonMark does).
 func (s *mdScan) fenceEnd(open int, fence string) int {
-	ch, width := fence[0], len(fence)
 	for j := open + 1; j < len(s.lines); j++ {
-		l := strings.TrimSpace(s.text(j))
-		if len(l) >= width && strings.Trim(l, string(ch)) == "" {
+		markers, tail := mdOpeningFence(s.text(j))
+		if len(markers) >= len(fence) && markers[0] == fence[0] && strings.Trim(tail, " \t") == "" {
 			return j
 		}
 	}
@@ -402,7 +414,7 @@ func markdownLead(s *mdScan, lo, hi int) string {
 		return ""
 	}
 	line := strings.TrimSpace(s.text(i))
-	if mdFenceOpen.MatchString(line) || strings.HasPrefix(line, "<!--") || mdATX.MatchString(line) {
+	if mdFencePrefix.MatchString(line) || strings.HasPrefix(line, "<!--") || mdATX.MatchString(line) {
 		return ""
 	}
 	return line
