@@ -80,6 +80,8 @@ func (k *retiringKernel) factsOf(predicate string) int {
 	return n
 }
 
+const liveChromeSetupTimeout = time.Minute
+
 // liveRuntime builds a runtime of its own (sentinel interactive manager, the
 // given kernel), binds it, and launches its headless Chrome. A launch failure
 // skips: the suite must not call a missing browser a passed read.
@@ -92,7 +94,7 @@ func liveRuntime(t *testing.T, kernel types.Kernel) *BrowserRuntime {
 	rt := newBrowserRuntime(sentinel, kernel, BrowserRuntimeOptions{})
 	bindForTest(t, rt)
 	t.Cleanup(func() { _ = rt.Close(context.Background()) })
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), liveChromeSetupTimeout)
 	defer cancel()
 	if _, err := rt.pageManager(ctx); err != nil {
 		var launch *chromeLaunchError
@@ -428,7 +430,9 @@ func TestBrowserRuntime_Close_EndsInFlightReadAndChrome(t *testing.T) {
 				}
 			}
 			server.Start()
-			startCtx, startCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// Connecting the second client is fixture setup. The close deadline
+			// starts only after the proxy has a working CDP connection.
+			startCtx, startCancel := context.WithTimeout(t.Context(), liveChromeSetupTimeout)
 			defer startCancel()
 			if err := headless.Start(startCtx); err != nil {
 				t.Fatalf("start CDP fixture: %v", err)
