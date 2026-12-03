@@ -405,6 +405,9 @@ func TestRunGoTestsNativeTreeCancellation(test *testing.T) {
 			if result.err == nil {
 				test.Fatalf("%s published success: %s", mode, result.output)
 			}
+			if mode == "cancel" && !errors.Is(result.err, context.Canceled) {
+				test.Errorf("canceled runner returned %v, want context.Canceled", result.err)
+			}
 			if mode == "collector-error" && !errors.Is(result.err, exec.ErrWaitDelay) {
 				test.Errorf("successful parent with retained pipes returned %v, want ErrWaitDelay", result.err)
 			}

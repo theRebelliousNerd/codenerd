@@ -4,6 +4,7 @@ package codedom
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -442,21 +443,13 @@ func runGoTests(ctx context.Context, projectRoot string, packages []string, time
 	cmd.Dir = projectRoot
 	cmd.Env = env
 
-	output, err := processutil.CombinedOutput(cmd)
-	if err == nil && ctx.Err() != nil {
-		err = ctx.Err()
-	}
-	// The only place this tool runs a test: a dry run, an empty selection
-	// and a call with no known edit return before here, and none of them is
-	// a test execution.
-	if cmd.ProcessState != nil {
-		exitCode := cmd.ProcessState.ExitCode()
-		if err != nil && exitCode == 0 {
-			// Canceled, or the output could not be collected: no verdict,
-			// so no receipt (RecordTestRun keeps none for a negative code).
-			exitCode = -1
-		}
-		tools.RecordTestRun(ctx, tools.TestRun{Argv: cmd.Args, ExitCode: exitCode})
+	output, err := processutil.CombinedOutputContext(ctx, cmd)
+	// Cancellation can leave a positive native process exit code (for example,
+	// Windows terminates a job with code 1). Record only a completed command
+	// outcome, not the process state left by cancellation or a collector error.
+	var exitErr *exec.ExitError
+	if cmd.ProcessState != nil && (err == nil || (errors.As(err, &exitErr) && exitErr.Exited())) {
+		tools.RecordTestRun(ctx, tools.TestRun{Argv: cmd.Args, ExitCode: cmd.ProcessState.ExitCode()})
 	}
 
 	var result strings.Builder
