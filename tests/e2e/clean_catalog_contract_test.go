@@ -5,6 +5,9 @@ package e2e_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sync"
@@ -50,22 +53,14 @@ func (m *sclBoundaryModel) CompleteWithTools(ctx context.Context, system, input 
 type sclBoundaryFactory struct {
 	delegate *sclMockConfigFactory
 	calls    atomic.Int64
-	entered  chan struct{}
-	release  chan struct{}
+	wait     func(context.Context) error
 }
 
 func (f *sclBoundaryFactory) Generate(ctx context.Context, result *prompt.CompilationResult, intents ...string) (*config.EffectiveAgentRuntimeConfig, error) {
 	f.calls.Add(1)
-	if f.entered != nil {
-		select {
-		case f.entered <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		select {
-		case <-f.release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	if f.wait != nil {
+		if err := f.wait(ctx); err != nil {
+			return nil, err
 		}
 	}
 	return f.delegate.Generate(ctx, result, intents...)
@@ -216,50 +211,157 @@ func TestCleanCatalogLiveTurnBoundary(t *testing.T) {
 
 func TestCleanCatalogConcurrentFactoryOwnership(t *testing.T) {
 	const workers = 4
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	defer unblock()
-	factory := &sclBoundaryFactory{delegate: &sclMockConfigFactory{configToReturn: &config.EffectiveAgentRuntimeConfig{AllowedTools: []string{"dummy_tool"}}}, entered: make(chan struct{}, workers), release: release}
+	type ownerKey struct{}
+	entered := make(chan int, workers)
+	first, siblings := make(chan struct{}), make(chan struct{})
+	factory := &sclBoundaryFactory{
+		delegate: &sclMockConfigFactory{configToReturn: &config.EffectiveAgentRuntimeConfig{AllowedTools: []string{"dummy_tool"}}},
+		wait: func(ctx context.Context) error {
+			owner, ok := ctx.Value(ownerKey{}).(int)
+			if !ok {
+				return errors.New("config generation lost its worker context")
+			}
+			select {
+			case entered <- owner:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			release := siblings
+			if owner == 0 {
+				release = first
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
 	model := &sclMockLLMClient{responseToReturn: &types.LLMToolResponse{Text: "parallel read", ToolCalls: []types.ToolCall{{ID: "parallel-read", Name: "dummy_tool"}}}}
 	fixture := newSCLFixture(t, &sclMockTransducer{intentToReturn: "/coder"}, &sclBoundaryCompiler{}, factory, model, []string{"dummy_tool"})
-	var callbacks atomic.Int64
-	fixture.registry.Get("dummy_tool").Execute = func(context.Context, map[string]any) (string, error) {
-		callbacks.Add(1)
-		return "actual parallel callback", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	results := make(chan error, workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			result, err := fixture.executor.Process(ctx, "concurrent inert read")
-			if err == nil && (result == nil || result.SuccessfulToolCalls != 1) {
-				err = errors.New("concurrent declared read did not execute")
-			}
-			results <- err
-		}()
-	}
-	for i := 0; i < workers; i++ {
-		select {
-		case <-factory.entered:
-		case <-ctx.Done():
-			t.Fatal("not every compile reached the unopened config barrier")
+	var paths [workers]string
+	var callbacks [workers]atomic.Int64
+	for i := range workers {
+		paths[i] = filepath.Join(fixture.registry.WorkspaceRoot(), fmt.Sprintf("read-%d.txt", i))
+		if err := os.WriteFile(paths[i], []byte(fmt.Sprintf("worker %d", i)), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	unblock()
-	for i := 0; i < workers; i++ {
-		select {
-		case err := <-results:
-			if err != nil {
-				t.Fatal(err)
+	fixture.registry.Get("dummy_tool").Execute = func(ctx context.Context, _ map[string]any) (string, error) {
+		owner, ok := ctx.Value(ownerKey{}).(int)
+		if !ok || owner < 0 || owner >= workers {
+			return "", errors.New("read callback lost its worker context")
+		}
+		body, err := os.ReadFile(paths[owner])
+		if err != nil {
+			return "", err
+		}
+		callbacks[owner].Add(1)
+		return string(body), nil
+	}
+	liveTurns := func() map[string]bool {
+		fixture.kernel.mu.RLock()
+		defer fixture.kernel.mu.RUnlock()
+		live := make(map[string]bool)
+		for _, fact := range fixture.kernel.facts {
+			if fact.Predicate == "turn_verb" {
+				live[types.ExtractString(fact.Args[0])] = true
 			}
+		}
+		return live
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	var group sync.WaitGroup
+	defer func() {
+		cancel()
+		group.Wait()
+	}()
+	type outcome struct {
+		owner  int
+		result *session.ExecutionResult
+		err    error
+	}
+	results := make(chan outcome, workers)
+	var executors [workers]*session.Executor
+	for i := range workers {
+		// This is the production delegation boundary: a turn owns its
+		// executor state while the catalog kernel and factory are shared.
+		executors[i] = fixture.executor.CloneForTask()
+		group.Go(func() {
+			input := fmt.Sprintf("concurrent inert read %d", i)
+			result, err := executors[i].Process(context.WithValue(ctx, ownerKey{}, i), input)
+			results <- outcome{i, result, err}
+		})
+	}
+	arrived := make(map[int]bool, workers)
+	for range workers {
+		select {
+		case owner := <-entered:
+			if arrived[owner] {
+				t.Fatalf("worker %d entered config generation twice", owner)
+			}
+			arrived[owner] = true
+		case <-ctx.Done():
+			t.Fatalf("not every worker reached the config barrier: %v", arrived)
+		}
+	}
+	before := liveTurns()
+	if len(before) != workers {
+		t.Fatalf("workers at config barrier own %d live turn facts, want %d: %v", len(before), workers, before)
+	}
+
+	receive := func() outcome {
+		t.Helper()
+		select {
+		case got := <-results:
+			if got.err != nil || got.result == nil || got.result.SuccessfulToolCalls != 1 ||
+				got.result.ToolCallsExecuted != 1 || got.result.WriteToolEffects != 0 {
+				t.Errorf("worker %d did not complete exactly one declared read: result=%+v err=%v", got.owner, got.result, got.err)
+			}
+			return got
 		case <-ctx.Done():
 			t.Fatal("concurrent reads did not finish within their owner context")
+			return outcome{}
 		}
 	}
-	if callbacks.Load() != workers || factory.calls.Load() != workers || !slices.Equal(factory.delegate.configToReturn.AllowedTools, []string{"dummy_tool"}) {
-		t.Fatalf("factory ownership lost callbacks or changed its template: callbacks=%d calls=%d template=%v", callbacks.Load(), factory.calls.Load(), factory.delegate.configToReturn.AllowedTools)
+	// Prove one completed turn retires its own facts while the other
+	// executions are still in flight, before releasing their factory calls.
+	close(first)
+	if got := receive(); got.owner != 0 {
+		t.Fatalf("worker %d completed while still held at the barrier", got.owner)
+	}
+	afterFirst := liveTurns()
+	if len(afterFirst) != workers-1 {
+		t.Errorf("first worker's cleanup removed sibling turn facts: before=%v after=%v", before, afterFirst)
+	}
+	for turn := range afterFirst {
+		if !before[turn] {
+			t.Errorf("completion invented a sibling turn: %s", turn)
+		}
+	}
+	close(siblings)
+	for range workers - 1 {
+		receive()
+	}
+	if left := liveTurns(); len(left) != 0 {
+		t.Errorf("completed workers left turn facts: %v", left)
+	}
+	for i, executor := range executors {
+		if got := callbacks[i].Load(); got != 1 {
+			t.Errorf("worker %d reached the declared read %d times, want once", i, got)
+		}
+		history := executor.GetHistory()
+		if len(history) != 2 || history[0].Role != "user" || history[0].Content != fmt.Sprintf("concurrent inert read %d", i) || history[1].Role != "assistant" {
+			t.Errorf("worker %d observed another turn's history: %v", i, history)
+		}
+	}
+	if factory.calls.Load() != workers || !slices.Equal(factory.delegate.configToReturn.AllowedTools, []string{"dummy_tool"}) {
+		t.Fatalf("factory ownership changed its calls or template: calls=%d template=%v", factory.calls.Load(), factory.delegate.configToReturn.AllowedTools)
+	}
+	if got := fixture.executor.GetHistory(); len(got) != 0 {
+		t.Errorf("delegated workers changed the parent conversation: %v", got)
 	}
 }
 
