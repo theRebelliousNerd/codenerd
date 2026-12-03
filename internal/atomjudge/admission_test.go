@@ -127,6 +127,84 @@ func TestAdmission_ShortlistOnlyCountsReachingLexicalMatches(t *testing.T) {
 	}
 }
 
+func TestAdmission_ComparisonIdentity(t *testing.T) {
+	candidate := coder("candidate", "wrap returned errors")
+	candidate.Languages = []string{"go", "rust"}
+	first := coder("same", candidate.Content)
+	first.Languages = nil
+	twin := *first
+	twin.Languages = []string{"rust", "/go"}
+	other := coder("other", "wrap failures")
+	other.Languages = nil
+	changed := *first
+	changed.Content = "wrap errors differently"
+	nonmatching := changed
+	nonmatching.Languages = []string{"go"}
+	zeroScore := *first
+	zeroScore.Content = "validate individual facts"
+	unselected := zeroScore
+	unselected.ID = "unselected"
+	unselectedRevision := unselected
+	unselectedRevision.Content = "examine documentation"
+
+	for _, test := range []struct {
+		name     string
+		pool     []*prompt.PromptAtom
+		conflict bool
+	}{
+		{"same evidence", []*prompt.PromptAtom{first, &twin, other}, false},
+		{"ineligible revision", []*prompt.PromptAtom{first, &nonmatching, other}, false},
+		{"competing revision", []*prompt.PromptAtom{first, &changed, other}, true},
+		{"higher ranked revision arrives later", []*prompt.PromptAtom{&changed, first, other}, true},
+		{"zero-overlap revision", []*prompt.PromptAtom{first, &zeroScore, other}, true},
+		{"unselected conflict", []*prompt.PromptAtom{first, other, &unselected, &unselectedRevision}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, limit := range []int{2, 20} {
+				asker := readings(1, 0.3, 0.3, 0.1)
+				admission := Admission{Asker: asker, MaxChars: 1500, Yes: 0.7, Compare: limit}
+				verdict, err := admission.Check(t.Context(), candidate, test.pool)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if test.conflict {
+					if verdict.Decision != Unjudged || verdict.Atomicity != nil ||
+						!strings.Contains(verdict.Reason, `ambiguous comparison atom ID "same"`) || len(asker.states) != 0 {
+						t.Fatalf("limit %d: expected explicit ambiguity without asking Jev, got %+v", limit, verdict)
+					}
+					continue
+				}
+				if verdict.Decision != Admitted || len(verdict.Atomicity.Covered) != 2 || verdict.Atomicity.Covered[other.ID] != 0.1 ||
+					len(asker.bodies) != 1 || len(asker.bodies[0]) != len(atomicityQuestions())+2 {
+					t.Fatalf("limit %d: expected two distinct coverage readings, got %+v, questions %v", limit, verdict, asker.bodies)
+				}
+			}
+		})
+	}
+}
+
+func TestJudgeAtomicity_ComparisonIdentity(t *testing.T) {
+	candidate := atom("candidate", "wrap returned errors")
+	first := atom("same", "wrap errors")
+	twin := *first
+	changed := atom(first.ID, "report returned errors")
+
+	asker := readings(1, 0.3, 0.3, 0.1)
+	reading, err := JudgeAtomicity(t.Context(), asker, candidate, []*prompt.PromptAtom{first, &twin})
+	if err != nil || len(reading.Covered) != 1 || reading.Covered[first.ID] != 0.1 ||
+		len(asker.bodies) != 1 || len(asker.bodies[0]) != len(atomicityQuestions())+1 {
+		t.Fatalf("expected one coverage question and reading, got %+v, %v", reading, err)
+	}
+	conflicting := []*prompt.PromptAtom{first, changed}
+	if _, _, err := AtomicityRequest(candidate, conflicting); err == nil ||
+		!strings.Contains(err.Error(), `ambiguous comparison atom ID "same"`) {
+		t.Fatalf("expected ambiguous request identity, got %v", err)
+	}
+	if reading, err := JudgeAtomicity(t.Context(), asker, candidate, conflicting); err == nil || reading != nil || len(asker.states) != 1 {
+		t.Fatalf("expected conflicting judgment to return before asking, got %+v, %v", reading, err)
+	}
+}
+
 func TestAdmissionDoesNotRefuseGuidanceOutsideAnExistingAtomsReach(t *testing.T) {
 	for _, tc := range []struct {
 		name string

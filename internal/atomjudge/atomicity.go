@@ -122,6 +122,41 @@ type Atomicity struct {
 // the given existing atoms. The judged text is the whole atom: an atom too
 // large for one question is an error, never cut to fit.
 func AtomicityRequest(candidate *prompt.PromptAtom, compare []*prompt.PromptAtom) (map[string]any, map[string]typesafe.Question, error) {
+	compare, err := distinctComparisons(compare)
+	if err != nil {
+		return nil, nil, err
+	}
+	return atomicityRequest(candidate, compare)
+}
+
+func ambiguousComparison(id string) error {
+	return fmt.Errorf("atomjudge: ambiguous comparison atom ID %q has conflicting content", id)
+}
+
+// Coverage is keyed by ID, and atomicity reads only the atom's text.
+func distinctComparisons(compare []*prompt.PromptAtom) ([]*prompt.PromptAtom, error) {
+	if len(compare) == 0 {
+		return nil, nil
+	}
+	text := make(map[string]string, len(compare))
+	unique := make([]*prompt.PromptAtom, 0, len(compare))
+	for _, atom := range compare {
+		if atom == nil {
+			return nil, fmt.Errorf("atomjudge: nil comparison atom")
+		}
+		if previous, ok := text[atom.ID]; ok {
+			if previous != atom.Content {
+				return nil, ambiguousComparison(atom.ID)
+			}
+			continue
+		}
+		text[atom.ID] = atom.Content
+		unique = append(unique, atom)
+	}
+	return unique, nil
+}
+
+func atomicityRequest(candidate *prompt.PromptAtom, compare []*prompt.PromptAtom) (map[string]any, map[string]typesafe.Question, error) {
 	if candidate == nil || strings.TrimSpace(candidate.Content) == "" {
 		return nil, nil, fmt.Errorf("atomjudge: atomicity needs an atom with content")
 	}
@@ -155,7 +190,11 @@ func JudgeAtomicity(ctx context.Context, asker Asker, candidate *prompt.PromptAt
 	if asker == nil {
 		return nil, fmt.Errorf("atomjudge: no Jev client")
 	}
-	state, qs, err := AtomicityRequest(candidate, compare)
+	compare, err := distinctComparisons(compare)
+	if err != nil {
+		return nil, err
+	}
+	state, qs, err := atomicityRequest(candidate, compare)
 	if err != nil {
 		return nil, err
 	}

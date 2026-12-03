@@ -120,6 +120,9 @@ func (a Admission) Check(ctx context.Context, candidate *prompt.PromptAtom, exis
 		return AdmissionVerdict{Decision: Unjudged, Reason: "Jev is not configured"}, nil
 	}
 	compare := nearest(candidate, existing, a.Compare, true)
+	if err := checkComparisonRevisions(candidate, existing, compare); err != nil {
+		return AdmissionVerdict{Decision: Unjudged, Reason: err.Error()}, nil
+	}
 	at, err := JudgeAtomicity(ctx, a.Asker, candidate, compare)
 	if err != nil {
 		return AdmissionVerdict{Decision: Unjudged, Reason: "no Jev reading: " + err.Error()}, nil
@@ -208,7 +211,9 @@ func Nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int)
 	return nearest(candidate, existing, k, false)
 }
 
-func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int, requireReach bool) []*prompt.PromptAtom {
+// Admission ranks reaching atoms and reserves one slot per ID. The selected
+// IDs must still pass checkComparisonRevisions before they become evidence.
+func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int, admission bool) []*prompt.PromptAtom {
 	if k <= 0 || len(existing) == 0 {
 		return nil
 	}
@@ -234,7 +239,7 @@ func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int,
 	}
 	all := make([]scored, 0, capacity)
 	for _, e := range existing {
-		if e == nil || e.ID == candidate.ID || strings.TrimSpace(e.Content) == "" || (requireReach && !Reaches(e, candidate)) {
+		if e == nil || e.ID == candidate.ID || strings.TrimSpace(e.Content) == "" || (admission && !Reaches(e, candidate)) {
 			continue
 		}
 		clear(existingVector)
@@ -250,6 +255,15 @@ func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int,
 		}
 		if len(all) == k && order(entry, all[k-1]) >= 0 {
 			continue
+		}
+		if admission {
+			sameID := slices.IndexFunc(all, func(previous scored) bool { return previous.atom.ID == e.ID })
+			if sameID >= 0 {
+				if order(entry, all[sameID]) >= 0 {
+					continue
+				}
+				all = slices.Delete(all, sameID, sameID+1)
+			}
 		}
 		insert := len(all)
 		if insert == k {
@@ -267,11 +281,46 @@ func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int,
 		slices.SortStableFunc(all, order)
 	}
 
-	out := make([]*prompt.PromptAtom, 0, min(k, len(all)))
-	for _, s := range all[:min(k, len(all))] {
+	limit := min(k, len(all))
+	out := make([]*prompt.PromptAtom, 0, limit)
+	if admission && !bounded {
+		seen := make(map[string]bool, limit)
+		for _, entry := range all {
+			if !seen[entry.atom.ID] {
+				out = append(out, entry.atom)
+				seen[entry.atom.ID] = true
+				if len(out) == k {
+					break
+				}
+			}
+		}
+		return out
+	}
+	for _, s := range all[:limit] {
 		out = append(out, s.atom)
 	}
 	return out
+}
+
+// A lower-ranked reaching revision can make a shortlisted ID ambiguous even
+// when the other text has no lexical overlap. Check only the selected IDs.
+func checkComparisonRevisions(candidate *prompt.PromptAtom, existing, selected []*prompt.PromptAtom) error {
+	if len(selected) == 0 {
+		return nil
+	}
+	text := make(map[string]string, len(selected))
+	for _, e := range selected {
+		text[e.ID] = e.Content
+	}
+	for _, e := range existing {
+		if e == nil {
+			continue
+		}
+		if content, ok := text[e.ID]; ok && content != e.Content && strings.TrimSpace(e.Content) != "" && Reaches(e, candidate) {
+			return ambiguousComparison(e.ID)
+		}
+	}
+	return nil
 }
 
 func wordVector(text string) map[string]float64 {
