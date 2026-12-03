@@ -44,6 +44,8 @@ try {
     }
 
     Write-Host "[INFO] Running prompt builder..." -ForegroundColor Green
+    # Preserve the native exit code even if the caller enables native command errors.
+    $PSNativeCommandUseErrorActionPreference = $false
     & go @buildArgs
     $builderExit = $LASTEXITCODE
     if ($builderExit -ne 0) {

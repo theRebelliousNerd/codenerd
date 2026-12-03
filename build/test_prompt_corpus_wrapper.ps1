@@ -6,6 +6,7 @@ $checkout = Join-Path $temp "checkout with spaces"
 $fixtureBuild = Join-Path $checkout "build"
 $outside = Join-Path $temp "outside"
 $previousFlags = $env:CGO_CFLAGS
+$previousPath = $env:PATH
 $previousLocation = Get-Location
 New-Item -ItemType Directory -Path $fixtureBuild, $outside, (Join-Path $checkout "sqlite_headers") | Out-Null
 $wrapper = Join-Path $fixtureBuild "build_prompt_corpus.ps1"
@@ -55,9 +56,55 @@ try {
             throw "Unexpected native builder arguments: $($call.Arguments -join ' ')"
         }
     }
+    Remove-Item Function:go
+    $nativeBin = Join-Path $temp "native bin"
+    New-Item -ItemType Directory -Path $nativeBin | Out-Null
+    $env:PATH = $nativeBin + [System.IO.Path]::PathSeparator + $previousPath
+    $windows = [System.Environment]::OSVersion.Platform -eq "Win32NT"
+    $stub = Join-Path $nativeBin $(if ($windows) { "go.cmd" } else { "go" })
+
+    foreach ($preference in @($false, $true)) {
+        $PSNativeCommandUseErrorActionPreference = $preference
+        foreach ($expectedExit in @(19, 0)) {
+            if ($windows) {
+                Set-Content -LiteralPath $stub -Encoding ascii -Value "@exit /b $expectedExit"
+            } else {
+                Set-Content -LiteralPath $stub -Encoding ascii -Value "#!/bin/sh`nexit $expectedExit"
+                [System.IO.File]::SetUnixFileMode($stub, [System.IO.UnixFileMode]"UserRead, UserWrite, UserExecute")
+            }
+            $nativeCommand = Get-Command go
+            if ($nativeCommand.CommandType -ne "Application" -or $nativeCommand.Source -ne $stub) {
+                throw "The native builder fixture did not resolve to its temporary executable."
+            }
+
+            & $wrapper -SkipEmbeddings
+            if ($LASTEXITCODE -ne $expectedExit) {
+                throw "Native builder exit code $expectedExit was lost with the preference set to $preference."
+            }
+            if ($PSNativeCommandUseErrorActionPreference -ne $preference -or
+                (Get-Location).Path -ne $outside -or $env:CGO_CFLAGS -ne "-O2") {
+                throw "Native builder execution did not restore the caller's state."
+            }
+        }
+    }
+
+    $env:PATH = $outside
+    if (Get-Command go -ErrorAction SilentlyContinue) {
+        throw "The missing builder fixture resolved an unexpected executable."
+    }
+    try {
+        & $wrapper -SkipEmbeddings
+        throw "A missing Go builder was accepted."
+    } catch [System.Management.Automation.CommandNotFoundException] {
+        if ((Get-Location).Path -ne $outside -or $env:CGO_CFLAGS -ne "-O2" -or
+            $PSNativeCommandUseErrorActionPreference -ne $true) {
+            throw "A missing builder did not restore the caller's state."
+        }
+    }
     Write-Host "Prompt corpus wrapper fixture passed."
 } finally {
     $env:CGO_CFLAGS = $previousFlags
+    $env:PATH = $previousPath
     Set-Location -LiteralPath $previousLocation.Path
     Remove-Item -LiteralPath $temp -Recurse -Force
 }
