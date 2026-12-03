@@ -1732,33 +1732,17 @@ func (e *Executor) buildCompilationContextWith(ctx context.Context, intent perce
 	if e.kernel != nil {
 		if langFacts, err := e.kernel.Query("project_language"); err != nil {
 			logging.Get(logging.CategorySession).Warn("buildCompilationContextWith: project_language query failed: %v", err)
-		} else if len(langFacts) > 0 && len(langFacts[0].Args) > 0 {
-			lang := types.ExtractString(langFacts[0].Args[0])
-			if lang != "" && !strings.HasPrefix(lang, "/") {
-				lang = "/" + lang
+		} else if languages := prompt.ProjectSelectorValues(langFacts); len(languages) > 0 {
+			cc.Language = languages[0]
+			if len(languages) > 1 {
+				logging.Get(logging.CategorySession).Warn("kernel holds %d distinct project_language facts (%v); using %s for the project context",
+					len(languages), languages, cc.Language)
 			}
-			cc.Language = lang
 		}
 		if fwFacts, err := e.kernel.Query("project_framework"); err != nil {
 			logging.Get(logging.CategorySession).Warn("buildCompilationContextWith: project_framework query failed: %v", err)
 		} else {
-			seen := make(map[string]struct{}, len(fwFacts))
-			for _, f := range fwFacts {
-				if len(f.Args) == 0 {
-					continue
-				}
-				fw := types.ExtractString(f.Args[0])
-				if fw == "" {
-					continue
-				}
-				if !strings.HasPrefix(fw, "/") {
-					fw = "/" + fw
-				}
-				if _, ok := seen[fw]; !ok {
-					seen[fw] = struct{}{}
-					cc.Frameworks = append(cc.Frameworks, fw)
-				}
-			}
+			cc.Frameworks = prompt.ProjectSelectorValues(fwFacts)
 		}
 	}
 

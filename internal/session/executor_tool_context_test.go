@@ -6,9 +6,11 @@ import (
 	"slices"
 	"testing"
 
+	"codenerd/internal/core"
 	"codenerd/internal/core/kerneltest"
 	"codenerd/internal/jit/config"
 	"codenerd/internal/perception"
+	"codenerd/internal/prompt"
 	"codenerd/internal/types"
 )
 
@@ -92,6 +94,69 @@ func TestBuildCompilationContext_LanguageAndFrameworksFromKernel(t *testing.T) {
 	}
 	if len(ccNil.Frameworks) != 0 {
 		t.Fatalf("nil kernel Frameworks=%v, want empty", ccNil.Frameworks)
+	}
+}
+
+type orderedProjectKernel struct {
+	*core.RealKernel
+	languages, frameworks []types.Fact
+}
+
+func (k orderedProjectKernel) Query(predicate string) ([]types.Fact, error) {
+	switch predicate {
+	case "project_language":
+		return k.languages, nil
+	case "project_framework":
+		return k.frameworks, nil
+	default:
+		return k.RealKernel.Query(predicate)
+	}
+}
+
+func TestExecutorTurnUsesCanonicalProjectSelectors(t *testing.T) {
+	goFact := types.Fact{Predicate: "project_language", Args: []any{types.MangleAtom("/go")}}
+	pythonFact := types.Fact{Predicate: "project_language", Args: []any{"/python"}}
+	pythonFirst := []types.Fact{pythonFact, goFact, goFact}
+	goFirst := []types.Fact{goFact, pythonFact}
+	cobra := types.Fact{Predicate: "project_framework", Args: []any{types.MangleAtom("/cobra")}}
+	bubbletea := types.Fact{Predicate: "project_framework", Args: []any{"/bubbletea"}}
+	frameworks := []types.Fact{cobra, bubbletea, {Predicate: "project_framework", Args: []any{" cobra "}}}
+	wantFrameworks := []string{"/bubbletea", "/cobra"}
+
+	for _, tc := range []struct {
+		name, target, language string
+		projectLanguages       []types.Fact
+		projectFrameworks      []types.Fact
+		wantFrameworks         []string
+	}{
+		{"python first", "", "/go", pythonFirst, frameworks, wantFrameworks},
+		{"go first", "Makefile", "/go", goFirst, []types.Fact{bubbletea, cobra}, wantFrameworks},
+		{"policy target with python first", "rules/project.mg", "/mangle", pythonFirst, frameworks, wantFrameworks},
+		{"policy target with go first", "rules/project.mg", "/mangle", goFirst, frameworks, wantFrameworks},
+		{"no project or target evidence", "", "", nil, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kernel := orderedProjectKernel{realKernel(t), tc.projectLanguages, tc.projectFrameworks}
+			var compiled *prompt.CompilationContext
+			compiler := &MockJITCompiler{CompileFunc: func(_ context.Context, cc *prompt.CompilationContext) (*prompt.CompilationResult, error) {
+				compiled = cc.Clone()
+				return &prompt.CompilationResult{Prompt: "Explain how the project is organized."}, nil
+			}}
+			executor := NewExecutor(kernel, &MockVirtualStore{}, &MockLLMClient{}, compiler, &MockConfigFactory{}, &MockTransducer{})
+			intent := &perception.Intent{Verb: "/explain", Category: "/query", Target: tc.target}
+			if _, err := executor.ProcessWithIntent(t.Context(), "Explain project organization", intent); err != nil {
+				t.Fatal(err)
+			}
+			if compiled == nil {
+				t.Fatal("turn did not compile a prompt")
+			}
+			if compiled.Language != tc.language {
+				t.Errorf("compilation language = %q, want %q", compiled.Language, tc.language)
+			}
+			if !slices.Equal(compiled.Frameworks, tc.wantFrameworks) {
+				t.Errorf("compilation frameworks = %v, want %v", compiled.Frameworks, tc.wantFrameworks)
+			}
+		})
 	}
 }
 

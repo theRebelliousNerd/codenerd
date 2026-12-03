@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 	"codenerd/internal/campaign"
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/prompt"
 	"codenerd/internal/testoutput"
 	"codenerd/internal/types"
 )
@@ -310,13 +310,6 @@ func (m *Model) queryKernelStrings(predicate string) []string {
 // queryProjectFacts returns the distinct names of a whole-project predicate
 // with leading slashes, in lexical order, or nil when the kernel holds none.
 //
-// types.ExtractString rather than a string type assertion. These are asserted
-// as Mangle atoms and query readback renders a /name sometimes as an atom and
-// sometimes as a plain string -- internal/world hit exactly this and its
-// comment records that a bare assertion "silently skipped every row". Here that
-// failure would be indistinguishable from "no scan has run yet", which is a
-// legitimate state and so would never be investigated.
-//
 // Sorted and deduplicated rather than taken in the order the kernel returned
 // them. Two sources can assert these: the world scan, and the profile.mg that
 // `nerd init` writes and chat loads at boot. Where they disagree, ranging the
@@ -333,25 +326,7 @@ func (m *Model) queryProjectFacts(predicate string) []string {
 		return nil
 	}
 
-	seen := make(map[string]struct{}, len(results))
-	var values []string
-	for _, fact := range results {
-		if len(fact.Args) == 0 {
-			continue
-		}
-		v := strings.TrimPrefix(strings.TrimSpace(types.ExtractString(fact.Args[0])), "/")
-		if v == "" {
-			continue
-		}
-		v = "/" + v
-		if _, dup := seen[v]; dup {
-			continue
-		}
-		seen[v] = struct{}{}
-		values = append(values, v)
-	}
-	sort.Strings(values)
-	return values
+	return prompt.ProjectSelectorValues(results)
 }
 
 // queryProjectLanguage returns the workspace's dominant language, or "" when no

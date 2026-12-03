@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"codenerd/internal/types"
 )
 
 // CompilationContext holds all dimensions for prompt atom selection.
@@ -817,6 +819,23 @@ func canonicalStringSet(values []string) []string {
 		}
 	}
 	return result
+}
+
+// ProjectSelectorValues reads project_language or project_framework rows as
+// distinct slash-prefixed names in lexical order. Query readback can represent
+// the same Mangle name as a typed atom or as a string.
+func ProjectSelectorValues(rows []types.Fact) []string {
+	var values []string
+	for _, row := range rows {
+		if len(row.Args) == 0 {
+			continue
+		}
+		if name := strings.TrimPrefix(strings.TrimSpace(types.ExtractString(row.Args[0])), "/"); name != "" {
+			values = append(values, "/"+name)
+		}
+	}
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 // FactStyle defines the formatting strategy for context facts.
