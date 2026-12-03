@@ -1,7 +1,6 @@
 package transparency
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,17 +36,18 @@ type ndjsonEvent struct {
 // NDJSONSink writes each event as one JSON object per line.
 type NDJSONSink struct {
 	mu     sync.Mutex
-	w      *bufio.Writer
+	w      io.Writer
 	closer io.Closer
 	turn   int  // when > 0, only events from this turn are written
 	filter bool // whether turn filtering is active
 	closed bool
+	failed bool // a short or failed write may have left a partial record
 }
 
 // NewNDJSONSink writes events to w. If w is also an io.Closer it is closed
 // when the sink is closed.
 func NewNDJSONSink(w io.Writer) *NDJSONSink {
-	s := &NDJSONSink{w: bufio.NewWriter(w)}
+	s := &NDJSONSink{w: w}
 	if c, ok := w.(io.Closer); ok {
 		s.closer = c
 	}
@@ -86,7 +86,7 @@ func (s *NDJSONSink) OnlyTurn(turnID int) *NDJSONSink {
 func (s *NDJSONSink) Write(event GlassBoxEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.w == nil {
+	if s.closed || s.failed || s.w == nil {
 		return
 	}
 	if s.filter && event.TurnID != s.turn {
@@ -110,13 +110,14 @@ func (s *NDJSONSink) Write(event GlassBoxEvent) {
 	if err != nil {
 		return
 	}
-	_, _ = s.w.Write(line)
-	_ = s.w.WriteByte('\n')
-	// Flush per event: a headless run that panics still leaves a usable file.
-	_ = s.w.Flush()
+	// Keep the separator in the same write. Another handle appending to
+	// the file may write immediately after this call.
+	line = append(line, '\n')
+	n, err := s.w.Write(line)
+	s.failed = err != nil || n != len(line)
 }
 
-// Close flushes and closes the underlying writer.
+// Close closes the underlying writer, if the sink owns one.
 func (s *NDJSONSink) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,9 +125,6 @@ func (s *NDJSONSink) Close() error {
 		return nil
 	}
 	s.closed = true
-	if s.w != nil {
-		_ = s.w.Flush()
-	}
 	if s.closer != nil {
 		return s.closer.Close()
 	}
