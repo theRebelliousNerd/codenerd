@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"time"
 
 	"codenerd/internal/logging"
 	"codenerd/internal/types"
@@ -19,7 +20,7 @@ import (
 // and decoded with a json.Decoder per row: 57 MB of JSON and ~1.5-1.9 s of
 // decoding per boot, on top of the scan (store.LoadAllWorldFacts 2.2-2.9 s,
 // measured 2026-10-29). The world cache now stores them in a compact binary
-// form decoded by a plain loop. Values round-trip exactly as the JSON codec
+// form decoded by a plain loop. Legacy scalar values round-trip as the JSON codec
 // round-tripped them (TestWorldArgsCodecMatchesTheJSONCodec): an int becomes
 // int64, a float32 float64, a uint64 past MaxInt64 its decimal string, and an
 // unknown type its %v string.
@@ -27,7 +28,8 @@ import (
 // Layout: one version byte, then per argument a tag byte and its payload --
 // int64 zigzag varint, float64 eight big-endian bytes, bool one byte, string
 // and atom a uvarint length and the bytes. Explicit Mangle strings use their
-// own tag; existing string and atom tags keep their original meaning.
+// own tag. Time and duration use separate signed nanosecond tags. Existing
+// bytes, including text that resembles a time or duration, retain their type.
 
 const worldArgsVersion byte = 1
 
@@ -39,6 +41,8 @@ const (
 	worldArgFloat64
 	worldArgBool
 	worldArgMangleString
+	worldArgTime
+	worldArgDuration
 )
 
 // EncodeFactArgsBinary encodes fact arguments in the binary codec. Other
@@ -51,8 +55,8 @@ func EncodeFactArgsBinary(args []any) []byte {
 		out = binary.AppendUvarint(out, uint64(len(s)))
 		out = append(out, s...)
 	}
-	integer := func(v int64) {
-		out = append(out, worldArgInt64)
+	integer := func(tag byte, v int64) {
+		out = append(out, tag)
 		out = binary.AppendVarint(out, v)
 	}
 	float := func(v float64) {
@@ -70,17 +74,28 @@ func EncodeFactArgsBinary(args []any) []byte {
 		case string:
 			str(worldArgString, v)
 		case int:
-			integer(int64(v))
+			integer(worldArgInt64, int64(v))
 		case int32:
-			integer(int64(v))
+			integer(worldArgInt64, int64(v))
 		case int64:
-			integer(v)
+			integer(worldArgInt64, v)
 		case uint64:
 			if v <= uint64(math.MaxInt64) {
-				integer(int64(v))
+				integer(worldArgInt64, int64(v))
 			} else {
 				str(worldArgString, strconv.FormatUint(v, 10))
 			}
+		case time.Time:
+			nanos := v.UnixNano()
+			if time.Unix(0, nanos).Equal(v) {
+				integer(worldArgTime, nanos)
+			} else {
+				// Keep the established text fallback for raw times outside
+				// Mangle's signed nanosecond range.
+				str(worldArgString, fmt.Sprintf("%v", v))
+			}
+		case time.Duration:
+			integer(worldArgDuration, int64(v))
 		case float32:
 			float(float64(v))
 		case float64:
@@ -127,13 +142,20 @@ func DecodeFactArgsBinary(data []byte) ([]any, error) {
 			default:
 				args = append(args, s)
 			}
-		case worldArgInt64:
+		case worldArgInt64, worldArgTime, worldArgDuration:
 			v, w := binary.Varint(data[i:])
 			if w <= 0 {
 				return nil, fmt.Errorf("world fact arguments: truncated integer")
 			}
 			i += w
-			args = append(args, v)
+			switch tag {
+			case worldArgTime:
+				args = append(args, time.Unix(0, v).UTC())
+			case worldArgDuration:
+				args = append(args, time.Duration(v))
+			default:
+				args = append(args, v)
+			}
 		case worldArgFloat64:
 			if len(data)-i < 8 {
 				return nil, fmt.Errorf("world fact arguments: truncated float")

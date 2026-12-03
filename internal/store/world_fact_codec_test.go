@@ -74,6 +74,7 @@ func TestWorldCacheWithJSONArgumentsIsConvertedOnOpen(t *testing.T) {
 		{Predicate: "file_topology", Args: []any{"a.go", "h1", types.MangleAtom("/go"), int64(1786773933859876776), types.MangleAtom("/false")}},
 		{Predicate: "symbol_graph", Args: []any{"func:A", types.MangleAtom("/function"), types.MangleAtom("/public"), "a.go", "func A()"}},
 		{Predicate: "dependency_link", Args: []any{"a.go", "b.go", "example.com/b"}},
+		{Predicate: "legacy_temporal_text", Args: []any{"1969-12-31 23:59:59.999999999 +0000 UTC", "-1ns", types.MangleString("-1ns"), int64(-1)}},
 	}
 	var want []WorldFactInput
 	for _, f := range legacy {
