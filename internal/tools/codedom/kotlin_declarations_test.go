@@ -71,3 +71,29 @@ fun Int.label(): String = toString()
 		t.Fatal("removed Kotlin source left symbols")
 	}
 }
+
+func TestKotlinCompactInterfaceThroughRegisteredTools(t *testing.T) {
+	const path = "src/Reader.kt"
+	const header = "interface Reader { fun read(): String}"
+	const bad = "src/Broken.kt"
+	reg, _ := structWorkspace(t, map[string]string{
+		path: "package sample\r\n// café\r\n" + header + "\r\n",
+		bad:  header + "\nfun syntaxError() =\n",
+	})
+	outline := run(t, reg, "get_elements", map[string]any{"path": path})
+	if strings.Contains(outline, "syntax_error") || !strings.Contains(outline, "Reader.read") {
+		t.Fatalf("the compact member lost its outline: %s", outline)
+	}
+	out := run(t, reg, "get_element", map[string]any{"ref": path + ":Reader.read"})
+	meta, body, ok := strings.Cut(out, "\n")
+	if !ok || !strings.Contains(meta, path+":3-3  rev ") || body != "3  fun read(): String\n" {
+		t.Fatalf("the compact member lost its original text or position: %s", out)
+	}
+	found := run(t, reg, "find_symbol", map[string]any{"name": "read", "path": path})
+	if !strings.Contains(found, path+":Reader.read") {
+		t.Fatalf("read was missing from the workspace index: %s", found)
+	}
+	if out := run(t, reg, "get_elements", map[string]any{"path": bad}); !strings.Contains(out, "syntax_error") {
+		t.Fatalf("a separate error was lost: %s", out)
+	}
+}

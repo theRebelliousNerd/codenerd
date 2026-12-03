@@ -80,16 +80,23 @@ func parseCompiled(path, src string) *File {
 		return f
 	}
 	var declarationEnds map[uint32]uint32
-	if f.Language == LangSwift && tree.RootNode().HasError() {
-		if compatible, ends := reparseSwiftTypedThrows(parser, tree.RootNode(), bytes); compatible != nil {
+	var validatedOriginal bool
+	if tree.RootNode().HasError() {
+		var compatible *sitter.Tree
+		switch f.Language {
+		case LangSwift:
+			compatible, declarationEnds = reparseSwiftTypedThrows(parser, tree.RootNode(), bytes)
+		case LangKotlin:
+			validatedOriginal = validateKotlinCompactInterfaces(parser, tree.RootNode(), bytes)
+		}
+		if compatible != nil {
 			tree.Close()
 			tree = compatible
-			declarationEnds = ends
 		}
 	}
 	defer tree.Close()
 	root := tree.RootNode()
-	f.Parsed = !root.HasError()
+	f.Parsed = validatedOriginal || !root.HasError()
 	switch f.Language {
 	case LangJava:
 		f.Package = javaPackage(root, bytes)
@@ -206,7 +213,7 @@ func (s *compiledScan) walk(n *sitter.Node, owner string) {
 			s.extensionScopes[key]++
 			key += "." + strconv.Itoa(s.extensionScopes[key])
 		}
-		if d.kind != "" && !n.HasError() {
+		if d.kind != "" && (s.file.Parsed || !n.HasError()) {
 			s.add(n, d, name, key, parent)
 		}
 		if d.descend && d.body != nil {

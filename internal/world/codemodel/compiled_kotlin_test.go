@@ -1,6 +1,9 @@
 package codemodel
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestKotlinGrammarWrittenKindsAndPackage(t *testing.T) {
 	const source = `package sample.app
@@ -64,21 +67,69 @@ val String.longName: String
 	}
 }
 
-func TestKotlinCompactBodyGrammarLimitRetainsOtherDeclarations(t *testing.T) {
-	const source = `interface Small { fun get(): Int }
-
-class After {
-    fun fresh() = 7
-}
+func TestKotlinCompactInterfacePreservesDeclarations(t *testing.T) {
+	const source = `package reader
+// interface Mirage { fun read(): String }
+interface Reader { fun read(): String }
+interface GenericReader<T> { suspend fun read(): T /* café */ }
+interface ExplicitReader { fun read(): String; }
+interface NoSpaceReader { fun read(): String}
+val label: String = "interface Mirage { fun read(): String }"
 `
-	model, ok := Parse("Fixture.kt", source)
-	if !ok || model.Parsed || len(model.Errors) == 0 || model.Errors[0].Line != 1 {
-		t.Fatalf("expected the pinned grammar's positioned compact-body error: %+v", model)
+	model, ok := Parse("Fixture.kt", strings.ReplaceAll(source, "\n", "\r\n"))
+	if !ok || !model.Parsed || model.Source != source || len(model.Errors) != 0 {
+		t.Fatalf("compact interface produced a diagnostic or changed source: %+v", model)
 	}
-	for _, declaration := range model.Elements {
-		if declaration.Key == "After.fresh" {
-			return
+	for _, tc := range []struct {
+		key, text string
+		line      int
+	}{
+		{"Reader.read", "fun read(): String", 3},
+		{"GenericReader.read", "suspend fun read(): T", 4},
+		{"ExplicitReader.read", "fun read(): String", 5},
+		{"NoSpaceReader.read", "fun read(): String", 6},
+	} {
+		e := model.Element(tc.key)
+		if e == nil || e.Kind != KindMethod || e.StartLine != tc.line || e.EndLine != tc.line ||
+			model.Text(e) != tc.text || model.Source[e.NameStart:e.NameEnd] != "read" || e.Revision != Revision(tc.text) {
+			t.Errorf("loss of original declaration for %s: %+v", tc.key, e)
 		}
 	}
-	t.Fatal("valid later declaration disappeared after a compact-body parse error")
+	e := model.Element("GenericReader")
+	if e == nil || model.Text(e) != "interface GenericReader<T> { suspend fun read(): T /* café */ }" {
+		t.Fatalf("interface or UTF-8 comment was changed: %+v", e)
+	}
+	if model.Element("Mirage") != nil {
+		t.Fatal("same-name text in a comment or string was indexed as a declaration")
+	}
+}
+
+func TestKotlinCompactInterfaceDoesNotHideOtherErrors(t *testing.T) {
+	for name, source := range map[string]string{
+		"missing return type":   "interface Reader { fun read(): }",
+		"missing closing brace": "interface Reader { fun read(): String",
+		"unrelated error":       "interface Reader { fun read(): String }\nfun bad() =",
+	} {
+		t.Run(name, func(t *testing.T) {
+			model, ok := Parse("Broken.kt", source)
+			if !ok || model.Parsed || len(model.Errors) == 0 || model.Source != source {
+				t.Fatalf("source did not preserve a positioned diagnostic: %+v", model)
+			}
+		})
+	}
+}
+
+func TestKotlinCompactRecoveryKeepsUnsupportedGrammarBoundaries(t *testing.T) {
+	for _, source := range []string{
+		// Kotlin 2.5 accepts adjacent abstract members, but the pinned
+		// grammar does not give this form intact declaration nodes.
+		"interface Reader { fun read(): String fun write(): Int }",
+		"interface Reader { fun read(): String ??? }",
+		"class Reader { fun read(): String }",
+	} {
+		model, ok := Parse("OutsideRecovery.kt", source)
+		if !ok || model.Parsed || len(model.Errors) == 0 || model.Source != source {
+			t.Errorf("expected a pinned-grammar diagnostic for %q: %+v", source, model)
+		}
+	}
 }

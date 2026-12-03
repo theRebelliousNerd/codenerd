@@ -19,8 +19,9 @@ func TestKotlinWorldScanRetiresStaleSourceRanges(t *testing.T) {
 	root := t.TempDir()
 	const path = "src/Worker.kt"
 	const script = "build.kts"
-	const source = "package sample\n\nclass Worker {\n    fun oldName() = 17\n}\n"
+	const source = "package sample\n\ninterface Reader { fun read(): String }\nclass Worker {\n    fun oldName() = 17\n}\n"
 	const oldRef = path + ":Worker.oldName"
+	const interfaceRef = path + ":Reader.read"
 	writeWorkspaceFile(t, root, path, source)
 	writeWorkspaceFile(t, root, script, "val tasks = listOf(\"docs\")\n")
 	db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "world.db"))
@@ -44,11 +45,18 @@ func TestKotlinWorldScanRetiresStaleSourceRanges(t *testing.T) {
 		}), file)
 	}
 
-	// A pre-Kotlin manifest has the observed file hash but no compiled
-	// declaration stamp. Equal source alone cannot establish coverage.
+	fast, _, err := db.LoadWorldFactsForFile(path, "fast")
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(fast, func(f store.WorldFactInput) bool {
+		return f.Predicate == "symbol_graph" && types.ExtractString(f.Args[0]) == interfaceRef &&
+			types.ExtractString(f.Args[4]) == "fun read(): String"
+	}))
+
+	// The preceding extractor version had this file hash but could not
+	// index the compact interface. A migration must run on equal bytes.
 	abs := physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(path)))
 	cache := NewFileCache(root)
-	cache.markCompiledSymbols(abs, 0)
+	cache.markCompiledSymbols(abs, compiledSymbolVersion-1)
 	require.NoError(t, cache.Save())
 	reindexed, err := scanner.Refresh(ctx, root, db, kernel, opts)
 	require.NoError(t, err)
@@ -58,6 +66,7 @@ func TestKotlinWorldScanRetiresStaleSourceRanges(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, ApplyDeepResult(kernel, db, deep))
 	findCompiledDefinition(t, kernel, path, oldRef, 1)
+	findCompiledDefinition(t, kernel, path, interfaceRef, 1)
 	cached, err := EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
 	require.NoError(t, err)
 	require.Zero(t, cached.FilesParsed)

@@ -1,6 +1,8 @@
 package codemodel
 
 import (
+	"context"
+	"sort"
 	"strings"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -127,4 +129,105 @@ func kotlinChild(n *sitter.Node, kinds ...string) *sitter.Node {
 		}
 	}
 	return nil
+}
+
+// The pinned grammar expects an automatic semicolon before the closing brace
+// of a compact interface even when Kotlin permits the final abstract member
+// to terminate there. Validate with an explicit separator in a shadow buffer.
+// A clean, structurally identical tree witnesses the omission. Extraction
+// still uses the original tree, including its exact source positions.
+func validateKotlinCompactInterfaces(parser *sitter.Parser, root *sitter.Node, source []byte) bool {
+	var insertions []int
+	var visit func(*sitter.Node)
+	visit = func(n *sitter.Node) {
+		if !n.HasError() {
+			return
+		}
+		for i := 0; i < int(n.ChildCount()); i++ {
+			visit(n.Child(i))
+		}
+		if separator, ok := kotlinCompactInterfaceSeparator(n, source); ok {
+			insertions = append(insertions, int(separator))
+		}
+	}
+	visit(root)
+	if len(insertions) == 0 {
+		return false
+	}
+	// The depth-first walk visits closing braces in source order.
+	compatible := make([]byte, 0, len(source)+len(insertions))
+	cursor := 0
+	for i, at := range insertions {
+		compatible = append(compatible, source[cursor:at]...)
+		insertions[i] = len(compatible)
+		compatible = append(compatible, ';')
+		cursor = at
+	}
+	compatible = append(compatible, source[cursor:]...)
+	tree, err := parser.ParseCtx(context.Background(), nil, compatible)
+	if tree == nil {
+		return false
+	}
+	defer tree.Close()
+	validated := tree.RootNode()
+	return err == nil && !validated.HasError() && kotlinSameValidationTree(root, validated, insertions)
+}
+
+// The explicit semicolon, like the missing automatic semicolon, is hidden
+// in the Kotlin grammar. All visible nodes must retain their original type
+// and source range, and no original visible error or missing token can pass.
+func kotlinSameValidationTree(original, validated *sitter.Node, insertions []int) bool {
+	unshift := func(offset uint32) uint32 {
+		return offset - uint32(sort.SearchInts(insertions, int(offset)))
+	}
+	if original.IsError() || original.IsMissing() ||
+		original.Type() != validated.Type() || original.ChildCount() != validated.ChildCount() ||
+		original.StartByte() != unshift(validated.StartByte()) ||
+		original.EndByte() != unshift(validated.EndByte()) {
+		return false
+	}
+	for i := 0; i < int(original.ChildCount()); i++ {
+		if !kotlinSameValidationTree(original.Child(i), validated.Child(i), insertions) {
+			return false
+		}
+	}
+	return true
+}
+
+func kotlinCompactInterfaceSeparator(body *sitter.Node, source []byte) (uint32, bool) {
+	if body.Type() != "class_body" || body.IsError() || body.ChildCount() < 3 {
+		return 0, false
+	}
+	owner := body.Parent()
+	if owner == nil || owner.Type() != "class_declaration" || kotlinChild(owner, "interface") == nil {
+		return 0, false
+	}
+	closing := body.Child(int(body.ChildCount()) - 1)
+	if closing.Type() != "}" || closing.IsMissing() {
+		return 0, false
+	}
+	last := closing.PrevSibling()
+	for last != nil && last.Type() == "multiline_comment" && !last.HasError() {
+		last = last.PrevSibling()
+	}
+	if last == nil || last.Type() != "function_declaration" || last.HasError() ||
+		kotlinChild(last, "function_body") != nil || last.ChildCount() == 0 {
+		return 0, false
+	}
+	// Require the return type to be a grammar-owned nominal type. This
+	// recovery does not decide how the grammar should recognize other types.
+	if last.Child(int(last.ChildCount())-1).Type() != "user_type" {
+		return 0, false
+	}
+	gap := closing.PrevSibling().EndByte()
+	end := closing.StartByte()
+	if gap > end {
+		return 0, false
+	}
+	for _, b := range source[gap:end] {
+		if b != ' ' && b != '\t' {
+			return 0, false
+		}
+	}
+	return end, true
 }
