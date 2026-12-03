@@ -523,24 +523,22 @@ func predicateAllowed(predicate string, policy MangleUpdatePolicy) bool {
 // arity and declaration were never checked in production (found 2026-09-23).
 func validatePredicateDeclaration(kernel Kernel, predicate string, arity int) (*ast.Decl, string) {
 	programInfo := kernel.GetProgramInfo()
+	if programInfo != nil && programInfo.Decls != nil {
+		sym := ast.PredicateSym{Symbol: predicate, Arity: arity}
+		if decl, ok := programInfo.Decls[sym]; ok {
+			return decl, ""
+		}
+		if candidates, found := declSymsForBareQuery(programInfo, predicate); found {
+			return nil, fmt.Sprintf("arity mismatch: %s expects %d args (got %d)", predicate, candidates[0].Arity, arity)
+		}
+		return nil, fmt.Sprintf("predicate %q not declared", predicate)
+	}
+
 	var schemaValidator *mangle.SchemaValidator
 	if rk, ok := kernel.(*RealKernel); ok && rk != nil {
 		rk.mu.RLock()
 		schemaValidator = rk.schemaValidator
 		rk.mu.RUnlock()
-	}
-
-	if programInfo != nil && programInfo.Decls != nil {
-		for predSym, decl := range programInfo.Decls {
-			if predSym.Symbol != predicate {
-				continue
-			}
-			if predSym.Arity != arity {
-				return nil, fmt.Sprintf("arity mismatch: %s expects %d args (got %d)", predicate, predSym.Arity, arity)
-			}
-			return decl, ""
-		}
-		return nil, fmt.Sprintf("predicate %q not declared", predicate)
 	}
 
 	if schemaValidator != nil && !schemaValidator.IsDeclared(predicate) {
