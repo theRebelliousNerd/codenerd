@@ -4,12 +4,15 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"codenerd/internal/core"
 	"codenerd/internal/types"
@@ -516,22 +519,108 @@ func TestE2E_VirtualStore_GraphQuery_Temporal_AdapterTimeout(t *testing.T) {
 	}
 }
 
-// TestE2E_VirtualStore_GraphQuery_Temporal_RapidCancelSpam tests cancellation spam.
+// QueryContext can reject a canceled caller before dispatch. Once a graph
+// callback enters, the adapter contract is synchronous and supplies no context.
+// The fixture gives its adapter the worker context explicitly so we can observe
+// cancellation, drain those exact calls, and reuse the same store.
 func TestE2E_VirtualStore_GraphQuery_Temporal_RapidCancelSpam(t *testing.T) {
 	t.Parallel()
-	// This reinforces the synchronous hang test by showing the channel leak profile.
-	// We won't fully implement the leak detector here, just the invocation pattern.
-	kernel, _ := core.NewRealKernel()
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	require.NoError(t, err)
 	vs := core.NewVirtualStore(nil)
-	mock := &mockGraphQuery{delay: 50 * time.Millisecond}
-	vs.SetGraphQuery(mock)
 	kernel.SetVirtualStore(vs)
+	const count = 50
+	guard, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	workers, cancelWorkers := context.WithCancel(guard)
+	defer cancelWorkers()
+	entered := make(chan string, count)
+	adapterCanceled := make(chan error, count)
+	vs.SetGraphQuery(graphQueryFunc(func(queryType string, params map[string]any) (any, error) {
+		if queryType == "links" {
+			return "fixture-dependency", nil
+		}
+		arg, ok := params["arg"].(string)
+		if queryType != "wait" || !ok {
+			return nil, fmt.Errorf("unexpected fixture graph request %q: %v", queryType, params)
+		}
+		select {
+		case entered <- arg:
+		case <-guard.Done():
+			return nil, guard.Err()
+		}
+		<-workers.Done()
+		adapterCanceled <- workers.Err()
+		return "returned-" + arg, nil
+	}))
 
-	for i := 0; i < 50; i++ {
-		go func() {
-			_, _ = kernel.Query(`query_graph("spam", "hang", R)`)
-		}()
+	stopped, cancelStopped := context.WithCancel(guard)
+	cancelStopped()
+	rejected, err := kernel.QueryContext(stopped, `query_graph("wait", "pre-canceled", Ref)`)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, rejected)
+	require.Empty(t, entered, "canceled caller must not reach graph adapter")
+
+	type outcome struct {
+		arg   string
+		facts []core.Fact
+		err   error
 	}
+	results := make(chan outcome, count)
+	var queries sync.WaitGroup
+	t.Cleanup(func() {
+		cancelWorkers()
+		queries.Wait()
+	})
+	for i := range count {
+		queries.Go(func() {
+			arg := fmt.Sprintf("worker-%d", i)
+			facts, queryErr := kernel.QueryContext(workers, fmt.Sprintf(`query_graph("wait", %q, Ref)`, arg))
+			results <- outcome{arg, facts, queryErr}
+		})
+	}
+	seen := make(map[string]bool, count)
+	for range count {
+		select {
+		case arg := <-entered:
+			require.False(t, seen[arg], "graph query %q entered twice", arg)
+			seen[arg] = true
+		case <-guard.Done():
+			t.Fatalf("only %d graph callbacks entered: %v", len(seen), guard.Err())
+		}
+	}
+	cancelWorkers()
+	for range count {
+		select {
+		case canceled := <-adapterCanceled:
+			require.ErrorIs(t, canceled, context.Canceled)
+		case <-guard.Done():
+			t.Fatalf("adapter callbacks did not observe cancellation: %v", guard.Err())
+		}
+		select {
+		case result := <-results:
+			require.True(t, seen[result.arg], "unexpected graph query result %q", result.arg)
+			delete(seen, result.arg)
+			if errors.Is(result.err, context.Canceled) {
+				require.Empty(t, result.facts)
+			} else {
+				require.NoError(t, result.err)
+				require.Equal(t, []core.Fact{{Predicate: "query_graph", Args: []any{"wait", result.arg, "returned-" + result.arg}}}, result.facts)
+			}
+		case <-guard.Done():
+			t.Fatalf("graph callers did not return after adapter exit: %v", guard.Err())
+		}
+	}
+	queries.Wait()
+	after, err := kernel.QueryContext(guard, `query_graph("links", "notes.txt", Ref)`)
+	require.NoError(t, err)
+	require.Equal(t, []core.Fact{{Predicate: "query_graph", Args: []any{"links", "notes.txt", "fixture-dependency"}}}, after)
+}
+
+type graphQueryFunc func(string, map[string]any) (any, error)
+
+func (query graphQueryFunc) QueryGraph(queryType string, params map[string]any) (any, error) {
+	return query(queryType, params)
 }
 
 // --------------------------------------------------------------------------------

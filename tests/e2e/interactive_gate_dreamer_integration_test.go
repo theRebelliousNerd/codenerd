@@ -4,11 +4,14 @@ package e2e_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"codenerd/internal/core"
 )
@@ -311,103 +314,85 @@ func TestE2E_InteractiveGate_MultiTurn_StatePreservation(t *testing.T) {
 	}
 }
 
-// -----------------------------------------------------------------------------
-// 11. Partial Pipeline Failure
-// -----------------------------------------------------------------------------
-func TestE2E_InteractiveGate_PartialPipeline_FailureHandling(t *testing.T) {
+// apply_edits must have a valid declared write set before speculative evaluation.
+// These cases exercise the batch preflight, whose target admission is separate
+// from the argument validation of single-file tools.
+func TestE2E_InteractiveGate_RejectsMissingOrMalformedWriteSets(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-
-	for _, prefix := range []string{"/internal", "/cmd", "/test"} {
-		k.Assert(core.Fact{Predicate: "critical_path_prefix", Args: []any{prefix}})
+	store, kernel, _ := newGateOutcomeFixture(t)
+	const target = "notes.txt"
+	for _, example := range []struct {
+		name   string
+		args   map[string]any
+		reason string
+	}{
+		{"missing target", map[string]any{"content": "fixture"}, "apply_edits has no targets"},
+		{"nil arguments", nil, "apply_edits has no targets"},
+		{"number instead of path", map[string]any{"path": 12345}, "apply_edits has no targets"},
+		{"malformed paths list", map[string]any{"path": target, "paths": make(chan string)}, "paths"},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			err := store.PreflightDestructiveToolCall(t.Context(), "malformed-write-set", "apply_edits", example.args)
+			require.ErrorContains(t, err, example.reason)
+		})
 	}
-	k.Evaluate()
-
-	vstore := core.NewVirtualStore(nil)
-	vstore.SetKernel(k)
-
-	ctx := context.Background()
-
-	args := map[string]any{"weird_key": "some_value"}
-
-	err := vstore.PreflightDestructiveToolCall(ctx, "action-partial", "write_file", args)
-
-	if err != nil {
-		t.Logf("Handled partial pipeline failure gracefully: %v", err)
-	}
+	blocked, err := kernel.Query("dream_blocked_action")
+	require.NoError(t, err)
+	require.Empty(t, blocked, "malformed arguments should be refused before Dreamer simulation")
+	require.NoError(t, store.PreflightDestructiveToolCall(t.Context(), "valid-write-set", "apply_edits", map[string]any{"paths": []string{target}}))
 }
 
-// -----------------------------------------------------------------------------
-// 12. Context Cancellation Race Condition
-// -----------------------------------------------------------------------------
-func TestE2E_InteractiveGate_ContextCancel_Race(t *testing.T) {
+func TestE2E_InteractiveGate_CancellationDoesNotPoisonNextPreflight(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
-
-	for _, prefix := range []string{"/internal", "/cmd", "/test"} {
-		k.Assert(core.Fact{Predicate: "critical_path_prefix", Args: []any{prefix}})
-	}
-	k.Evaluate()
-
-	vstore := core.NewVirtualStore(nil)
-	vstore.SetKernel(k)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	args := map[string]any{"path": "/tmp/race.txt"}
-
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		time.Sleep(1 * time.Millisecond)
-		cancel()
-	}()
-
-	err := vstore.PreflightDestructiveToolCall(ctx, "action-race", "write_file", args)
-	wg.Wait()
-
-	if err != nil {
-		if !strings.Contains(err.Error(), "canceled") && !strings.Contains(err.Error(), "context") {
-			t.Logf("Failed with non-cancel error during race: %v", err)
-		}
-	}
+	store, kernel, _ := newGateOutcomeFixture(t)
+	args := map[string]any{"path": "notes.txt", "content": "fixture"}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := store.PreflightDestructiveToolCall(canceled, "shared-preflight-request", "write_file", args)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, store.PreflightDestructiveToolCall(t.Context(), "shared-preflight-request", "write_file", args))
+	blocked, err := kernel.Query("dream_blocked_action")
+	require.NoError(t, err)
+	require.Empty(t, blocked, "entry cancellation should not create a Dreamer refusal fact")
 }
 
-// -----------------------------------------------------------------------------
-// 13. Cache Key Collision Bypass Simulation
-// -----------------------------------------------------------------------------
-func TestE2E_InteractiveGate_CacheKeyCollision_Bypass(t *testing.T) {
+// A later preflight of the same request must apply the current policy.
+func TestE2E_InteractiveGate_IdenticalPreflightUsesCurrentPolicy(t *testing.T) {
 	t.Parallel()
-	k, _ := core.NewRealKernel()
+	store, kernel, root := newGateOutcomeFixture(t)
+	const target = "notes.txt"
+	const contents = "fixture text\n"
+	path := filepath.Join(root, target)
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+	args := map[string]any{"path": target}
+	const requestID = "repeated-preflight"
 
-	for _, prefix := range []string{"/internal", "/cmd", "/test"} {
-		k.Assert(core.Fact{Predicate: "critical_path_prefix", Args: []any{prefix}})
-	}
-	k.Evaluate()
+	require.NoError(t, store.PreflightDestructiveToolCall(t.Context(), requestID, "delete_file", args))
+	require.NoError(t, kernel.Assert(core.Fact{Predicate: "critical_file", Args: []any{target}}))
+	err := store.PreflightDestructiveToolCall(t.Context(), requestID, "delete_file", args)
+	var refusal *core.InteractiveGateError
+	require.ErrorAs(t, err, &refusal)
+	require.Contains(t, refusal.Reason, "critical_file_missing")
+	blocked, err := kernel.Query("dream_blocked_action")
+	require.NoError(t, err)
+	require.Len(t, blocked, 1)
+	require.Len(t, blocked[0].Args, 4)
+	require.Equal(t, target, blocked[0].Args[2])
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, contents, string(data), "preflight never applies file effects")
+}
 
-	vstore := core.NewVirtualStore(nil)
-	vstore.SetKernel(k)
-
-	target := "/tmp/collision.txt"
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-		ctx := context.Background()
-		argsBenign := map[string]any{"path": target, "content": "safe"}
-		_ = vstore.PreflightDestructiveToolCall(ctx, "action-safe", "write_file", argsBenign)
-	}()
-
-	go func() {
-		defer wg.Done()
-		ctx := context.Background()
-		argsMalicious := map[string]any{"path": target, "content": "os.Exit(1)"}
-		_ = vstore.PreflightDestructiveToolCall(ctx, "action-malicious", "write_file", argsMalicious)
-	}()
-
-	wg.Wait()
+func newGateOutcomeFixture(t *testing.T) (*core.VirtualStore, *core.RealKernel, string) {
+	t.Helper()
+	root := t.TempDir()
+	kernel, err := core.NewRealKernelWithWorkspace(root)
+	require.NoError(t, err)
+	cfg := core.DefaultVirtualStoreConfig()
+	cfg.WorkspaceRoot, cfg.WorkingDir = root, root
+	store := core.NewVirtualStoreWithConfig(nil, cfg)
+	store.SetKernel(kernel)
+	return store, kernel, root
 }
 
 // -----------------------------------------------------------------------------
@@ -430,32 +415,6 @@ func TestE2E_InteractiveGate_Validation_EmptyType(t *testing.T) {
 	res := vstore.GetDreamer().SimulateAction(ctx, req)
 	if !res.Unsafe {
 		t.Fatal("Dreamer failed to block empty action type")
-	}
-}
-
-// -----------------------------------------------------------------------------
-// 15. Invalid JSON Payload in Preflight
-// -----------------------------------------------------------------------------
-func TestE2E_InteractiveGate_InvalidPayload_Preflight(t *testing.T) {
-	t.Parallel()
-	k, _ := core.NewRealKernel()
-
-	for _, prefix := range []string{"/internal", "/cmd", "/test"} {
-		k.Assert(core.Fact{Predicate: "critical_path_prefix", Args: []any{prefix}})
-	}
-	k.Evaluate()
-
-	vstore := core.NewVirtualStore(nil)
-	vstore.SetKernel(k)
-
-	ctx := context.Background()
-
-	args := map[string]any{"path": "/tmp/test", "cyclic": make(chan int)}
-
-	err := vstore.PreflightDestructiveToolCall(ctx, "action-invalid-payload", "write_file", args)
-
-	if err != nil {
-		t.Logf("Handled invalid payload gracefully: %v", err)
 	}
 }
 
@@ -496,54 +455,6 @@ func TestE2E_InteractiveGate_FailedToolExecutionValidation(t *testing.T) {
 	err := rejection(vstore.ValidateInteractiveToolResult(ctx, "action-17", "write_file", args, "error output", false))
 	if err != nil {
 		t.Fatalf("Validation should be skipped on tool failure: %v", err)
-	}
-}
-
-// -----------------------------------------------------------------------------
-// 18. Payload Argument Type Variation
-// -----------------------------------------------------------------------------
-func TestE2E_InteractiveGate_PayloadTypeVariation(t *testing.T) {
-	t.Parallel()
-	k, _ := core.NewRealKernel()
-
-	for _, prefix := range []string{"/internal", "/cmd", "/test"} {
-		k.Assert(core.Fact{Predicate: "critical_path_prefix", Args: []any{prefix}})
-	}
-	k.Evaluate()
-
-	vstore := core.NewVirtualStore(nil)
-	vstore.SetKernel(k)
-
-	ctx := context.Background()
-	// Test sending integer path, should extract properly or fail gracefully without panic
-	args := map[string]any{"path": 12345}
-
-	err := vstore.PreflightDestructiveToolCall(ctx, "action-18", "write_file", args)
-	if err != nil {
-		t.Logf("Handled int payload gracefully: %v", err)
-	}
-}
-
-// -----------------------------------------------------------------------------
-// 19. Nil Args Handling
-// -----------------------------------------------------------------------------
-func TestE2E_InteractiveGate_NilArgsHandling(t *testing.T) {
-	t.Parallel()
-	k, _ := core.NewRealKernel()
-
-	for _, prefix := range []string{"/internal", "/cmd", "/test"} {
-		k.Assert(core.Fact{Predicate: "critical_path_prefix", Args: []any{prefix}})
-	}
-	k.Evaluate()
-
-	vstore := core.NewVirtualStore(nil)
-	vstore.SetKernel(k)
-
-	ctx := context.Background()
-
-	err := vstore.PreflightDestructiveToolCall(ctx, "action-19", "write_file", nil)
-	if err != nil {
-		t.Logf("Handled nil args gracefully: %v", err)
 	}
 }
 
