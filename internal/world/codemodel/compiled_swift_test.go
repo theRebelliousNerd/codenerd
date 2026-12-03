@@ -107,7 +107,7 @@ struct Worker {
         Outer.Failure<ReadFailure>
     >) -> String { "café throws(Outer.Failure<ReadFailure>)" }
 }
-func scoped() throws(Outer.Failure<ReadFailure>) {}
+func scoped() throws(Outer.Failure<ReadFailure,>) {}
 func basic() async throws(ReadFailure) {}
 enum Plain { enum Failure: Error { case unavailable } }
 func qualified() throws(Plain.Failure) {}
@@ -154,7 +154,7 @@ func TestSwiftGrammarKeepsRealAndUnsupportedErrorsVisible(t *testing.T) {
 		"invalid body":                "func bad() throws(ParseError) { throw }",
 		"qualified empty name":        "func bad() throws(Module.) {}",
 		"generic missing argument":    "func bad() async throws(Module.Failure<>) {}",
-		"generic trailing comma":      "func bad() async throws(Module.Failure<ParseError,>) {}",
+		"generic empty internal arg":  "func bad() async throws(Module.Failure<ParseError,,OtherError>) {}",
 		"generic excess suffix":       "func bad() async throws(Module.Failure<ParseError>>) {}",
 		"async duplicate":             "func bad() async async throws(ParseError) {}",
 		"reversed modifiers":          "func bad() throws(Module.ParseError) async {}",

@@ -235,12 +235,15 @@ func (s *swiftThrownType) nominal(depth int) bool {
 				if !s.nominal(depth + 1) {
 					return false
 				}
-				if !s.take(',') {
+				if s.take('>') {
 					break
 				}
-			}
-			if !s.take('>') {
-				return false
+				if !s.take(',') {
+					return false
+				}
+				if s.take('>') {
+					break // Swift allows a trailing generic argument comma.
+				}
 			}
 		}
 		if !s.take('.') {
