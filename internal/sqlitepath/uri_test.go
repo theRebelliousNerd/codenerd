@@ -75,3 +75,31 @@ func TestURIRejectsInvalidFilename(t *testing.T) {
 		t.Fatal("opened a missing read-only database")
 	}
 }
+
+func TestURIPreservesParentTraversalThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink traversal")
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.MkdirAll("physical/child", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("physical/child", "link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"facts.db", "physical/facts.db"} {
+		db := openFile(t, path, "mode=rwc")
+		if _, err := db.Exec(`CREATE TABLE marker(value TEXT)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO marker VALUES(?)`, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := openFile(t, "link/../facts.db", "mode=ro")
+	var got string
+	if err := db.QueryRow(`SELECT value FROM marker`).Scan(&got); err != nil || got != "physical/facts.db" {
+		t.Fatalf("read marker = %q, %v", got, err)
+	}
+}
