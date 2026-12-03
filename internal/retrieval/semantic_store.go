@@ -13,6 +13,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 )
 
@@ -35,11 +36,20 @@ func FileVectorStorePath(workspace string) string {
 }
 
 // OpenFileVectorStore opens (creating when absent) the vector store at path.
+// It also accepts SQLite's :memory: and explicit file: DSNs.
 func OpenFileVectorStore(ctx context.Context, path string) (*FileVectorStore, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("file vector store: %w", err)
+	dsn := path
+	if path != "" && path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		uri, err := sqlitepath.URI(path, "")
+		if err != nil {
+			return nil, fmt.Errorf("file vector store: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, fmt.Errorf("file vector store: %w", err)
+		}
+		dsn = uri
 	}
-	db, err := sqlpragmas.OpenWithPragmas("sqlite3", path, sqlpragmas.ProfileHot)
+	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
 	if err != nil {
 		return nil, fmt.Errorf("file vector store: open %s: %w", path, err)
 	}

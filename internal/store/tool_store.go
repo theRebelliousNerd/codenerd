@@ -3,8 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -58,18 +56,17 @@ type ToolStoreStats struct {
 	ToolBreakdown     map[string]int // Count by tool name
 }
 
-// NewToolStore creates a new tool execution store at the given path.
+// NewToolStore creates a new tool execution store at the given path. It also
+// accepts SQLite's :memory: and explicit file: DSNs.
 func NewToolStore(dbPath string) (*ToolStore, error) {
 	logging.StoreDebug("Initializing ToolStore at path: %s", dbPath)
 
-	// Ensure directory exists
-	dir := filepath.Dir(dbPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to create ToolStore directory %s: %v", dir, err)
-		return nil, fmt.Errorf("failed to create directory: %w", err)
+	dsn, err := prepareOwnedSQLiteSource(dbPath)
+	if err != nil {
+		logging.Get(logging.CategoryStore).Error("Failed to prepare ToolStore path %s: %v", dbPath, err)
+		return nil, fmt.Errorf("prepare database path: %w", err)
 	}
-
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to open ToolStore database at %s: %v", dbPath, err)
 		return nil, fmt.Errorf("failed to open database: %w", err)

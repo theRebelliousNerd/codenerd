@@ -15,8 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -45,6 +43,7 @@ type LearnedCorpusStore struct {
 
 // NewLearnedCorpusStoreWithContext admits and initializes the SQL backend with
 // the caller's context. Failed admission drains SQL and closes owned handles.
+// dbPath accepts a filename, :memory:, or an explicit file: DSN.
 func NewLearnedCorpusStoreWithContext(ctx context.Context, dbPath string, engine embedding.EmbeddingEngine) (*LearnedCorpusStore, error) {
 	return newLearnedCorpusStoreWithDriver(ctx, dbPath, engine, nil)
 }
@@ -76,18 +75,17 @@ func newLearnedCorpusStoreWithDriver(ctx context.Context, dbPath string, engine 
 
 	logging.Store("Initializing learned corpus store at: %s", dbPath)
 
-	// Ensure directory exists
-	dir := filepath.Dir(dbPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to create directory %s: %v", dir, err)
-		return nil, fmt.Errorf("failed to create directory: %w", err)
+	dsn, err := prepareOwnedSQLiteSource(dbPath)
+	if err != nil {
+		logging.Get(logging.CategoryStore).Error("Failed to prepare learned corpus path %s: %v", dbPath, err)
+		return nil, fmt.Errorf("prepare database path: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if backendDriver == nil {
-		probe, err := sql.Open("sqlite3", dbPath)
+		probe, err := sql.Open("sqlite3", dsn)
 		if err != nil {
 			return nil, fmt.Errorf("failed to open database driver: %w", err)
 		}
@@ -99,7 +97,7 @@ func newLearnedCorpusStoreWithDriver(ctx context.Context, dbPath string, engine 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	connector, err := sqlpragmas.NewConnector(learnedAdmissionDriver{Driver: backendDriver}, dbPath, ProfileHot)
+	connector, err := sqlpragmas.NewConnector(learnedAdmissionDriver{Driver: backendDriver}, dsn, ProfileHot)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database connector: %w", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 )
 
 // Schema versions:
@@ -616,7 +617,12 @@ func checkpointWAL(dbPath string) {
 	if _, err := os.Stat(dbPath); err != nil {
 		return
 	}
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		logging.Get(logging.CategoryStore).Warn("Pre-backup checkpoint skipped (invalid path): %v", err)
+		return
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		logging.Get(logging.CategoryStore).Warn("Pre-backup checkpoint skipped (open failed): %v", err)
 		return
@@ -760,7 +766,11 @@ func RunAllMigrations(dbPath string, targetVersion int) (*MigrationResult, error
 
 	logging.Store("Starting migration process for database: %s", dbPath)
 
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		return nil, fmt.Errorf("prepare database path for migration: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to open database for migration: %v", err)
 		return nil, fmt.Errorf("failed to open database: %w", err)
@@ -910,7 +920,11 @@ func CheckMigrationNeeded(dbPath string) (bool, int, error) {
 		return false, 0, nil
 	}
 
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := sqlitepath.URI(dbPath, "")
+	if err != nil {
+		return false, 0, fmt.Errorf("prepare database path for migration check: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to open database for migration check: %v", err)
 		return false, 0, fmt.Errorf("failed to open database: %w", err)

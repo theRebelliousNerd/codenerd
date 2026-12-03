@@ -6,8 +6,6 @@ import (
 	"codenerd/internal/logging"
 	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,22 +85,20 @@ type LocalStore struct {
 	vecIndexRev atomic.Uint64
 }
 
-// NewLocalStore initializes the SQLite database at the given path.
+// NewLocalStore initializes the SQLite database at the given path. It also
+// accepts SQLite's :memory: and explicit file: DSNs.
 func NewLocalStore(path string) (*LocalStore, error) {
 	timer := logging.StartTimer(logging.CategoryStore, "NewLocalStore")
 	defer timer.Stop()
 
 	logging.Store("Initializing LocalStore at path: %s", path)
 
-	// Ensure directory exists
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		logging.Get(logging.CategoryStore).Error("Failed to create directory %s: %v", dir, err)
-		return nil, fmt.Errorf("failed to create directory: %w", err)
+	dsn, err := prepareOwnedSQLiteSource(path)
+	if err != nil {
+		logging.Get(logging.CategoryStore).Error("Failed to prepare database path %s: %v", path, err)
+		return nil, fmt.Errorf("prepare database path: %w", err)
 	}
-	logging.StoreDebug("Created directory: %s", dir)
-
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		logging.Get(logging.CategoryStore).Error("Failed to open database at %s: %v", path, err)
 		return nil, fmt.Errorf("failed to open database: %w", err)
