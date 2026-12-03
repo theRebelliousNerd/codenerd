@@ -227,7 +227,7 @@ func sampleText(s string) string {
 }
 
 func openQueryDB(path string) (*sql.DB, error) {
-	dsn, err := sqlitepath.URI(path, "mode=ro")
+	dsn, err := sqlitepath.LiveURI(path, "mode=ro", false)
 	if err != nil {
 		return nil, err
 	}

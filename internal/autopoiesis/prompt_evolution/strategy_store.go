@@ -50,7 +50,7 @@ func NewStrategyStore(nerdDir string) (*StrategyStore, error) {
 		return nil, fmt.Errorf("failed to create strategies directory: %w", err)
 	}
 
-	dsn, err := sqlitepath.URI(storePath, "")
+	dsn, err := sqlitepath.LiveURI(storePath, "", true)
 	if err != nil {
 		return nil, fmt.Errorf("build strategies database URI: %w", err)
 	}

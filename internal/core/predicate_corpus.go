@@ -131,8 +131,12 @@ func NewPredicateCorpus() (*PredicateCorpus, error) {
 		return nil, err
 	}
 
-	// Open database read-only
-	corpus, err := NewPredicateCorpusFromPath(tempPath)
+	// The shared copy of the embedded corpus has a content-addressed name.
+	dsn, err := sqlitepath.URI(tempPath, "mode=ro")
+	if err != nil {
+		return nil, err
+	}
+	corpus, err := openReadOnlyPredicateCorpus(dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -142,10 +146,14 @@ func NewPredicateCorpus() (*PredicateCorpus, error) {
 
 // NewPredicateCorpusFromPath opens a read-only corpus at a filesystem path.
 func NewPredicateCorpusFromPath(path string) (*PredicateCorpus, error) {
-	dsn, err := sqlitepath.URI(path, "mode=ro")
+	dsn, err := sqlitepath.LiveURI(path, "mode=ro", false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open corpus database: %w", err)
 	}
+	return openReadOnlyPredicateCorpus(dsn)
+}
+
+func openReadOnlyPredicateCorpus(dsn string) (*PredicateCorpus, error) {
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open corpus database: %w", err)

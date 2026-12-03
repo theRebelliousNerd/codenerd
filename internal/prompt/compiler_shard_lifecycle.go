@@ -52,7 +52,7 @@ func (c *JITPromptCompiler) AcquireShardDB(shardID, dbPath string) (func(), erro
 	key := shardDBKey(shardID)
 	registration := c.shardDBs[key]
 	if registration == nil || registration.db == nil {
-		dsn, err := sqlitepath.URI(dbPath, "")
+		dsn, err := sqlitepath.LiveURI(dbPath, "", true)
 		if err != nil {
 			return nil, fmt.Errorf("open agent knowledge database %s: %w", dbPath, err)
 		}

@@ -59,7 +59,7 @@ func NewFeedbackCollector(nerdDir string) (*FeedbackCollector, error) {
 		return nil, fmt.Errorf("failed to create evolution directory: %w", err)
 	}
 
-	dsn, err := sqlitepath.URI(storePath, "")
+	dsn, err := sqlitepath.LiveURI(storePath, "", true)
 	if err != nil {
 		return nil, fmt.Errorf("build evolution database URI: %w", err)
 	}

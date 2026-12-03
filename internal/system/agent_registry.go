@@ -359,7 +359,7 @@ func LoadUserAgentDefinitions(workspace string) []UserAgentDefinition {
 }
 
 func countAgentAtoms(dbPath string) (int, error) {
-	dsn, err := sqlitepath.URI(dbPath, "mode=ro")
+	dsn, err := sqlitepath.LiveURI(dbPath, "mode=ro", false)
 	if err != nil {
 		return 0, err
 	}

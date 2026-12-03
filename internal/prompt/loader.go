@@ -567,7 +567,7 @@ func RegisterAgentDBWithJIT(compiler *JITPromptCompiler, agentName, dbPath strin
 	}
 
 	// Open the database connection
-	dsn, err := sqlitepath.URI(dbPath, "")
+	dsn, err := sqlitepath.LiveURI(dbPath, "", true)
 	if err != nil {
 		return fmt.Errorf("failed to open agent knowledge database %s: %w", dbPath, err)
 	}

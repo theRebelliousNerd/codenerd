@@ -66,7 +66,7 @@ func auditShardKBs(ctx context.Context, workspace string) (map[string]kbReport, 
 	}
 	out := make(map[string]kbReport, len(paths))
 	for _, path := range paths {
-		dsn, err := sqlitepath.URI(path, "mode=ro")
+		dsn, err := sqlitepath.LiveURI(path, "mode=ro", false)
 		if err != nil {
 			return nil, fmt.Errorf("resolve knowledge database %s: %w", path, err)
 		}

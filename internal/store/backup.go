@@ -14,6 +14,7 @@ import (
 
 	"codenerd/internal/atomicfile"
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 )
 
 // CreateBackup writes a unique, standalone SQLite snapshot beside dbPath.
@@ -185,7 +186,7 @@ func restoreSQLiteTransaction(source, destination string) (invalid bool, resultE
 }
 
 func openBackupSQLite(path, mode string) (*sql.DB, error) {
-	dsn, err := ownedSQLiteURI(path, "mode="+mode, false)
+	dsn, err := sqlitepath.LiveURI(path, "mode="+mode, false)
 	if err != nil {
 		return nil, err
 	}

@@ -40,7 +40,7 @@ func FileVectorStorePath(workspace string) string {
 func OpenFileVectorStore(ctx context.Context, path string) (*FileVectorStore, error) {
 	dsn := path
 	if path != "" && path != ":memory:" && !strings.HasPrefix(path, "file:") {
-		uri, err := sqlitepath.URI(path, "")
+		uri, err := sqlitepath.LiveURI(path, "", true)
 		if err != nil {
 			return nil, fmt.Errorf("file vector store: %w", err)
 		}

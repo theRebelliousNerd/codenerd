@@ -844,7 +844,7 @@ func (i *Initializer) persistEcosystemAtoms(ctx context.Context, atoms []*store.
 	if _, err := os.Stat(corpus); err != nil {
 		return
 	}
-	dsn, err := sqlitepath.URI(corpus, "")
+	dsn, err := sqlitepath.LiveURI(corpus, "", true)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("prompt corpus path was not usable: %v", err))
 		return

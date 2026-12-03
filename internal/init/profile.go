@@ -875,7 +875,7 @@ func (i *Initializer) initializePromptDatabase(ctx context.Context, nerdDir stri
 	}
 
 	// Open database
-	dsn, err := sqlitepath.URI(dbPath, "")
+	dsn, err := sqlitepath.LiveURI(dbPath, "", true)
 	if err != nil {
 		return fmt.Errorf("build prompt corpus URI: %w", err)
 	}

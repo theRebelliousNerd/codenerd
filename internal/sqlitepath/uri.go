@@ -13,8 +13,8 @@ import (
 // query is the portion following '?' and may be empty. Callers that accept raw
 // driver DSNs or SQLite's special temporary and memory names handle those first.
 func URI(path, query string) (string, error) {
-	if path == "" || strings.IndexByte(path, 0) >= 0 {
-		return "", &fs.PathError{Op: "encode SQLite filename", Path: path, Err: fs.ErrInvalid}
+	if err := validateFilename(path); err != nil {
+		return "", err
 	}
 	if runtime.GOOS == "windows" && !filepath.IsAbs(path) {
 		// Windows resolves drive-relative paths against that drive's own cwd.
@@ -38,4 +38,11 @@ func URI(path, query string) (string, error) {
 		u.Opaque = "./" + u.EscapedPath()
 	}
 	return u.String(), nil
+}
+
+func validateFilename(path string) error {
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
+		return &fs.PathError{Op: "encode SQLite filename", Path: path, Err: fs.ErrInvalid}
+	}
+	return nil
 }

@@ -126,7 +126,7 @@ func ValidateAgentDB(dbPath string) (*ValidationResult, error) {
 	}
 
 	// Open database
-	dsn, err := sqlitepath.URI(dbPath, "mode=ro")
+	dsn, err := sqlitepath.LiveURI(dbPath, "mode=ro", false)
 	if err != nil {
 		result.Errors = append(result.Errors, fmt.Sprintf("Invalid database path: %v", err))
 		result.Valid = false

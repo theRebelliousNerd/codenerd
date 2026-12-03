@@ -225,7 +225,7 @@ func (s *AgentSynchronizer) syncAgent(ctx context.Context, agentID string, yamlP
 
 	// 2. Open Shard Database
 	dbPath := types.AgentKnowledgeDBPath(filepath.Dir(s.shardsDir), agentID)
-	dsn, err := sqlitepath.URI(dbPath, "")
+	dsn, err := sqlitepath.LiveURI(dbPath, "", true)
 	if err != nil {
 		return false, fmt.Errorf("db open failed: %w", err)
 	}

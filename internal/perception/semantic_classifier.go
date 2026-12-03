@@ -712,7 +712,7 @@ func NewEmbeddedCorpusStoreWithCacheWithContext(ctx context.Context, dimensions 
 		dsn := cachePath
 		if cachePath != ":memory:" && !strings.HasPrefix(cachePath, "file:") {
 			var err error
-			dsn, err = sqlitepath.URI(cachePath, "")
+			dsn, err = sqlitepath.LiveURI(cachePath, "", true)
 			if err != nil {
 				logging.Get(logging.CategoryEmbedding).Warn("Failed to resolve embedding cache path: %v (cache disabled)", err)
 				return store, nil

@@ -158,7 +158,7 @@ func (c *JITPromptCompiler) RegisterDB(name, dbPath string) error {
 	if c.closed {
 		return fmt.Errorf("prompt compiler is closed")
 	}
-	dsn, err := sqlitepath.URI(dbPath, "")
+	dsn, err := sqlitepath.LiveURI(dbPath, "", true)
 	if err != nil {
 		return fmt.Errorf("failed to open database %s: %w", dbPath, err)
 	}

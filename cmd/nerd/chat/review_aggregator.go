@@ -164,7 +164,7 @@ func loadAndQueryKnowledgeBase(ctx context.Context, kbPath string, files []strin
 		return "", fmt.Errorf("stat knowledge base %s: %w", kbPath, err)
 	}
 
-	dsn, err := sqlitepath.URI(kbPath, "mode=ro")
+	dsn, err := sqlitepath.LiveURI(kbPath, "mode=ro", false)
 	if err != nil {
 		return "", fmt.Errorf("resolve knowledge base %s: %w", kbPath, err)
 	}

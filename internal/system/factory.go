@@ -3131,7 +3131,7 @@ func IngestHybridPrompts(ctx context.Context, workspace string, kernel SystemKer
 }
 
 func openProjectPromptCorpus(path string, profile sqlpragmas.PragmaProfile) (*sql.DB, error) {
-	dsn, err := sqlitepath.URI(path, "_txlock=immediate&_busy_timeout=15000")
+	dsn, err := sqlitepath.LiveURI(path, "_txlock=immediate&_busy_timeout=15000", true)
 	if err != nil {
 		return nil, err
 	}

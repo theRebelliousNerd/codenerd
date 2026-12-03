@@ -287,7 +287,7 @@ func openCorpusDB(workspace string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return nil, fmt.Errorf("marathon: create prompts dir: %w", err)
 	}
-	dsn, err := sqlitepath.URI(path, "")
+	dsn, err := sqlitepath.LiveURI(path, "", true)
 	if err != nil {
 		return nil, fmt.Errorf("marathon: open corpus db: %w", err)
 	}

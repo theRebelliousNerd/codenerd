@@ -68,7 +68,7 @@ func NewContextFeedbackStore(dbPath string) (*ContextFeedbackStore, error) {
 	dsn := dbPath
 	if dbPath != "" && dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
 		var err error
-		dsn, err = sqlitepath.URI(dbPath, "")
+		dsn, err = sqlitepath.LiveURI(dbPath, "", true)
 		if err != nil {
 			return nil, fmt.Errorf("build feedback database URI: %w", err)
 		}

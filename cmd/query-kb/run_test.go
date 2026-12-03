@@ -223,3 +223,51 @@ func TestDeepVectorPreviewAndCountUseOneSnapshot(t *testing.T) {
 		t.Fatalf("expected later read to observe new revision: code %d, %s", code, out.String())
 	}
 }
+
+func TestRunFollowsPhysicalWALThroughDatabaseAlias(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "live knowledge.db")
+	deterministicMakeKB(t, physical, true, false)
+	writer := pinOpenAndSeed(t, physical)
+	t.Cleanup(func() {
+		if err := writer.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var mode string
+	if err := writer.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("set WAL: mode %q, error %v", mode, err)
+	}
+	if _, err := writer.Exec("INSERT INTO knowledge_atoms (concept, content, confidence) VALUES ('held-wal-marker', 'uncheckpointed text', 0.8)"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(physical + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("writer has no committed WAL frames: %v", err)
+	}
+	alias := filepath.Join(root, "alias.db")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+
+	var report bytes.Buffer
+	if code := run([]string{alias, "--atoms"}, &report); code != 0 || !strings.Contains(report.String(), "held-wal-marker (80%)") {
+		t.Fatalf("read through alias: code %d, report %s", code, &report)
+	}
+
+	const conflicting = "an independent alias WAL"
+	sidecar := alias + "-wal"
+	if err := os.WriteFile(sidecar, []byte(conflicting), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report.Reset()
+	if code := run([]string{alias, "--atoms"}, &report); code != 1 || !strings.Contains(report.String(), "separate sidecar") {
+		t.Fatalf("conflicting alias: code %d, report %s", code, &report)
+	}
+	if data, err := os.ReadFile(sidecar); err != nil || string(data) != conflicting {
+		t.Fatalf("alias sidecar changed: %q / %v", data, err)
+	}
+	var marker string
+	if err := writer.QueryRow("SELECT content FROM knowledge_atoms WHERE concept = 'held-wal-marker'").Scan(&marker); err != nil || marker != "uncheckpointed text" {
+		t.Fatalf("physical writer changed: %q / %v", marker, err)
+	}
+}

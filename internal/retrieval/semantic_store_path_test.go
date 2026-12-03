@@ -1,6 +1,7 @@
 package retrieval
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -45,4 +46,31 @@ func TestFileVectorStorePreservesSQLiteMemorySources(t *testing.T) {
 			require.Equal(t, []float32{1, 2}, got["digest"])
 		})
 	}
+}
+
+func TestFileVectorStoreSharesPhysicalWALThroughAlias(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "physical vector store.db")
+	writer, err := OpenFileVectorStore(t.Context(), physical)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	require.NoError(t, writer.Save(t.Context(), "space", map[string][]float32{"from-wal": {1, 2}}))
+	wal, err := os.Stat(physical + "-wal")
+	require.NoError(t, err)
+	require.Positive(t, wal.Size())
+
+	alias := filepath.Join(root, "vector alias.db")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+	reader, err := OpenFileVectorStore(t.Context(), alias)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	got, err := reader.Load(t.Context(), "space", []string{"from-wal"})
+	require.NoError(t, err)
+	require.Equal(t, []float32{1, 2}, got["from-wal"])
+	require.NoError(t, reader.Save(t.Context(), "space", map[string][]float32{"from-alias": {3, 4}}))
+	got, err = writer.Load(t.Context(), "space", []string{"from-alias"})
+	require.NoError(t, err)
+	require.Equal(t, []float32{3, 4}, got["from-alias"])
 }

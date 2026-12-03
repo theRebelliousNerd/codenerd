@@ -43,7 +43,7 @@ func NewMCPToolStore(dbPath string, embedder embedding.EmbeddingEngine) (*MCPToo
 	dsn := dbPath
 	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
 		var err error
-		dsn, err = sqlitepath.URI(dbPath, "")
+		dsn, err = sqlitepath.LiveURI(dbPath, "", true)
 		if err != nil {
 			return nil, fmt.Errorf("build MCP database URI: %w", err)
 		}

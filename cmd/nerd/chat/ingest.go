@@ -73,7 +73,7 @@ func (m Model) ingestAgentDocs(agentName, docPath string) tea.Cmd {
 		}
 
 		// Ensure prompt_atoms schema and store ingested content as prompt atoms for JIT selection.
-		dsn, err := sqlitepath.URI(kbPath, "")
+		dsn, err := sqlitepath.LiveURI(kbPath, "", true)
 		if err != nil {
 			return responseMsg(fmt.Sprintf("Ingest failed: invalid agent DB path: %v", err))
 		}

@@ -48,7 +48,7 @@ func NewStore(nerdDir string) (*Store, error) {
 		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	dsn, err := sqlitepath.URI(dbPath, "")
+	dsn, err := sqlitepath.LiveURI(dbPath, "", true)
 	if err != nil {
 		return nil, fmt.Errorf("build northstar database URI: %w", err)
 	}
