@@ -39,6 +39,12 @@ func (s snapshotColumnStore) GetFacts(query ast.Atom, visit func(ast.Atom) error
 				}
 			case ast.NameType:
 				_, err = types.FactConstantSource(c)
+				// SimpleColumn readers unescape names once before parsing them.
+				// Escape literal percent signs so /part%2Ftwo stays distinct
+				// from the name /part/two in both old and new readers.
+				if err == nil && strings.Contains(c.Symbol, "%") {
+					literal = strings.ReplaceAll(c.Symbol, "%", "%25")
+				}
 			case ast.StringType:
 				if strings.ContainsRune(c.Symbol, '\r') || !utf8.ValidString(c.Symbol) {
 					literal, err = types.FactConstantSource(c)
