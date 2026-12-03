@@ -122,75 +122,112 @@ func TestE2E_VirtualStore_GraphQuery_Smoke_StandardLinkQuery(t *testing.T) {
 // 2. Contract Violations (Parameter Serialization, Type Bridging)
 // --------------------------------------------------------------------------------
 
-// TestE2E_VirtualStore_GraphQuery_Contract_StructuredMapFlattening tests the destructive flattening
-// of Mangle Map structures into string representations in getQueryGraphAtoms.
-func TestE2E_VirtualStore_GraphQuery_Contract_StructuredMapFlattening(t *testing.T) {
+// A Mangle name is forwarded as the adapter's text parameter while the
+// public fact preserves the typed name in its original argument position.
+func TestE2E_VirtualStore_GraphQuery_Contract_NameArgumentProjection(t *testing.T) {
 	t.Parallel()
-	kernel, err := core.NewRealKernel()
-	if err != nil {
-		t.Fatalf("Failed to init kernel: %v", err)
-	}
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	require.NoError(t, err)
 	vs := core.NewVirtualStore(nil)
-	mock := &mockGraphQuery{
-		result: []string{"found"},
-	}
-	vs.SetGraphQuery(mock)
+	calls := 0
+	vs.SetGraphQuery(graphQueryFunc(func(kind string, params map[string]any) (any, error) {
+		calls++
+		if kind != "links" || len(params) != 1 || params["arg"] != "foo" {
+			return nil, fmt.Errorf("unexpected graph request %q: %#v", kind, params)
+		}
+		return []string{"found"}, nil
+	}))
 	kernel.SetVirtualStore(vs)
 
-	// In Mangle, you might pass structured data.
-	// But `getQueryGraphAtoms` flattens it via `cleanMangleString(query.Args[1].String())`
-	// This test proves that the structured semantics are destroyed at the boundary.
-	queryStr := `query_graph("complex", /foo, R)`
-	_, _ = kernel.Query(queryStr)
-
-	mock.mu.RLock()
-	argRaw := mock.lastParams["arg"]
-	mock.mu.RUnlock()
-
-	// Assert that it was destructively flattened to a string, losing type information.
-	if argStr, ok := argRaw.(string); !ok || argStr != "foo" {
-		t.Errorf("Contract Violation: expected 'foo', got %v. Mangle types are destructively flattened.", argRaw)
-	}
+	const query = `query_graph("links", /foo, R)`
+	want := []core.Fact{{Predicate: "query_graph", Args: []any{"links", "/foo", `["found"]`}}}
+	rows, err := kernel.Query(query)
+	require.NoError(t, err)
+	require.Equal(t, want, rows)
+	require.Equal(t, 1, calls)
+	var streamed []core.Fact
+	require.NoError(t, kernel.QueryCallback(query, func(row core.Fact) error {
+		streamed = append(streamed, row)
+		return nil
+	}))
+	require.Equal(t, want, streamed)
+	require.Equal(t, 2, calls)
 }
 
-// TestE2E_VirtualStore_GraphQuery_Contract_UnsupportedStructFallback verifies that when
-// LocalStore returns complex Go structs, goToMangleTerm silently converts them to strings
-// which breaks logical joining in Mangle.
-func TestE2E_VirtualStore_GraphQuery_Contract_UnsupportedStructFallback(t *testing.T) {
+func TestE2E_VirtualStore_GraphQuery_Contract_RejectsUnrepresentableResults(t *testing.T) {
 	t.Parallel()
-	vs := core.NewVirtualStore(nil)
+	type graphLabel struct{ Label string }
+	for _, tc := range []struct {
+		name, text string
+		value      any
+	}{
+		{"struct", "{sample}", graphLabel{Label: "sample"}},
+		{"map", "map[label:sample]", map[string]string{"label": "sample"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+			require.NoError(t, err)
+			vs := core.NewVirtualStore(nil)
+			kernel.SetVirtualStore(vs)
+			calls := 0
+			setAdapterResult := func(result any) {
+				vs.SetGraphQuery(graphQueryFunc(func(kind string, params map[string]any) (any, error) {
+					calls++
+					if kind != "links" || len(params) != 1 || params["arg"] != "fixture" {
+						return nil, fmt.Errorf("unexpected graph request %q: %#v", kind, params)
+					}
+					return result, nil
+				}))
+			}
+			const live = `query_graph("links", "fixture", R)`
+			const derived = "graph_text_from_adapter"
+			exact := fmt.Sprintf(`query_graph("links", "fixture", %q)`, tc.text)
+			kernel.AppendPolicy(fmt.Sprintf(`
+				Decl graph_text_from_adapter(R) bound [/string].
+				graph_text_from_adapter(R) :- query_graph("links", "fixture", R), R = %q.
+			`, tc.text))
+			checkGenuineText := func() {
+				t.Helper()
+				require.NoError(t, kernel.Evaluate())
+				rows, err := kernel.Query(derived)
+				require.NoError(t, err)
+				require.Equal(t, []core.Fact{{Predicate: derived, Args: []any{tc.text}}}, rows)
+				before := calls
+				rows, err = kernel.Query(exact)
+				require.NoError(t, err)
+				want := []core.Fact{{Predicate: "query_graph", Args: []any{"links", "fixture", tc.text}}}
+				require.Equal(t, want, rows)
+				require.Equal(t, before+1, calls)
+				var streamed []core.Fact
+				require.NoError(t, kernel.QueryCallback(exact, func(row core.Fact) error {
+					streamed = append(streamed, row)
+					return nil
+				}))
+				require.Equal(t, want, streamed)
+				require.Equal(t, before+2, calls)
+			}
+			setAdapterResult(tc.text)
+			checkGenuineText()
 
-	type ComplexType struct {
-		Name  string
-		Score float64
-	}
+			setAdapterResult(tc.value)
+			diagnostic := fmt.Sprintf(`query_graph "links": unsupported result type %T`, tc.value)
+			matches := func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), diagnostic)
+			}
+			for _, query := range []string{live, exact} {
+				before := calls
+				assertGraphQueryError(t, kernel, query, matches)
+				require.Equal(t, before+2, calls, "each live query must reach the adapter")
+			}
+			if err := kernel.Evaluate(); !matches(err) {
+				t.Errorf("Evaluate returned %v, want %q", err, diagnostic)
+			}
+			assertGraphQueryError(t, kernel, derived, matches)
 
-	mock := &mockGraphQuery{
-		result: ComplexType{Name: "Target", Score: 99.9},
+			setAdapterResult(tc.text)
+			checkGenuineText()
+		})
 	}
-	vs.SetGraphQuery(mock)
-	kernel, _ := core.NewRealKernel()
-	kernel.SetVirtualStore(vs)
-
-	answers, err := kernel.Query(`query_graph("test", "arg", R)`)
-	if err != nil {
-		t.Fatalf("Unexpected query error: %v", err)
-	}
-
-	if len(answers) != 1 {
-		t.Fatalf("Expected 1 answer, got %d", len(answers))
-	}
-
-	// This asserts the stringification failure mode exists and yields an un-joinable string.
-	// "goToMangleTerm" defaults to fmt.Sprintf("%v", v).
-	valStr := ""
-	if len(answers[0].Args) >= 3 {
-		valStr = fmt.Sprintf("%v", answers[0].Args[2])
-	}
-	if !strings.Contains(valStr, "Target") {
-		t.Errorf("Expected stringified struct fallback, got %s", valStr)
-	}
-	// Note: t.Log("KNOWN: Structs are stringified, breaking logical joins.")
 }
 
 // TestE2E_VirtualStore_GraphQuery_Contract_MissingGraphQuery tests that rules fail safely
