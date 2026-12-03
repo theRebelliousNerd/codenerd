@@ -30,9 +30,9 @@ func CreateBackup(dbPath string) (string, error) {
 
 	suffix := strings.TrimPrefix(filepath.Base(stageDir), backupStagePrefix)
 	backupPath := dbPath + ".backup_" + time.Now().Format("20060102_150405") + "_" + suffix
-	// The exclusive directory entry keeps two callers from clobbering a
-	// previously completed snapshot, even if their timestamps collide.
-	if err := os.Link(staged, backupPath); err != nil {
+	// Exclusive publication keeps two callers from clobbering a completed
+	// snapshot, even if their timestamps collide.
+	if err := atomicfile.PublishNew(staged, backupPath); err != nil {
 		return "", fmt.Errorf("publish database backup: %w", err)
 	}
 	logging.Store("Database backup created: %s", backupPath)
@@ -69,7 +69,7 @@ func RestoreBackup(dbPath, backupPath string) error {
 		if err := checkRestoreSidecars(dbPath); err != nil {
 			return err
 		}
-		if err := os.Link(staged, dbPath); err != nil {
+		if err := atomicfile.PublishNew(staged, dbPath); err != nil {
 			return fmt.Errorf("restore missing database: %w", err)
 		}
 		return nil
