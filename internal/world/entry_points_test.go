@@ -20,7 +20,7 @@ func TestEntryPoints_FullDeltaAndPersistentRestore(t *testing.T) {
 	writeWorkspaceFile(t, root, "go.mod", "module example.com/ws\n\ngo 1.26\n")
 	const entry = "package main\nfunc main(/* args */) () {}\n"
 	for path, source := range map[string]string{
-		"cmd/launch.go":       entry,
+		"cmd/test_runner.go":  entry,
 		"cmd/helper.go":       "package main\nfunc helper() {}\n",
 		"cmd/upper.GO":        entry,
 		"cmd/_ignored.go":     entry,
@@ -97,7 +97,7 @@ func TestEntryPoints_FullDeltaAndPersistentRestore(t *testing.T) {
 	}
 
 	apply(scan(true))
-	assertState("cmd/launch.go", "py/__main__.py", "web/index.js", "web/index.ts")
+	assertState("cmd/test_runner.go", "py/__main__.py", "web/index.js", "web/index.ts")
 
 	writeWorkspaceFile(t, root, "newcmd/start.go", "package main\nfunc main() {}\n")
 	writeWorkspaceFile(t, root, "note.txt", "unrelated")
@@ -106,7 +106,7 @@ func TestEntryPoints_FullDeltaAndPersistentRestore(t *testing.T) {
 		t.Fatalf("delta re-emitted stable entries: %v", got)
 	}
 	apply(delta)
-	assertState("cmd/launch.go", "newcmd/start.go", "py/__main__.py", "web/index.js", "web/index.ts")
+	assertState("cmd/test_runner.go", "newcmd/start.go", "py/__main__.py", "web/index.js", "web/index.ts")
 
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestEntryPoints_FullDeltaAndPersistentRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeWorkspaceFile(t, root, "newcmd/start.go", "package main\nfunc start() {}\n")
-	if err := os.Rename(filepath.Join(root, "cmd", "launch.go"), filepath.Join(root, "cmd", "run.go")); err != nil {
+	if err := os.Rename(filepath.Join(root, "cmd", "test_runner.go"), filepath.Join(root, "cmd", "run.go")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(root, "web", "index.ts")); err != nil {
@@ -210,4 +210,76 @@ func TestEntryPoints_LegacyRowsMigrateOnce(t *testing.T) {
 	require.Equal(t, []string{unrelated}, workers)
 	require.Empty(t, entryPointPaths(delta.NewFacts))
 	require.Empty(t, entryPointPaths(delta.RetractFacts))
+}
+
+func TestEntryPoints_RetiresLegacyTestClassification(t *testing.T) {
+	root := t.TempDir()
+	const command = "cmd/test_runner.go"
+	const rustLibrary = "contests/library.rs"
+	const validGoTest = "cmd/valid_test.go"
+	const validPyTest = "py/test_valid.py"
+	for path, source := range map[string]string{
+		command:     "package main\nfunc main() {}\n",
+		rustLibrary: "pub fn helper() {}\n",
+		validGoTest: "package main\nfunc helper() {}\n",
+		validPyTest: "def test_valid(): pass\n",
+	} {
+		writeWorkspaceFile(t, root, path, source)
+	}
+	db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "world.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	kernel, err := core.NewRealKernelWithWorkspace(root)
+	require.NoError(t, err)
+	scanner := NewScanner()
+	baseline, err := scanner.ScanWorkspaceIncremental(t.Context(), root, db, IncrementalOptions{})
+	require.NoError(t, err)
+	require.NoError(t, ApplyIncrementalResult(kernel, baseline))
+	cache := NewFileCache(root)
+	for _, path := range []string{command, rustLibrary} {
+		rows, fingerprint, err := db.LoadWorldFactsForFile(path, "fast")
+		require.NoError(t, err)
+		for i, row := range rows {
+			if row.Predicate != "file_topology" {
+				continue
+			}
+			require.NoError(t, kernel.RetractExactFact(core.Fact{Predicate: row.Predicate, Args: row.Args}))
+			tagged := append([]any(nil), row.Args...)
+			tagged[4] = core.MangleAtom("/true")
+			rows[i].Args = tagged
+			require.NoError(t, kernel.Assert(core.Fact{Predicate: row.Predicate, Args: tagged}))
+		}
+		rows = append(rows, store.WorldFactInput{Predicate: "is_test_file", Args: []any{path}})
+		require.NoError(t, db.ReplaceWorldFactsForFile(path, "fast", fingerprint, rows))
+		require.NoError(t, kernel.Assert(core.Fact{Predicate: "is_test_file", Args: []any{path}}))
+		cache.markTestSymbols(physicalFixturePath(t, filepath.Join(root, path)), true)
+	}
+	require.NoError(t, cache.Save())
+
+	opts := IncrementalOptions{SkipWhenUnchanged: true}
+	migration, err := scanner.ScanWorkspaceIncremental(t.Context(), root, db, opts)
+	require.NoError(t, err)
+	require.False(t, migration.Full)
+	require.Len(t, migration.ChangedFiles, 2)
+	require.NoError(t, ApplyIncrementalResult(kernel, migration))
+	require.Len(t, queryRows(t, kernel, "is_test_file"), 2)
+	for _, path := range []string{validGoTest, validPyTest} {
+		require.Len(t, queryRows(t, kernel, `is_test_file("`+path+`")`), 1)
+	}
+	for _, path := range []string{command, rustLibrary} {
+		rows, _, err := db.LoadWorldFactsForFile(path, "fast")
+		require.NoError(t, err)
+		for _, row := range rows {
+			require.NotEqual(t, "is_test_file", row.Predicate)
+			if row.Predicate == "file_topology" {
+				require.Equal(t, "/false", types.ExtractString(row.Args[4]))
+			}
+		}
+		require.Empty(t, queryRows(t, kernel, `file_topology("`+path+`", _, _, _, /true)`))
+		require.Len(t, queryRows(t, kernel, `file_topology("`+path+`", _, _, _, /false)`), 1)
+	}
+	require.Equal(t, []string{command}, entryPointPaths(queryRows(t, kernel, "entry_point")))
+	steady, err := scanner.ScanWorkspaceIncremental(t.Context(), root, db, opts)
+	require.NoError(t, err)
+	require.True(t, steady.Unchanged)
 }

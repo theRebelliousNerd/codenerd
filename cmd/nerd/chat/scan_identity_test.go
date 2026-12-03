@@ -171,3 +171,54 @@ func TestScanDir_ShouldKeyFactsByCanonicalPath(t *testing.T) {
 	}
 	assertCanonicalScan(t, m, ws)
 }
+
+func TestScanPath_PreservesAndRetractsEntryPointEvidence(t *testing.T) {
+	m, ws := newScanModel(t)
+	const entry = "test_runner.go"
+	path := filepath.Join(ws, entry)
+	write := func(source string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("package main\nfunc main() {}\n")
+	full, err := m.scanner.ScanWorkspaceIncremental(t.Context(), ws, m.localDB, world.IncrementalOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := world.ApplyIncrementalResult(m.kernel, full); err != nil {
+		t.Fatal(err)
+	}
+	assertEntry := func(want bool) {
+		t.Helper()
+		if got := factPathSet(t, m, "entry_point", 0)[entry]; (got == 1) != want || got > 1 {
+			t.Errorf("kernel entry_point count = %d, want existence %t", got, want)
+		}
+		rows, _, err := m.localDB.LoadWorldFactsForFile(entry, "fast")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		for _, row := range rows {
+			if row.Predicate == "entry_point" && row.Args[0] == entry {
+				got++
+			}
+		}
+		if (got == 1) != want || got > 1 {
+			t.Errorf("fast cache entry_point count = %d, want existence %t", got, want)
+		}
+	}
+	scan := func() {
+		t.Helper()
+		if msg := m.runPartialScan([]string{entry})(); msg.(scanCompleteMsg).err != nil {
+			t.Fatal(msg)
+		}
+	}
+	assertEntry(true)
+	scan()
+	assertEntry(true)
+	write("package main\nfunc run() {}\n")
+	scan()
+	assertEntry(false)
+}

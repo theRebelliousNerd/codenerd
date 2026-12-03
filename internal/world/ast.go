@@ -58,11 +58,12 @@ func (p *ASTParser) ParseAs(fsPath, factPath string) ([]types.Fact, error) {
 		return nil, err
 	}
 
+	facts = append(facts, conventionalEntryPointFacts(factPath)...)
 	logging.WorldDebug("AST parsed %s: %d facts extracted in %v", filepath.Base(fsPath), len(facts), time.Since(start))
 	return facts, nil
 }
 
-// parseGo emits the same fast-depth facts (symbol_graph, dependency_link) the
+// parseGo emits the same fast symbol, dependency and entry-point evidence the
 // full and incremental scanners emit for a Go file, from the same tree-sitter
 // walker. It used to delegate to the Cartographer, which produces the DEEP
 // predicates (code_defines, code_calls, data flow) and no symbol_graph or

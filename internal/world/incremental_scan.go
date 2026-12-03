@@ -322,9 +322,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			changed = append(changed, path)
 			continue
 		}
-		if isTestFile(path) && !prev.TestSymbols {
-			// The previous scanner only read Go test headers. Rebuild just these
-			// files' facts once; source equality cannot prove extraction equality.
+		if isTestFile(path) != prev.TestSymbols {
+			// Update legacy header-only coverage and retire a stale test
+			// classification even when source bytes did not change.
 			cache.misses.Add(1)
 			changed = append(changed, path)
 			continue
@@ -640,7 +640,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 					// files derived nothing after an incremental scan.
 					switch lang {
 					case "go":
-						if facts, parseErr := parser.parseGo(canonical, content, !isTest); parseErr == nil {
+						if facts, parseErr := parser.ParseGo(canonical, content); parseErr == nil {
 							additional = append(additional, facts...)
 						}
 						if !isTest {
@@ -687,9 +687,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			if version := s.entryPointProjectionVersion(path, info.Size()); version != 0 {
 				cache.markEntryPointProjection(path, version)
 			}
-			if isTest {
-				cache.markTestSymbols(path)
-			}
+			cache.markTestSymbols(path, isTest)
 			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || lang == "typescript" || lang == "python" {
 				cache.markCompiledSymbols(path, version)
 			}

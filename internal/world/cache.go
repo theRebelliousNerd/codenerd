@@ -14,8 +14,9 @@ import (
 
 // CacheEntry represents cached metadata for a single file.
 type CacheEntry struct {
-	// TestSymbols records the scanner's test-symbol coverage. Legacy manifests
-	// lack it; their unchanged tests need one delta parse after ingestor retirement.
+	// TestSymbols records test classification and test-symbol coverage.
+	// Legacy manifests without coverage and stale classifications both
+	// require one refresh even when the source is unchanged.
 	TestSymbols bool `json:"test_symbols,omitempty"`
 	// CompiledSymbolVersion records the fast symbol projection version for
 	// this file's language. The JSON name is shared with older manifests.
@@ -307,13 +308,15 @@ func (c *FileCache) storeStamp(path string, info os.FileInfo, hash string, gen i
 
 // markTestSymbols records completion in the scan's staged manifest. A failed
 // scan never saves that manifest, so it retries the migration next time.
-func (c *FileCache) markTestSymbols(path string) {
+func (c *FileCache) markTestSymbols(path string, isTest bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry := c.Entries[path]
-	entry.TestSymbols = true
-	c.Entries[path] = entry
-	c.Dirty = true
+	if entry.TestSymbols != isTest {
+		entry.TestSymbols = isTest
+		c.Entries[path] = entry
+		c.Dirty = true
+	}
 }
 
 func (c *FileCache) markCompiledSymbols(path string, version int) {

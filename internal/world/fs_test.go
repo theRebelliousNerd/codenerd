@@ -415,6 +415,8 @@ func TestIsTestFile(t *testing.T) {
 		{"main_test.go", true},
 		{"pkg/utils_test.go", true},
 		{"main.go", false},
+		{"cmd/test_runner.go", false},
+		{"cmd/test_runner_test.go", true},
 
 		// Python tests
 		{"test_utils.py", true},
@@ -438,6 +440,8 @@ func TestIsTestFile(t *testing.T) {
 
 		// Rust tests
 		{"tests/integration.rs", true},
+		{"contests/thing.rs", false},
+		{"test_library.rs", false},
 		{"src/main.rs", false},
 
 		// Directory name should not cause false positives

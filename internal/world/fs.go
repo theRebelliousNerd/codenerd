@@ -486,7 +486,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 					parseStart := time.Now()
 					switch lang {
 					case "go":
-						if facts, parseErr := parser.parseGo(canonical, content, !isTest); parseErr == nil {
+						if facts, parseErr := parser.ParseGo(canonical, content); parseErr == nil {
 							additionalFacts = append(additionalFacts, facts...)
 							logging.WorldDebug("Parsed Go file: %s (%d symbols, %v)", filepath.Base(path), len(facts), time.Since(parseStart))
 						} else {
@@ -539,9 +539,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			if version := s.entryPointProjectionVersion(path, info.Size()); version != 0 {
 				cache.markEntryPointProjection(path, version)
 			}
-			if isTest {
-				cache.markTestSymbols(path)
-			}
+			cache.markTestSymbols(path, isTest)
 			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 || lang == "mangle" || lang == "typescript" || lang == "python" {
 				cache.markCompiledSymbols(path, version)
 			}
@@ -704,7 +702,7 @@ func isTestFile(path string) bool {
 	}
 
 	// Python tests
-	if strings.HasSuffix(path, "_test.py") || strings.HasPrefix(base, "test_") {
+	if strings.HasSuffix(base, ".py") && (strings.HasSuffix(base, "_test.py") || strings.HasPrefix(base, "test_")) {
 		return true
 	}
 
@@ -733,11 +731,6 @@ func isTestFile(path string) bool {
 
 	// Java tests
 	if strings.HasSuffix(path, "Test.java") || strings.HasSuffix(path, "Tests.java") {
-		return true
-	}
-
-	// Rust tests
-	if strings.Contains(dir, "tests") && strings.HasSuffix(path, ".rs") {
 		return true
 	}
 
