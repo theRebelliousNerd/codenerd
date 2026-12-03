@@ -853,22 +853,22 @@ func (v *VirtualStore) getQueryLearnedAtoms(query ast.Atom) ([]ast.Atom, error) 
 		if err != nil {
 			return nil, err
 		}
-		atoms := make([]ast.Atom, 0, len(facts))
+		atoms := newObservationAtoms(len(facts))
 		for _, f := range facts {
-			atoms = appendAtom(atoms, "query_learned", predArg, f.Args)
+			atoms.add("query_learned", predArg, f.Args)
 		}
-		return atoms, nil
+		return atoms.result()
 	}
 
 	facts, err := v.QueryAllLearned("")
 	if err != nil {
 		return nil, err
 	}
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
-		atoms = appendAtom(atoms, "query_learned", types.MangleString(f.Predicate), f.Args)
+		atoms.add("query_learned", types.MangleString(f.Predicate), f.Args)
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 func (v *VirtualStore) getHasLearnedAtoms(query ast.Atom) ([]ast.Atom, error) {
@@ -881,9 +881,9 @@ func (v *VirtualStore) getHasLearnedAtoms(query ast.Atom) ([]ast.Atom, error) {
 		if !learned {
 			return nil, nil
 		}
-		atoms := make([]ast.Atom, 0, 1)
-		atoms = appendAtom(atoms, "has_learned", predArg)
-		return atoms, nil
+		atoms := newObservationAtoms(1)
+		atoms.add("has_learned", predArg)
+		return atoms.result()
 	}
 
 	facts, err := v.QueryAllLearned("")
@@ -891,15 +891,15 @@ func (v *VirtualStore) getHasLearnedAtoms(query ast.Atom) ([]ast.Atom, error) {
 		return nil, err
 	}
 	seen := make(map[string]struct{}, len(facts))
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if _, exists := seen[f.Predicate]; exists {
 			continue
 		}
 		seen[f.Predicate] = struct{}{}
-		atoms = appendAtom(atoms, "has_learned", types.MangleString(f.Predicate))
+		atoms.add("has_learned", types.MangleString(f.Predicate))
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 func (v *VirtualStore) getQuerySessionAtoms(query ast.Atom) ([]ast.Atom, error) {
@@ -913,14 +913,14 @@ func (v *VirtualStore) getQuerySessionAtoms(query ast.Atom) ([]ast.Atom, error) 
 		return nil, err
 	}
 
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) < 3 {
 			continue
 		}
-		atoms = appendAtom(atoms, "query_session", types.MangleString(sessionID), f.Args[1], types.MangleString(toString(f.Args[2])))
+		atoms.add("query_session", types.MangleString(sessionID), f.Args[1], types.MangleString(toString(f.Args[2])))
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 func (v *VirtualStore) getRecallSimilarAtoms(query ast.Atom) ([]ast.Atom, error) {
@@ -939,14 +939,14 @@ func (v *VirtualStore) getRecallSimilarAtoms(query ast.Atom) ([]ast.Atom, error)
 		return nil, err
 	}
 
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) < 2 {
 			continue
 		}
-		atoms = appendAtom(atoms, "recall_similar", types.MangleString(queryText), topK, types.MangleString(toString(f.Args[1])))
+		atoms.add("recall_similar", types.MangleString(queryText), topK, types.MangleString(toString(f.Args[1])))
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 func (v *VirtualStore) getQueryKnowledgeGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
@@ -963,14 +963,14 @@ func (v *VirtualStore) getQueryKnowledgeGraphAtoms(query ast.Atom) ([]ast.Atom, 
 		return nil, err
 	}
 
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) < 3 {
 			continue
 		}
-		atoms = appendAtom(atoms, "query_knowledge_graph", types.MangleString(entity), types.MangleString(toString(f.Args[1])), types.MangleString(toString(f.Args[2])))
+		atoms.add("query_knowledge_graph", types.MangleString(entity), types.MangleString(toString(f.Args[1])), types.MangleString(toString(f.Args[2])))
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 func (v *VirtualStore) getQueryActivationsAtoms(query ast.Atom) ([]ast.Atom, error) {
@@ -982,14 +982,14 @@ func (v *VirtualStore) getQueryActivationsAtoms(query ast.Atom) ([]ast.Atom, err
 		return nil, err
 	}
 
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) < 2 {
 			continue
 		}
-		atoms = appendAtom(atoms, "query_activations", f.Args...)
+		atoms.add("query_activations", f.Args...)
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 func (v *VirtualStore) getQueryTracesAtoms(query ast.Atom) ([]ast.Atom, error) {
@@ -1008,7 +1008,7 @@ func (v *VirtualStore) getQueryTracesAtoms(query ast.Atom) ([]ast.Atom, error) {
 		return nil, err
 	}
 
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) < 6 {
 			continue
@@ -1023,9 +1023,9 @@ func (v *VirtualStore) getQueryTracesAtoms(query ast.Atom) ([]ast.Atom, error) {
 				shardOut = shardRaw
 			}
 		}
-		atoms = appendAtom(atoms, "query_traces", shardOut, limit, traceID, success, duration)
+		atoms.add("query_traces", shardOut, limit, traceID, success, duration)
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 func (v *VirtualStore) getQueryTraceStatsAtoms(query ast.Atom) ([]ast.Atom, error) {
@@ -1039,7 +1039,7 @@ func (v *VirtualStore) getQueryTraceStatsAtoms(query ast.Atom) ([]ast.Atom, erro
 		return nil, err
 	}
 
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) < 4 {
 			continue
@@ -1048,9 +1048,9 @@ func (v *VirtualStore) getQueryTraceStatsAtoms(query ast.Atom) ([]ast.Atom, erro
 		if shardRaw != "" && strings.TrimPrefix(toString(shardOut), "/") == shardType {
 			shardOut = shardRaw
 		}
-		atoms = appendAtom(atoms, "query_trace_stats", shardOut, f.Args[1], f.Args[2], f.Args[3])
+		atoms.add("query_trace_stats", shardOut, f.Args[1], f.Args[2], f.Args[3])
 	}
-	return atoms, nil
+	return atoms.result()
 }
 
 // getStringContainsAtoms is commented out as we transitioned to native :string:contains.
@@ -1070,9 +1070,9 @@ func (v *VirtualStore) getStringContainsAtoms(query ast.Atom) ([]ast.Atom, error
 	if !strings.Contains(haystack, needle) {
 		return nil, nil
 	}
-	atoms := make([]ast.Atom, 0, 1)
-	atoms = appendAtom(atoms, "string_contains", haystack, needle)
-	return atoms, nil
+	atoms := newObservationAtoms(1)
+	atoms.add("string_contains", haystack, needle)
+	return atoms.result()
 }
 */
 
@@ -1146,13 +1146,33 @@ func queryArgInt(args []ast.BaseTerm, idx int) (int, bool) {
 	}
 }
 
-func appendAtom(atoms []ast.Atom, predicate string, args ...any) []ast.Atom {
-	atom, err := Fact{Predicate: predicate, Args: args}.ToAtom()
-	if err != nil {
-		logging.Get(logging.CategoryVirtualStore).Warn("Virtual predicate %s atom conversion failed: %v", predicate, err)
-		return atoms
+// observationAtoms publishes a batch only after all selected rows convert.
+type observationAtoms struct {
+	atoms []ast.Atom
+	err   error
+}
+
+func newObservationAtoms(capacity int) observationAtoms {
+	return observationAtoms{atoms: make([]ast.Atom, 0, capacity)}
+}
+
+func (b *observationAtoms) add(predicate string, args ...any) {
+	if b.err != nil {
+		return
 	}
-	return append(atoms, atom)
+	atom, err := (Fact{Predicate: predicate, Args: args}).ToAtom()
+	if err != nil {
+		b.err = fmt.Errorf("virtual predicate %s atom conversion: %w", predicate, err)
+		return
+	}
+	b.atoms = append(b.atoms, atom)
+}
+
+func (b *observationAtoms) result() ([]ast.Atom, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	return b.atoms, nil
 }
 
 func mangleNameOrUnknown(value string) MangleAtom {
@@ -1222,34 +1242,17 @@ func (v *VirtualStore) QueryStrategicKnowledge(category string) ([]Fact, error) 
 // - Category bound: returns strategic knowledge for that category
 // - Category unbound: returns all strategic knowledge
 func (v *VirtualStore) getQueryStrategicAtoms(query ast.Atom) ([]ast.Atom, error) {
-	// Check if first arg (category) is bound
-	_, category, ok := boundNameArg(query.Args, 0)
-
-	if ok {
-		// Category specified - query that specific category
-		facts, err := v.QueryStrategicKnowledge(category)
-		if err != nil {
-			return nil, err
-		}
-		atoms := make([]ast.Atom, 0, len(facts))
-		for _, f := range facts {
-			if len(f.Args) >= 3 {
-				atoms = appendAtom(atoms, "query_strategic", f.Args[0], f.Args[1], f.Args[2])
-			}
-		}
-		return atoms, nil
-	}
-
-	// No category - return all strategic knowledge
-	facts, err := v.QueryStrategicKnowledge("")
+	// An unbound category returns all strategic knowledge.
+	_, category, _ := boundNameArg(query.Args, 0)
+	facts, err := v.QueryStrategicKnowledge(category)
 	if err != nil {
 		return nil, err
 	}
-	atoms := make([]ast.Atom, 0, len(facts))
+	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) >= 3 {
-			atoms = appendAtom(atoms, "query_strategic", f.Args[0], f.Args[1], f.Args[2])
+			atoms.add("query_strategic", f.Args[0], f.Args[1], f.Args[2])
 		}
 	}
-	return atoms, nil
+	return atoms.result()
 }

@@ -5,7 +5,78 @@ import (
 	"testing"
 
 	"codenerd/internal/store"
+
+	"codeberg.org/TauCeti/mangle-go/ast"
 )
+
+func TestVirtualObservationUnrepresentableStrategicCategory(t *testing.T) {
+	db, err := store.NewLocalStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, category := range []string{"team/notes", "space category"} {
+		if err := db.StoreKnowledgeAtom("strategic/"+category, "marker", 0.9, "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kernel := setupMockKernel(t)
+	vs := NewVirtualStore(nil)
+	vs.SetLocalDB(db)
+	kernel.SetVirtualStore(vs)
+	kernel.AppendPolicy(`
+		Decl strategic_observed(Category) bound [/name].
+		Decl strategic_marker().
+		Decl strategic_absence().
+		strategic_observed(C) :- query_strategic(C, "marker", 90).
+		strategic_marker() :- query_strategic(_, "unrepresentable", 80).
+		strategic_absence() :- !strategic_marker().
+	`)
+	for _, query := range []string{"query_strategic(Category, Content, Confidence)", "strategic_observed"} {
+		if got := diffAssertSameSet(t, kernel, query); len(got) != 2 {
+			t.Fatalf("%s = %v; want both representable categories", query, got)
+		}
+	}
+	const badConcept = "strategic/team//other"
+	// The public writer accepts this text. Empty name components fail the
+	// actual AST constructor, whereas a space alone is accepted by it.
+	if err := db.StoreKnowledgeAtom(badConcept, "unrepresentable", 0.8, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	conversionFailure := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "query_strategic") &&
+			strings.Contains(err.Error(), "/team//other") && strings.Contains(err.Error(), "empty part")
+	}
+	if atoms, err := vs.Get(ast.NewQuery(ast.PredicateSym{Symbol: "query_strategic", Arity: 3})); len(atoms) != 0 || !conversionFailure(err) {
+		t.Errorf("VirtualStore.Get = %v, %v; want a conversion error and no partial atoms", atoms, err)
+	}
+	checkFailure := func(query string) {
+		t.Helper()
+		if rows, err := kernel.Query(query); len(rows) != 0 || !conversionFailure(err) {
+			t.Errorf("Query(%s) = %v, %v; want a conversion error and no rows", query, rows, err)
+		}
+		calls := 0
+		if err := kernel.QueryCallback(query, func(Fact) error { calls++; return nil }); calls != 0 || !conversionFailure(err) {
+			t.Errorf("QueryCallback(%s) = %d callbacks, %v; want a conversion error and no callbacks", query, calls, err)
+		}
+	}
+	checkFailure("query_strategic(Category, Content, Confidence)")
+	checkFailure("query_strategic")
+	if rows := diffAssertSameSet(t, kernel, `query_strategic(/team/notes, "marker", 90)`); len(rows) != 1 {
+		t.Errorf("bound query with a distinct valid prefix = %v; want marker", rows)
+	}
+	if err := kernel.Evaluate(); !conversionFailure(err) {
+		t.Errorf("Evaluate = %v; want a conversion error", err)
+	}
+	checkFailure("strategic_observed")
+	checkFailure("strategic_absence")
+	if n, err := db.DeleteKnowledgeAtomsByConcept(badConcept); n != 1 || err != nil {
+		t.Fatalf("repair fixture: removed %d, %v", n, err)
+	}
+	if rows, err := kernel.Query("strategic_observed"); len(rows) != 2 || err != nil {
+		t.Errorf("repaired evaluation = %v, %v; want both valid witness rows", rows, err)
+	}
+}
 
 func TestVirtualObservationUnreadableSQLiteRows(t *testing.T) {
 	tests := []struct {
