@@ -90,7 +90,7 @@ func TestMigrationChecksLiteralDatabasePath(t *testing.T) {
 	for version, path := range map[int]string{CurrentSchemaVersion: base, CurrentSchemaVersion - 1: target} {
 		fixture, err := sql.Open("sqlite3", storeFixtureSQLiteURI(path))
 		require.NoError(t, err)
-		require.NoError(t, SetSchemaVersion(fixture, version))
+		require.NoError(t, setSchemaVersion(fixture, version))
 		require.NoError(t, fixture.Close())
 	}
 
@@ -208,7 +208,7 @@ func TestCheckMigrationNeededKeepsOriginalJournalMode(t *testing.T) {
 	db, err := sql.Open("sqlite3", storeFixtureSQLiteURI(path))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	require.NoError(t, SetSchemaVersion(db, CurrentSchemaVersion))
+	require.NoError(t, setSchemaVersion(db, CurrentSchemaVersion))
 	var journal string
 	require.NoError(t, db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&journal))
 	require.Equal(t, "delete", journal)
@@ -230,7 +230,7 @@ func newOwnedSQLiteWALFixture(t *testing.T, physical string) *LocalStore {
 	var journal string
 	require.NoError(t, db.QueryRow("PRAGMA journal_mode").Scan(&journal))
 	require.Equal(t, "wal", journal)
-	require.NoError(t, SetSchemaVersion(db, CurrentSchemaVersion))
+	require.NoError(t, setSchemaVersion(db, CurrentSchemaVersion))
 	_, err = db.Exec("CREATE TABLE owned_wal_marker(value TEXT)")
 	require.NoError(t, err)
 	_, err = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")

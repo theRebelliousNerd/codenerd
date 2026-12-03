@@ -425,11 +425,6 @@ func inferSchemaVersion(db migrationDatabase) (int, error) {
 	return 1, nil
 }
 
-// SetSchemaVersion records a new schema version in the database.
-func SetSchemaVersion(db *sql.DB, version int) error {
-	return setSchemaVersion(db, version)
-}
-
 func setSchemaVersion(db migrationDatabase, version int) error {
 	logging.StoreDebug("Setting schema version to %d", version)
 
@@ -461,11 +456,6 @@ func setSchemaVersion(db migrationDatabase, version int) error {
 	return nil
 }
 
-// MigrateV1ToV2 adds the embedding column for vector search.
-func MigrateV1ToV2(db *sql.DB) error {
-	return migrateV1ToV2(db)
-}
-
 func migrateV1ToV2(db migrationDatabase) error {
 	timer := logging.StartTimer(logging.CategoryStore, "MigrateV1ToV2")
 	defer timer.Stop()
@@ -490,11 +480,6 @@ func migrateV1ToV2(db migrationDatabase) error {
 	return nil
 }
 
-// MigrateV2ToV3 creates the vec_index virtual table for sqlite-vec ANN search.
-func MigrateV2ToV3(db *sql.DB) error {
-	return migrateV2ToV3(db)
-}
-
 func migrateV2ToV3(db migrationDatabase) error {
 	timer := logging.StartTimer(logging.CategoryStore, "MigrateV2ToV3")
 	defer timer.Stop()
@@ -513,11 +498,6 @@ func migrateV2ToV3(db migrationDatabase) error {
 	// vec_index creation is now deferred to SetEmbeddingEngine dynamically
 	logging.Store("Skipping vec_index creation in migration; deferred to dynamic runtime creation")
 	return nil
-}
-
-// MigrateV3ToV4 adds the content_hash column for deduplication.
-func MigrateV3ToV4(db *sql.DB) error {
-	return migrateV3ToV4(db)
 }
 
 func migrateV3ToV4(db migrationDatabase) error {
