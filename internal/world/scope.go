@@ -379,9 +379,9 @@ func (s *FileScope) getSupportedExtensionsForLang(lang string) []string {
 	case "go":
 		return []string{".go"}
 	case "python":
-		return []string{".py", ".pyw"}
+		return []string{".py", ".pyw", ".pyi"}
 	case "typescript":
-		return []string{".ts", ".tsx"}
+		return []string{".ts", ".tsx", ".mts", ".cts"}
 	case "javascript":
 		return []string{".js", ".jsx", ".mjs", ".cjs"}
 	case "rust":

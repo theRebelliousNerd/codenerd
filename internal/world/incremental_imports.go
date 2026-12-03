@@ -32,8 +32,7 @@ func needsImportReplacement(root string, prior map[string]CacheEntry, facts []co
 		}
 	}
 	for _, p := range deleted {
-		switch filepath.Ext(p) {
-		case ".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".rs":
+		if DetectLanguage(p) != "" {
 			return true // The removed file's previous imports are unavailable.
 		}
 	}

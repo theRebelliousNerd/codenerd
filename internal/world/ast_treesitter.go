@@ -14,6 +14,7 @@ import (
 	"github.com/smacker/go-tree-sitter/javascript"
 	"github.com/smacker/go-tree-sitter/python"
 	"github.com/smacker/go-tree-sitter/rust"
+	"github.com/smacker/go-tree-sitter/typescript/tsx"
 	"github.com/smacker/go-tree-sitter/typescript/typescript"
 )
 
@@ -728,10 +729,21 @@ func (p *TreeSitterParser) extractJSSymbols(node *sitter.Node, path, content str
 
 // ParseTypeScript parses TypeScript code using tree-sitter
 func (p *TreeSitterParser) ParseTypeScript(path string, content []byte) ([]Fact, error) {
+	return p.parseTypeScript(path, path, content)
+}
+
+func typeScriptGrammar(path string) *sitter.Language {
+	if strings.EqualFold(filepath.Ext(path), ".tsx") {
+		return tsx.GetLanguage()
+	}
+	return typescript.GetLanguage()
+}
+
+func (p *TreeSitterParser) parseTypeScript(path, sourcePath string, content []byte) ([]Fact, error) {
 	start := time.Now()
 	logging.WorldDebug("TreeSitter: parsing TypeScript file: %s (%d bytes)", filepath.Base(path), len(content))
 
-	p.tsParser.SetLanguage(typescript.GetLanguage())
+	p.tsParser.SetLanguage(typeScriptGrammar(sourcePath))
 	tree, err := p.tsParser.ParseCtx(context.Background(), nil, content)
 	if err != nil {
 		logging.Get(logging.CategoryWorld).Error("TreeSitter: TypeScript parse failed: %s - %v", path, err)

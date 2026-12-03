@@ -305,7 +305,7 @@ func (idx *repoFileIndex) resolve(from, token, imp string) []string {
 	case strings.HasPrefix(token, "pkg:"):
 		return idx.resolveGoPackage(imp)
 	case strings.HasPrefix(token, "mod:"):
-		if strings.HasSuffix(from, ".py") {
+		if DetectLanguage(from) == "python" {
 			return idx.resolvePythonModule(from, imp)
 		}
 		return idx.resolveJSModule(from, imp)

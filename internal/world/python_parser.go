@@ -35,9 +35,9 @@ func (p *PythonCodeParser) Language() string {
 	return "py"
 }
 
-// SupportedExtensions returns [".py", ".pyw"].
+// SupportedExtensions returns [".py", ".pyw", ".pyi"].
 func (p *PythonCodeParser) SupportedExtensions() []string {
-	return []string{".py", ".pyw"}
+	return []string{".py", ".pyw", ".pyi"}
 }
 
 // Parse extracts CodeElements from Python source code.

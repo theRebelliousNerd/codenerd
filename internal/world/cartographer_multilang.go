@@ -17,7 +17,6 @@ import (
 	"github.com/smacker/go-tree-sitter/javascript"
 	"github.com/smacker/go-tree-sitter/python"
 	"github.com/smacker/go-tree-sitter/rust"
-	"github.com/smacker/go-tree-sitter/typescript/typescript"
 )
 
 // Deep (holographic) mapping for the non-Go languages.
@@ -39,11 +38,8 @@ func IsDeepMappablePath(path string) bool {
 }
 
 func deepMappableExt(ext string) bool {
-	switch strings.ToLower(ext) {
-	case ".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs":
-		return true
-	}
-	return compiledWorldLanguage("source" + ext)
+	path := "source" + ext
+	return DetectLanguage(path) != "" || compiledWorldLanguage(path)
 }
 
 // tsParserSet lazily holds one tree-sitter parser per language. Parsers are not
@@ -54,13 +50,17 @@ type tsParserSet struct {
 	parsers map[string]*sitter.Parser
 }
 
-func (s *tsParserSet) get(lang string) *sitter.Parser {
+func (s *tsParserSet) get(lang, path string) *sitter.Parser {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.parsers == nil {
 		s.parsers = make(map[string]*sitter.Parser, 4)
 	}
-	if p, ok := s.parsers[lang]; ok {
+	key := lang
+	if lang == "typescript" && strings.EqualFold(filepath.Ext(path), ".tsx") {
+		key = "tsx"
+	}
+	if p, ok := s.parsers[key]; ok {
 		return p
 	}
 	p := sitter.NewParser()
@@ -70,14 +70,14 @@ func (s *tsParserSet) get(lang string) *sitter.Parser {
 	case "javascript":
 		p.SetLanguage(javascript.GetLanguage())
 	case "typescript":
-		p.SetLanguage(typescript.GetLanguage())
+		p.SetLanguage(typeScriptGrammar(path))
 	case "rust":
 		p.SetLanguage(rust.GetLanguage())
 	default:
 		p.Close()
 		return nil
 	}
-	s.parsers[lang] = p
+	s.parsers[key] = p
 	return p
 }
 
@@ -101,7 +101,7 @@ func (c *Cartographer) mapNonGoFile(fsPath, factPath, lang string) ([]core.Fact,
 }
 
 func (c *Cartographer) mapNonGoSnapshot(fsPath, factPath, lang string, content []byte) ([]core.Fact, error) {
-	parser := c.parsers.get(lang)
+	parser := c.parsers.get(lang, fsPath)
 	if parser == nil {
 		return nil, nil
 	}

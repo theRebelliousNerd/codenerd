@@ -29,8 +29,11 @@
 # cleanup could remove it mid-question.
 extension_language(".go", /go).
 extension_language(".py", /python).
+extension_language(".pyi", /python).
 extension_language(".ts", /typescript).
 extension_language(".tsx", /typescript).
+extension_language(".mts", /typescript).
+extension_language(".cts", /typescript).
 extension_language(".js", /javascript).
 extension_language(".jsx", /javascript).
 extension_language(".mjs", /javascript).

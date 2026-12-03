@@ -4,13 +4,28 @@ import (
 	"codenerd/internal/core"
 	"codenerd/internal/world/codemodel"
 	"fmt"
+	"path/filepath"
+	"strings"
 )
 
 // mangleFastSymbolVersion versions the Mangle symbol_graph projection
 // independently of declaration-only languages and their deep cache.
 const mangleFastSymbolVersion = 1
 
+// scriptAliasFastVersion refreshes older scans that stored unknown topology
+// for these paths even when the file was too large to extract symbols.
+const scriptAliasFastVersion = 1
+
 func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".pyi", ".mjs", ".cjs", ".mts", ".cts":
+		return scriptAliasFastVersion
+	case ".tsx":
+		// The previous projection parsed TSX as plain TypeScript.
+		if s.config.MaxASTFileBytes <= 0 || size <= s.config.MaxASTFileBytes {
+			return scriptAliasFastVersion
+		}
+	}
 	if s.config.MaxASTFileBytes > 0 && size > s.config.MaxASTFileBytes {
 		return 0
 	}

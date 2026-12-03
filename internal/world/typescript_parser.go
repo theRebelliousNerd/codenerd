@@ -11,7 +11,6 @@ import (
 
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/javascript"
-	"github.com/smacker/go-tree-sitter/typescript/typescript"
 )
 
 // TypeScriptCodeParser implements CodeParser for TypeScript and JavaScript source files.
@@ -25,7 +24,6 @@ type TypeScriptCodeParser struct {
 // NewTypeScriptCodeParser creates a new TypeScript/JavaScript parser.
 func NewTypeScriptCodeParser(projectRoot string) *TypeScriptCodeParser {
 	tsParser := sitter.NewParser()
-	tsParser.SetLanguage(typescript.GetLanguage())
 	jsParser := sitter.NewParser()
 	jsParser.SetLanguage(javascript.GetLanguage())
 	return &TypeScriptCodeParser{
@@ -42,7 +40,7 @@ func (p *TypeScriptCodeParser) Language() string {
 
 // SupportedExtensions returns TypeScript and JavaScript extensions.
 func (p *TypeScriptCodeParser) SupportedExtensions() []string {
-	return []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+	return []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 }
 
 // Parse extracts CodeElements from TypeScript/JavaScript source code.
@@ -52,9 +50,10 @@ func (p *TypeScriptCodeParser) Parse(path string, content []byte) ([]CodeElement
 
 	// Choose parser based on extension
 	parser := p.tsParser
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".cjs" {
+	if DetectLanguage(path) == "javascript" {
 		parser = p.jsParser
+	} else {
+		parser.SetLanguage(typeScriptGrammar(path))
 	}
 
 	tree, err := parser.ParseCtx(context.Background(), nil, content)

@@ -106,10 +106,14 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			}
 
 			compiled := compiledWorldLanguage(canonical)
-			stampText := cachedFp
-			if compiled && strings.HasPrefix(cachedFp, compiledSymbolStamp) {
-				stampText = strings.TrimPrefix(cachedFp, compiledSymbolStamp)
-			} else if compiled {
+			projectionStamp := ""
+			if compiled {
+				projectionStamp = compiledSymbolStamp
+			} else if strings.EqualFold(filepath.Ext(canonical), ".tsx") {
+				projectionStamp = "tsx1|"
+			}
+			stampText, currentProjection := strings.CutPrefix(cachedFp, projectionStamp)
+			if !currentProjection {
 				stampText = ""
 			}
 			stored, _ := parseContentFingerprint(stampText)
@@ -124,10 +128,7 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				}
 				return
 			}
-			fp := formatContentFingerprint(cur, hash)
-			if compiled {
-				fp = compiledSymbolStamp + fp
-			}
+			fp := projectionStamp + formatContentFingerprint(cur, hash)
 			if len(cachedFacts) > 0 && !changed {
 				// Bytes match. A moved mtime still reuses the parse; write the
 				// new stamp so the next call can trust it without hashing.
@@ -172,7 +173,7 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 				}
 				return
 			}
-			if !compiled && len(deepFacts) == 0 {
+			if !compiled && len(deepFacts) == 0 && (projectionStamp == "" || len(cachedFacts) == 0) {
 				return
 			}
 

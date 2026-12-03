@@ -680,8 +680,8 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			if isTest {
 				cache.markTestSymbols(path)
 			}
-			if compiled || lang == "mangle" {
-				cache.markCompiledSymbols(path, s.fastSymbolProjectionVersion(path, info.Size()))
+			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 {
+				cache.markCompiledSymbols(path, version)
 			}
 
 			mu.Lock()

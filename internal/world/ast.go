@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -40,15 +39,15 @@ func (p *ASTParser) ParseAs(fsPath, factPath string) ([]types.Fact, error) {
 	var facts []types.Fact
 	var err error
 
-	switch {
-	case strings.HasSuffix(fsPath, ".go"):
+	switch lang := DetectLanguage(fsPath); lang {
+	case "go":
 		facts, err = p.parseGo(fsPath, factPath)
-	case strings.HasSuffix(fsPath, ".py"):
+	case "python":
 		facts, err = p.parsePython(fsPath, factPath)
-	case strings.HasSuffix(fsPath, ".rs"):
+	case "rust":
 		facts, err = p.parseRust(fsPath, factPath)
-	case strings.HasSuffix(fsPath, ".ts"), strings.HasSuffix(fsPath, ".js"), strings.HasSuffix(fsPath, ".tsx"), strings.HasSuffix(fsPath, ".jsx"):
-		facts, err = p.parseTypeScript(fsPath, factPath)
+	case "typescript", "javascript":
+		facts, err = p.parseTypeScript(fsPath, factPath, lang)
 	default:
 		logging.WorldDebug("Unsupported file type for AST parsing: %s", filepath.Ext(fsPath))
 		return nil, nil
@@ -140,7 +139,7 @@ func (p *ASTParser) parseRust(fsPath, factPath string) ([]types.Fact, error) {
 }
 
 // parseTypeScript implements tree-sitter-based parsing for TS/JS.
-func (p *ASTParser) parseTypeScript(fsPath, factPath string) ([]types.Fact, error) {
+func (p *ASTParser) parseTypeScript(fsPath, factPath, lang string) ([]types.Fact, error) {
 	content, err := os.ReadFile(fsPath)
 	if err != nil {
 		logging.Get(logging.CategoryWorld).Error("Failed to read TS/JS file: %s - %v", fsPath, err)
@@ -155,9 +154,9 @@ func (p *ASTParser) parseTypeScript(fsPath, factPath string) ([]types.Fact, erro
 	var parseErr error
 
 	// Determine if TypeScript or JavaScript
-	if strings.HasSuffix(fsPath, ".ts") || strings.HasSuffix(fsPath, ".tsx") {
+	if lang == "typescript" {
 		logging.WorldDebug("Attempting tree-sitter parsing for TypeScript: %s", filepath.Base(fsPath))
-		facts, parseErr = p.tsParser.ParseTypeScript(factPath, content)
+		facts, parseErr = p.tsParser.parseTypeScript(factPath, fsPath, content)
 	} else {
 		logging.WorldDebug("Attempting tree-sitter parsing for JavaScript: %s", filepath.Base(fsPath))
 		facts, parseErr = p.tsParser.ParseJavaScript(factPath, content)

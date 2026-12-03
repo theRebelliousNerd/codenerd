@@ -3,8 +3,8 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/world/codemodel"
 	"path/filepath"
-	"strings"
 	"time"
 
 	sitter "github.com/smacker/go-tree-sitter"
@@ -43,21 +43,20 @@ func (m *MultiLangDataFlowExtractor) Close() {
 
 // DetectLanguage determines the programming language from file extension.
 func DetectLanguage(path string) string {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".go":
-		return "go"
-	case ".py":
-		return "python"
-	case ".js", ".jsx", ".mjs", ".cjs":
-		return "javascript"
-	case ".ts", ".tsx":
-		return "typescript"
-	case ".rs":
-		return "rust"
+	switch lang := modelWorldLanguage(path); lang {
+	case codemodel.LangGo, codemodel.LangPython, codemodel.LangJavaScript, codemodel.LangTypeScript, codemodel.LangRust:
+		return lang
 	default:
 		return ""
 	}
+}
+
+func modelWorldLanguage(path string) string {
+	lang := codemodel.LanguageOf(path)
+	if lang == codemodel.LangTSX {
+		return codemodel.LangTypeScript
+	}
+	return lang
 }
 
 // ExtractDataFlow extracts data flow facts from a file based on its language.

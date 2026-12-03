@@ -6,7 +6,6 @@ import (
 	"codenerd/internal/tools"
 	"codenerd/internal/types"
 	"codenerd/internal/workspace"
-	"codenerd/internal/world/codemodel"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -540,8 +539,8 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			if isTest {
 				cache.markTestSymbols(path)
 			}
-			if compiled || lang == "mangle" {
-				cache.markCompiledSymbols(path, s.fastSymbolProjectionVersion(path, info.Size()))
+			if version := s.fastSymbolProjectionVersion(path, info.Size()); version != 0 {
+				cache.markCompiledSymbols(path, version)
 			}
 			shadow.record(decision, info.Size(), !cacheHit, bodyReads)
 			// OPTIMIZATION: Send to channel instead of locking mutex
@@ -621,26 +620,12 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 
 // detectLanguage determines the programming language from file extension and path.
 func detectLanguage(ext, path string) string {
-	if lang := codemodel.LanguageOf("source" + ext); codemodel.IsDeclarationOnlyLang(lang) {
+	if lang := modelWorldLanguage("source" + ext); lang != "" {
 		return lang
 	}
 	ext = strings.ToLower(ext)
 
 	langMap := map[string]string{
-		".go":     "go",
-		".mg":     "mangle",
-		".mangle": "mangle",
-		".dl":     "mangle",
-		".py":     "python",
-		".js":     "javascript",
-		".ts":     "typescript",
-		".tsx":    "typescript",
-		".jsx":    "javascript",
-
-		".kt":  "kotlin",
-		".php": "php",
-
-		".swift": "swift",
 		".scala": "scala",
 		".clj":   "clojure",
 		".ex":    "elixir",

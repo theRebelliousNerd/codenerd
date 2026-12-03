@@ -12,7 +12,6 @@ import (
 
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/javascript"
-	"github.com/smacker/go-tree-sitter/typescript/typescript"
 )
 
 // =========================================================================
@@ -58,7 +57,7 @@ func (m *MultiLangDataFlowExtractor) extractTypeScript(path string) ([]core.Fact
 		return nil, fmt.Errorf("failed to read file %s: %w", path, err)
 	}
 
-	m.tsParser.SetLanguage(typescript.GetLanguage())
+	m.tsParser.SetLanguage(typeScriptGrammar(path))
 	tree, err := m.tsParser.ParseCtx(context.Background(), nil, content)
 	if err != nil {
 		return nil, err
