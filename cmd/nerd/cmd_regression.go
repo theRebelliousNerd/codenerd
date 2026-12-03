@@ -150,6 +150,10 @@ var regressionListCmd = &cobra.Command{
 				fmt.Printf("%s  (unparseable: %v)\n", filepath.Base(path), err)
 				continue
 			}
+			if err := summary.ValidateRunRecord(); err != nil {
+				fmt.Printf("%s  (invalid record: %v)\n", filepath.Base(path), err)
+				continue
+			}
 			verdict := "PASS"
 			if !summary.OK() {
 				verdict = "FAIL"

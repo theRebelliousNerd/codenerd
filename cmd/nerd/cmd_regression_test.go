@@ -140,3 +140,42 @@ func TestRegressionRunCmd_ShouldPersistARunRecordListReadsBack(t *testing.T) {
 		t.Fatalf("regression list: %v", err)
 	}
 }
+
+func TestRegressionListCmd_OnlyCompleteRecordsHaveAVerdict(t *testing.T) {
+	ws := t.TempDir()
+	withWorkspace(t, ws)
+	dir := regression.RunsDir(ws)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct{ name, raw string }{
+		{"20251104-010203.json", `{"started_at":"2025-11-04T01:02:03Z","duration_ms":1,"total":1,"passed":1,"failed":0,"skipped":0,"results":[{"task_id":"ok","success":true,"exit_code":0,"duration_ms":1}]}`},
+		{"genuine-failure.json", `{"total":1,"passed":0,"failed":1,"skipped":0,"results":[{"task_id":"broken","success":false,"exit_code":3,"duration_ms":1}]}`},
+		{"empty.json", `{}`},
+		{"null.json", `null`},
+		{"missing-rows.json", `{"total":1,"passed":1}`},
+		{"wrong-count.json", `{"total":1,"passed":1,"failed":0,"skipped":0,"results":[{"task_id":"broken","success":false,"exit_code":3,"duration_ms":1}]}`},
+		{"contradictory-row.json", `{"total":1,"passed":1,"failed":0,"skipped":0,"results":[{"task_id":"interrupted","success":true,"timed_out":true,"exit_code":-1,"duration_ms":1}]}`},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, fixture.name), []byte(fixture.raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := captureStdout(t, func() error { return regressionListCmd.RunE(regressionListCmd, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"20251104-010203.json  PASS",
+		"genuine-failure.json  FAIL",
+		"empty.json  (invalid record:",
+		"null.json  (invalid record:",
+		"missing-rows.json  (invalid record:",
+		"wrong-count.json  (invalid record:",
+		"contradictory-row.json  (invalid record:",
+	} {
+		if !strings.Contains(out, expected) {
+			t.Errorf("missing %q in history:\n%s", expected, out)
+		}
+	}
+}

@@ -40,6 +40,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,6 +60,10 @@ const SupportedVersion = 1
 
 // defaultTaskTimeout bounds a task that declares no timeout_sec.
 const defaultTaskTimeout = 5 * time.Minute
+
+const maxTaskTimeoutSeconds = int64(math.MaxInt64) / int64(time.Second)
+
+var errTaskDeadline = errors.New("regression task deadline exceeded")
 
 // killGraceDelay bounds how long Wait may block on output pipes still held by
 // grandchildren after the shell has been killed.
@@ -176,6 +181,9 @@ func (b *Battery) Validate() error {
 		if task.TimeoutSec < 0 {
 			return fmt.Errorf("task %q has a negative timeout_sec (%d)", task.ID, task.TimeoutSec)
 		}
+		if int64(task.TimeoutSec) > maxTaskTimeoutSeconds {
+			return fmt.Errorf("task %q has an out-of-range timeout_sec (%d)", task.ID, task.TimeoutSec)
+		}
 	}
 	return nil
 }
@@ -267,9 +275,12 @@ func RunBatteryWithOptions(ctx context.Context, b *Battery, opts RunOptions) (Su
 		res := runTask(ctx, task, opts)
 		summary.Results = append(summary.Results, res)
 
-		if res.Success {
+		switch {
+		case res.Skipped:
+			log.Debug("regression: task %q skipped: %s", res.TaskID, res.Error)
+		case res.Success:
 			log.Debug("regression: task %q passed in %dms", res.TaskID, res.DurationMs)
-		} else {
+		default:
 			failed = true
 			log.Warn("regression: task %q failed (exit=%d timed_out=%v): %s",
 				res.TaskID, res.ExitCode, res.TimedOut, res.Error)
@@ -306,23 +317,30 @@ func runTask(ctx context.Context, task Task, opts RunOptions) Result {
 		return res
 	}
 
+	if int64(task.TimeoutSec) > maxTaskTimeoutSeconds {
+		res.Error = fmt.Sprintf("task %q has an out-of-range timeout_sec (%d)", task.ID, task.TimeoutSec)
+		res.DurationMs = time.Since(start).Milliseconds()
+		return res
+	}
 	timeout := time.Duration(task.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = defaultTaskTimeout
 	}
-	tctx, cancel := context.WithTimeout(ctx, timeout)
+	tctx, cancel := context.WithTimeoutCause(ctx, timeout, errTaskDeadline)
 	defer cancel()
 
 	out, exitCode, err := runShell(tctx, task.Command, opts)
 	res.Output = out
 	res.ExitCode = exitCode
-	res.TimedOut = tctx.Err() != nil && ctx.Err() == nil
+	res.TimedOut = exitCode < 0 && errors.Is(context.Cause(tctx), errTaskDeadline)
 
 	switch {
 	case res.TimedOut:
 		res.Error = fmt.Sprintf("timed out after %s", timeout)
-	case err != nil && exitCode < 0:
-		// The process could not be started at all (missing shell, bad workdir).
+	case exitCode < 0 && ctx.Err() != nil:
+		res.Skipped = true
+		res.Error = fmt.Sprintf("skipped: %v", ctx.Err())
+	case err != nil:
 		res.Error = err.Error()
 	default:
 		res.Error = evaluateExpectations(task, out, exitCode)
@@ -389,6 +407,18 @@ func runShell(ctx context.Context, command string, opts RunOptions) (string, int
 	// WaitDelay bounds that, force-closing the pipes shortly after the kill.
 	cmd.WaitDelay = killGraceDelay
 
+	// Windows Process.Kill terminates with exit code 1. Remember when
+	// CommandContext actually requested that termination so it cannot match
+	// an expected ordinary exit of 1.
+	cancelledProcess := false
+	if runtime.GOOS == "windows" {
+		stop := cmd.Cancel
+		cmd.Cancel = func() error {
+			err := stop()
+			cancelledProcess = err == nil
+			return err
+		}
+	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return string(out), 0, nil
@@ -398,7 +428,10 @@ func runShell(ctx context.Context, command string, opts RunOptions) (string, int
 	// legitimately expect one via expect_exit.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return string(out), exitErr.ExitCode(), nil
+		code := exitErr.ExitCode()
+		if code >= 0 && !(cancelledProcess && code == 1) {
+			return string(out), code, nil
+		}
 	}
 	return string(out), -1, fmt.Errorf("command failed (%s): %w", command, err)
 }

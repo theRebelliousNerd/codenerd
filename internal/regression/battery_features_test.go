@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -641,5 +642,71 @@ func TestConcurrentSaveRetainsEachRun(t *testing.T) {
 	}
 	if got, err := os.ReadFile(legacy); err != nil || string(got) != string(original) {
 		t.Errorf("old record changed: %s, %v", got, err)
+	}
+}
+
+func TestRunBattery_CancelledRunningTaskIsSkipped(t *testing.T) {
+	skipOnWindows(t)
+	ws := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	battery := &Battery{Tasks: []Task{
+		{ID: "running", Command: "printf started > marker; exec sleep 10", TimeoutSec: 15, ExpectExit: intPtr(-1)},
+		{ID: "after", Command: "echo must not run", TimeoutSec: 15},
+	}}
+	type outcome struct {
+		summary Summary
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		summary, err := RunBatteryWithOptions(ctx, battery, RunOptions{Workdir: ws})
+		done <- outcome{summary, err}
+	}()
+
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+watch:
+	for {
+		select {
+		case result := <-done:
+			t.Fatalf("fixture exited before cancellation: %+v", result)
+		case <-deadline.C:
+			t.Fatal("fixture did not start")
+		case <-ticker.C:
+			if raw, err := os.ReadFile(filepath.Join(ws, "marker")); err == nil && string(raw) == "started" {
+				cancel()
+				break watch
+			}
+		}
+	}
+	select {
+	case result := <-done:
+		s := result.summary
+		if result.err != nil || s.Passed != 0 || s.Failed != 0 || s.Skipped != 2 ||
+			len(s.Results) != 2 || s.Results[0].TimedOut || !strings.Contains(s.Results[0].Error, "context canceled") {
+			t.Fatalf("canceled running battery = %+v, err = %v", s, result.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled fixture did not finish")
+	}
+}
+
+func TestRunBattery_RejectsUnrepresentableTimeout(t *testing.T) {
+	skipOnWindows(t)
+	seconds := int64(math.MaxInt64)/int64(time.Second) + 1
+	if int64(int(seconds)) != seconds {
+		t.Skip("the native int cannot represent an overflowing seconds value")
+	}
+	battery := &Battery{Tasks: []Task{{ID: "overflow", Command: "echo should not run", TimeoutSec: int(seconds)}}}
+	if err := battery.Validate(); err == nil || !strings.Contains(err.Error(), "timeout_sec") {
+		t.Errorf("battery validation = %v, want timeout_sec diagnostic", err)
+	}
+	summary, err := RunBatteryWithOptions(t.Context(), battery, RunOptions{})
+	if err != nil || summary.Failed != 1 || len(summary.Results) != 1 ||
+		summary.Results[0].Output != "" || !strings.Contains(summary.Results[0].Error, "timeout_sec") {
+		t.Fatalf("battery with invalid timeout = %+v, %v", summary, err)
 	}
 }
