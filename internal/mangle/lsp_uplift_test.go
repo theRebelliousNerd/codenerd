@@ -15,7 +15,7 @@ import (
 func TestLSPCloseClearsIndex(t *testing.T) {
 	s := NewLSPServer(nil)
 	uri := "file:///test/close.mg"
-	s.OpenDocument(uri, "Decl widget(X).\nwidget(a) :- widget(b).\n", 1)
+	s.OpenDocument(uri, "Decl widget(X).\nwidget(/a) :- widget(/b).\n", 1)
 	if defs := s.GoToDefinition(uri, 2, 2); len(defs) == 0 {
 		t.Fatal("expected definition before close")
 	}
@@ -36,7 +36,7 @@ func TestLSPCloseClearsIndex(t *testing.T) {
 func TestLSPFindReferencesIsolated(t *testing.T) {
 	s := NewLSPServer(nil)
 	uri := "file:///test/refs.mg"
-	s.OpenDocument(uri, "Decl item(X).\nitem(a).\nitem(b) :- item(a).\n", 1)
+	s.OpenDocument(uri, "Decl item(X).\nitem(/a).\nitem(/b) :- item(/a).\n", 1)
 	first := s.FindReferences(uri, 3, 2, true)
 	second := s.FindReferences(uri, 3, 2, true)
 	if len(first) != len(second) {
@@ -53,7 +53,7 @@ func TestLSPFindReferencesIsolated(t *testing.T) {
 func TestLSPGettersCopy(t *testing.T) {
 	s := NewLSPServer(nil)
 	uri := "file:///test/copy.mg"
-	s.OpenDocument(uri, "Decl item(X).\nitem(a).\n", 1)
+	s.OpenDocument(uri, "Decl item(X).\nitem(/a).\n", 1)
 	defs := s.GetDefinitions("item")
 	if len(defs) == 0 {
 		t.Fatal("expected definitions")

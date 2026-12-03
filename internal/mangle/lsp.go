@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -28,7 +27,6 @@ type LSPServer struct {
 	definitions       map[string][]Definition // Definitions by symbol name
 	references        map[string][]Reference  // References by symbol name
 	diagnostics       map[string][]Diagnostic // Diagnostics by file URI
-	hover             map[string]string       // Hover documentation by symbol
 	shutdownRequested atomic.Bool             // Set by the exit notification
 }
 
@@ -38,16 +36,18 @@ type Document struct {
 	Version int
 	Content string
 	Lines   []string
+	symbols map[int][]lspOccurrence
 }
 
 // Definition represents where a symbol is defined.
 type Definition struct {
-	Symbol   string
-	FilePath string
-	Line     int
-	Column   int
-	Kind     SymbolKind
-	Arity    int
+	Symbol      string
+	FilePath    string
+	Line        int
+	Column      int
+	Kind        SymbolKind
+	Arity       int
+	declaration string
 }
 
 // Reference represents where a symbol is used.
@@ -57,6 +57,7 @@ type Reference struct {
 	Line     int
 	Column   int
 	Kind     ReferenceKind
+	arity    int
 }
 
 // Diagnostic represents a problem in the code.
@@ -109,21 +110,8 @@ func NewLSPServer(engine *Engine) *LSPServer {
 		definitions: make(map[string][]Definition),
 		references:  make(map[string][]Reference),
 		diagnostics: make(map[string][]Diagnostic),
-		hover:       make(map[string]string),
 	}
 }
-
-// Index patterns, compiled once: indexing runs on every keystroke.
-var (
-	lspPredicatePattern = regexp.MustCompile(`^(\w+)\s*\(`)
-	// Unanchored twin for scanning inside rule bodies: the anchored form
-	// can only match at position zero, so `head(X) :- body(X)` (with the
-	// usual space after :-) indexed zero body predicates.
-	lspBodyPredicatePattern = regexp.MustCompile(`(\w+)\s*\(`)
-	lspNameConstantPattern  = regexp.MustCompile(`/[\w_]+`)
-	lspRulePattern          = regexp.MustCompile(`^(\w+)\s*\([^)]*\)\s*:-`)
-	lspDeclPattern          = regexp.MustCompile(`^Decl\s+(\w+)\s*\(`)
-)
 
 // ============================================================================
 // Document Management
@@ -134,16 +122,20 @@ func (s *LSPServer) OpenDocument(uri string, content string, version int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	lines := strings.Split(content, "\n")
-	s.documents[uri] = &Document{
+	if s.documents[uri] != nil {
+		s.clearFileEntriesLocked(uriToPath(uri))
+	}
+	doc := &Document{
 		URI:     uri,
 		Version: version,
 		Content: content,
-		Lines:   lines,
+		Lines:   strings.Split(content, "\n"),
+		symbols: make(map[int][]lspOccurrence),
 	}
 
 	// Re-index on document open/change
-	s.indexDocumentLocked(uri, content)
+	s.documents[uri] = doc
+	s.indexDocumentLocked(doc)
 }
 
 // CloseDocument removes a document from the server.
@@ -157,66 +149,6 @@ func (s *LSPServer) CloseDocument(uri string) {
 // ============================================================================
 // Indexing
 // ============================================================================
-
-// indexDocumentLocked indexes a document's symbols (must hold lock).
-func (s *LSPServer) indexDocumentLocked(uri string, content string) {
-	filePath := uriToPath(uri)
-	s.clearFileEntriesLocked(filePath)
-
-	lines := strings.Split(content, "\n")
-
-	for lineNum, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		// Check for declaration
-		if matches := lspDeclPattern.FindStringSubmatch(line); len(matches) > 1 {
-			predName := matches[1]
-			s.addDefinition(predName, filePath, lineNum+1, 0, SymbolPredicate, countArity(line))
-			s.hover[predName] = fmt.Sprintf("**Predicate Declaration**\n\n`%s`", line)
-			continue
-		}
-
-		// Check for rule (has :-)
-		if matches := lspRulePattern.FindStringSubmatch(line); len(matches) > 1 {
-			predName := matches[1]
-			s.addDefinition(predName, filePath, lineNum+1, 0, SymbolRule, countArity(line))
-			s.addReference(predName, filePath, lineNum+1, 0, RefInHead)
-
-			// Extract body predicates
-			bodyStart := strings.Index(line, ":-")
-			if bodyStart > 0 {
-				body := line[bodyStart+2:]
-				for _, idx := range lspBodyPredicatePattern.FindAllStringSubmatchIndex(body, -1) {
-					if len(idx) >= 4 && idx[2] >= 0 {
-						s.addReference(body[idx[2]:idx[3]], filePath, lineNum+1, idx[2]+bodyStart+2, RefInBody)
-					}
-				}
-			}
-			continue
-		}
-
-		// Check for fact (predicate without :-)
-		if matches := lspPredicatePattern.FindStringSubmatch(line); len(matches) > 1 {
-			predName := matches[1]
-			if predName != "Decl" && predName != "fn" && predName != "let" && predName != "do" {
-				s.addReference(predName, filePath, lineNum+1, 0, RefInFact)
-			}
-		}
-
-		// Index all name constants
-		nameMatches := lspNameConstantPattern.FindAllStringIndex(line, -1)
-		for _, match := range nameMatches {
-			name := line[match[0]:match[1]]
-			s.addReference(name, filePath, lineNum+1, match[0], RefInFact)
-		}
-	}
-
-	// Run diagnostics
-	s.runDiagnosticsLocked(uri, content)
-}
 
 // clearFileEntriesLocked removes all entries for a file.
 func (s *LSPServer) clearFileEntriesLocked(filePath string) {
@@ -254,25 +186,27 @@ func (s *LSPServer) clearFileEntriesLocked(filePath string) {
 	delete(s.diagnostics, pathToURI(filePath))
 }
 
-func (s *LSPServer) addDefinition(symbol, filePath string, line, col int, kind SymbolKind, arity int) {
+func (s *LSPServer) addDefinition(symbol, filePath string, line, col int, kind SymbolKind, arity int, declaration string) {
 	def := Definition{
-		Symbol:   symbol,
-		FilePath: filePath,
-		Line:     line,
-		Column:   col,
-		Kind:     kind,
-		Arity:    arity,
+		Symbol:      symbol,
+		FilePath:    filePath,
+		Line:        line,
+		Column:      col,
+		Kind:        kind,
+		Arity:       arity,
+		declaration: declaration,
 	}
 	s.definitions[symbol] = append(s.definitions[symbol], def)
 }
 
-func (s *LSPServer) addReference(symbol, filePath string, line, col int, kind ReferenceKind) {
+func (s *LSPServer) addReference(symbol, filePath string, line, col, arity int, kind ReferenceKind) {
 	ref := Reference{
 		Symbol:   symbol,
 		FilePath: filePath,
 		Line:     line,
 		Column:   col,
 		Kind:     kind,
+		arity:    arity,
 	}
 	s.references[symbol] = append(s.references[symbol], ref)
 }
@@ -383,13 +317,12 @@ func (s *LSPServer) GoToDefinition(uri string, line, col int) []Definition {
 		return nil
 	}
 
-	// Get the word at the position
-	symbol := getWordAtPosition(doc.Lines[line-1], col)
-	if symbol == "" {
+	pos, ok := doc.symbolAt(line, col)
+	if !ok {
 		return nil
 	}
 
-	return append([]Definition(nil), s.definitions[symbol]...)
+	return s.definitionsAtLocked(pos)
 }
 
 // ============================================================================
@@ -406,15 +339,17 @@ func (s *LSPServer) FindReferences(uri string, line, col int, includeDeclaration
 		return nil
 	}
 
-	symbol := getWordAtPosition(doc.Lines[line-1], col)
-	if symbol == "" {
+	pos, ok := doc.symbolAt(line, col)
+	if !ok {
 		return nil
 	}
 
-	refs := append([]Reference(nil), s.references[symbol]...)
+	refs := s.referencesAtLocked(pos)
 	if includeDeclaration {
-		// Add definition locations as references
-		for _, def := range s.definitions[symbol] {
+		for _, def := range s.definitionsAtLocked(pos) {
+			if def.Kind == SymbolRule {
+				continue // Rule heads are already references.
+			}
 			refs = append(refs, Reference{
 				Symbol:   def.Symbol,
 				FilePath: def.FilePath,
@@ -426,6 +361,27 @@ func (s *LSPServer) FindReferences(uri string, line, col int, includeDeclaration
 	}
 
 	return refs
+}
+
+// ============================================================================
+func (s *LSPServer) definitionsAtLocked(pos lspOccurrence) []Definition {
+	var out []Definition
+	for _, def := range s.definitions[pos.symbol] {
+		if def.Arity == pos.arity {
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
+func (s *LSPServer) referencesAtLocked(pos lspOccurrence) []Reference {
+	var out []Reference
+	for _, ref := range s.references[pos.symbol] {
+		if ref.arity == pos.arity {
+			out = append(out, ref)
+		}
+	}
+	return out
 }
 
 // ============================================================================
@@ -442,18 +398,18 @@ func (s *LSPServer) GetHover(uri string, line, col int) string {
 		return ""
 	}
 
-	symbol := getWordAtPosition(doc.Lines[line-1], col)
-	if symbol == "" {
+	pos, ok := doc.symbolAt(line, col)
+	if !ok {
 		return ""
 	}
 
-	// Check for predefined hover
-	if hover, ok := s.hover[symbol]; ok {
-		return hover
+	symbol := pos.symbol
+	defs := s.definitionsAtLocked(pos)
+	for _, def := range defs {
+		if def.declaration != "" {
+			return fmt.Sprintf("**Predicate Declaration**\n\n```mangle\n%s\n```", def.declaration)
+		}
 	}
-
-	// Generate hover from definitions
-	defs := s.definitions[symbol]
 	if len(defs) == 0 {
 		// Check if it's a name constant
 		if strings.HasPrefix(symbol, "/") {
@@ -478,7 +434,7 @@ func (s *LSPServer) GetHover(uri string, line, col int) string {
 	}
 
 	// Add reference count
-	refs := s.references[symbol]
+	refs := s.referencesAtLocked(pos)
 	sb.WriteString(fmt.Sprintf("\n%d references\n", len(refs)))
 
 	return sb.String()
@@ -878,7 +834,7 @@ func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 				"uri": pathToURI(defs[0].FilePath),
 				"range": map[string]any{
 					"start": map[string]int{"line": defs[0].Line - 1, "character": defs[0].Column},
-					"end":   map[string]int{"line": defs[0].Line - 1, "character": defs[0].Column},
+					"end":   map[string]int{"line": defs[0].Line - 1, "character": defs[0].Column + len(defs[0].Symbol)},
 				},
 			},
 		}
@@ -950,25 +906,6 @@ func pathToURI(path string) string {
 	return "file://" + path
 }
 
-func getWordAtPosition(line string, col int) string {
-	if col < 0 || col > len(line) {
-		return ""
-	}
-
-	// Find word boundaries
-	start := col
-	for start > 0 && isWordChar(line[start-1]) {
-		start--
-	}
-
-	end := col
-	for end < len(line) && isWordChar(line[end]) {
-		end++
-	}
-
-	return line[start:end]
-}
-
 func getWordPrefixAtPosition(line string, col int) string {
 	if col < 0 || col > len(line) {
 		return ""
@@ -985,35 +922,4 @@ func getWordPrefixAtPosition(line string, col int) string {
 func isWordChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
 		(c >= '0' && c <= '9') || c == '_' || c == '/' || c == ':'
-}
-
-// countArity counts the arguments of the first atom on a line by locating
-// its argument list and delegating to the shared top-level counter, so the
-// LSP can never disagree with schema validation about arity.
-func countArity(line string) int {
-	parenStart := strings.Index(line, "(")
-	if parenStart < 0 {
-		return 0
-	}
-	depth, inQuote := 0, false
-	for i := parenStart; i < len(line); i++ {
-		c := line[i]
-		if c == '"' {
-			inQuote = !inQuote
-			continue
-		}
-		if inQuote {
-			continue
-		}
-		if c == '(' {
-			depth++
-		} else if c == ')' {
-			depth--
-			if depth == 0 {
-				return countTopLevelArgs(line[parenStart+1 : i])
-			}
-		}
-	}
-	// Unbalanced line: count what is there rather than failing.
-	return countTopLevelArgs(line[parenStart+1:])
 }

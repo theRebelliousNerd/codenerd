@@ -34,9 +34,6 @@ func TestNewLSPServer(t *testing.T) {
 		t.Error("Expected diagnostics map to be initialized")
 	}
 
-	if server.hover == nil {
-		t.Error("Expected hover map to be initialized")
-	}
 }
 
 func TestLSPServer_OpenCloseDocument(t *testing.T) {
@@ -92,7 +89,6 @@ func TestLSPServer_OpenCloseDocument(t *testing.T) {
 // TODO: Add Negative Test - OpenDocument with empty string content and empty URI.
 // TODO: Add Boundary Test - Symbol extraction involving multibyte UTF-8 characters and emojis.
 // TODO: Add Boundary Test - Extreme line lengths (e.g., 500,000 chars) to check for ReDoS in indexDocumentLocked.
-// TODO: Add Boundary Test - Deeply nested and unbalanced parentheses in countArity.
 // TODO: Add State Conflict Test - Calling GetDiagnostics on a URI immediately after CloseDocument is called.
 // TODO: Add State Conflict Test - Out-of-order version numbers in OpenDocument to ensure stale data doesn't overwrite new data.
 // TODO: Add Concurrency Test - 100+ goroutines reading (FindReferences) while writing (OpenDocument) to trigger race conditions.
