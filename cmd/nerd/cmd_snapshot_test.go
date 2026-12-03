@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"codenerd/internal/mangle"
+	"codenerd/internal/persist/factsnap"
 	"codenerd/internal/persist/snapshot"
 	"codenerd/internal/types"
 )
@@ -217,9 +218,16 @@ func TestSnapshotMangleWriterReloadsExactScalarTypes(t *testing.T) {
 		{Predicate: "scalar", Args: []any{"duration", duration}},
 		{Predicate: "scalar", Args: []any{"duration text", duration.String()}},
 	}
-	path := filepath.Join(t.TempDir(), "imported.mg")
-	if err := writeFactsAsMangle(path, "fixture.snapshot", facts); err != nil {
+	root := useTempWorkspace(t)
+	if _, err := snapshot.Export(root, "scalars", facts, factsnap.CodecZstd); err != nil {
 		t.Fatal(err)
+	}
+	path := filepath.Join(root, "imported.mg")
+	snapshotToMangle = path
+	if output, err := captureStdout(t, func() error {
+		return runSnapshotImport(snapshotImportCmd, []string{"scalars"})
+	}); err != nil {
+		t.Fatalf("import scalar archive: %v (%s)", err, output)
 	}
 	engine, err := mangle.NewEngine(mangle.DefaultConfig(), nil)
 	if err != nil {
