@@ -64,7 +64,7 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 
 func parseCompiled(path, src string) *File {
 	src = Normalize(src)
-	f := &File{Path: path, Language: LanguageOf(path), Source: src}
+	f := newFile(path, LanguageOf(path), src)
 	grammar, classify := compiledGrammar(f.Language)
 	parser := sitter.NewParser()
 	defer parser.Close()

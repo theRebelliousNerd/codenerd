@@ -355,7 +355,7 @@ func isMangleIdentByte(b byte) bool {
 // shown would silently name a different rule after the next edit.
 func ParseMangle(path, src string) *File {
 	src = Normalize(src)
-	f := &File{Path: path, Language: LangMangle, Source: src}
+	f := newFile(path, LangMangle, src)
 	if _, err := mangle.ParseUnit(strings.NewReader(src)); err != nil {
 		f.Err = err
 		f.Errors = append(f.Errors, SyntaxError{Line: 1, Column: 1, Msg: err.Error()})

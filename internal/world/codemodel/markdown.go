@@ -254,7 +254,8 @@ func mdParagraphLine(line string) bool {
 // always parses: every text is a document.
 func ParseMarkdown(path, src string) *File {
 	src = Normalize(src)
-	f := &File{Path: path, Language: LangMarkdown, Source: src, Parsed: true}
+	f := newFile(path, LangMarkdown, src)
+	f.Parsed = true
 	s := scanMarkdown(src)
 	n := len(s.lines)
 	if n == 0 {

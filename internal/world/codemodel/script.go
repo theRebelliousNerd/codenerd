@@ -143,8 +143,10 @@ func ParseScript(path, src string) *File {
 	lang := LanguageOf(path)
 	if !IsScriptLang(lang) {
 		err := fmt.Errorf("%s is not a supported script path", path)
-		return &File{Path: path, Language: lang, Source: Normalize(src), Err: err,
-			Errors: []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}}
+		f := newFile(path, lang, Normalize(src))
+		f.Err = err
+		f.Errors = []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}
+		return f
 	}
 	return parseScriptAt(path, path, "", src)
 }
@@ -152,13 +154,9 @@ func ParseScript(path, src string) *File {
 func parseScriptAt(path, absPath, root, src string) *File {
 	src = Normalize(src)
 	lang := LanguageOf(path)
-	f := &File{
-		Path:     path,
-		Language: lang,
-		Package:  scriptModuleName(path),
-		Source:   src,
-		Idents:   map[string]int{},
-	}
+	f := newFile(path, lang, src)
+	f.Package = scriptModuleName(path)
+	f.Idents = map[string]int{}
 	parser := sitter.NewParser()
 	defer parser.Close()
 	parser.SetLanguage(scriptGrammar(path))

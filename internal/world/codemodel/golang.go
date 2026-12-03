@@ -39,7 +39,7 @@ func ParseGo(path, src string) *File {
 // source with its broken regions blanked; its positions are the file's.
 func ParseGoAST(path, src string) (*File, *token.FileSet, *ast.File) {
 	src = Normalize(src)
-	f := &File{Path: path, Language: LangGo, Source: src}
+	f := newFile(path, LangGo, src)
 
 	masked := src
 	var regions []Element

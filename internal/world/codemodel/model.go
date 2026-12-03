@@ -246,7 +246,8 @@ func (imp Import) LocalName() string {
 	return GuessPackageName(imp.Path)
 }
 
-// File is a parsed source file.
+// File is a parsed source file. The line index is immutable after parsing;
+// read-only line lookups and value copies can share it.
 type File struct {
 	Path     string
 	Language string
@@ -401,20 +402,16 @@ func (f *File) Text(e *Element) string {
 
 // LineText returns whole lines lo..hi (1-based, inclusive) of the source.
 func (f *File) LineText(lo, hi int) string {
-	f.ensureLines()
-	if lo < 1 {
-		lo = 1
-	}
-	if hi > len(f.lineStarts) {
-		hi = len(f.lineStarts)
-	}
-	if lo > hi {
+	lo = max(lo, 1)
+	count := f.LineCount()
+	hi = min(hi, count)
+	if lo > hi || f.Source == "" {
 		return ""
 	}
-	start := f.lineStarts[lo-1]
+	start := f.LineStart(lo)
 	end := len(f.Source)
-	if hi < len(f.lineStarts) {
-		end = f.lineStarts[hi] - 1
+	if hi < count {
+		end = f.LineStart(hi+1) - 1
 	}
 	return strings.TrimSuffix(f.Source[start:end], "\n")
 }
@@ -445,38 +442,59 @@ func numberedText(text string, lo, hi int) string {
 
 // LineCount is the number of lines in the file.
 func (f *File) LineCount() int {
-	f.ensureLines()
-	return len(f.lineStarts)
+	if len(f.lineStarts) != 0 {
+		return len(f.lineStarts)
+	}
+	// A File literal has no parser-built index. Read its source without
+	// mutating the file or allocating an index for every lookup.
+	return 1 + strings.Count(strings.TrimSuffix(f.Source, "\n"), "\n")
 }
 
 // LineOf returns the 1-based line holding byte offset off.
 func (f *File) LineOf(off int) int {
-	f.ensureLines()
-	return sort.Search(len(f.lineStarts), func(i int) bool { return f.lineStarts[i] > off })
+	if len(f.lineStarts) != 0 {
+		return sort.Search(len(f.lineStarts), func(i int) bool { return f.lineStarts[i] > off })
+	}
+	if off < 0 {
+		return 0
+	}
+	src := strings.TrimSuffix(f.Source, "\n")
+	return 1 + strings.Count(src[:min(off, len(src))], "\n")
 }
 
 // LineStart returns the offset of the first byte of line n (1-based).
 func (f *File) LineStart(n int) int {
-	f.ensureLines()
 	if n < 1 {
 		return 0
 	}
-	if n > len(f.lineStarts) {
-		return len(f.Source)
+	if len(f.lineStarts) != 0 {
+		if n > len(f.lineStarts) {
+			return len(f.Source)
+		}
+		return f.lineStarts[n-1]
 	}
-	return f.lineStarts[n-1]
+	start := 0
+	for line := 1; line < n; line++ {
+		next := strings.IndexByte(f.Source[start:], '\n')
+		if next < 0 {
+			return len(f.Source)
+		}
+		start += next + 1
+	}
+	return start
 }
 
-func (f *File) ensureLines() {
-	if f.lineStarts != nil {
-		return
-	}
-	f.lineStarts = []int{0}
-	for i := 0; i < len(f.Source); i++ {
-		if f.Source[i] == '\n' && i+1 < len(f.Source) {
-			f.lineStarts = append(f.lineStarts, i+1)
+func newFile(path, language, source string) *File {
+	// Offsets name byte positions in the normalized source. A final LF
+	// terminates the last line instead of creating an extra empty one.
+	body := strings.TrimSuffix(source, "\n")
+	starts := make([]int, 1, strings.Count(body, "\n")+1)
+	for offset := 0; offset < len(body); offset++ {
+		if body[offset] == '\n' {
+			starts = append(starts, offset+1)
 		}
 	}
+	return &File{Path: path, Language: language, Source: source, lineStarts: starts}
 }
 
 // Element returns the element with exactly this key, or nil.
