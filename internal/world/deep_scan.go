@@ -109,9 +109,6 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			lang := codemodel.LanguageOf(canonical)
 			compiled := codemodel.IsDeclarationOnlyLang(lang)
 			_, projectionStamp := versionedSymbolProjection(lang)
-			if lang == codemodel.LangTypeScript || lang == codemodel.LangTSX {
-				projectionStamp = typeScriptDeepProjectionStamp
-			}
 			stampText, currentProjection := strings.CutPrefix(cachedFp, projectionStamp)
 			if !currentProjection {
 				stampText = ""

@@ -45,9 +45,6 @@ func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
 	if tooLarge {
 		return 0
 	}
-	if lang == codemodel.LangTypeScript || lang == codemodel.LangTSX {
-		return typeScriptSignatureFastVersion
-	}
 	if lang == codemodel.LangMangle {
 		return mangleFastSymbolVersion
 	}

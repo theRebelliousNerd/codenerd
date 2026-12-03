@@ -731,7 +731,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	if deepErr != nil {
 		return nil, deepErr
 	}
-	retired, stale, corruptDeep, err := staleVersionedDepths(db, root, prevEntries, changed, deleted, updates)
+	retired, stale, corruptDeep, err := staleNonGoDepths(db, root, changed, deleted, updates)
 	if err != nil {
 		return nil, err
 	}

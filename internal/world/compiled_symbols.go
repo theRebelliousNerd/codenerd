@@ -21,8 +21,11 @@ var cppSymbolStamp = "codemodel" + strconv.Itoa(cppSymbolVersion) + "|"
 // Fast manifest versions and deep fingerprint prefixes describe the same
 // projection. Bump only the language whose emitted facts changed.
 func versionedSymbolProjection(lang string) (int, string) {
-	if lang == codemodel.LangPython {
+	switch lang {
+	case codemodel.LangPython:
 		return pythonRecoveryFastVersion, pythonRecoveryDeepProjectionStamp
+	case codemodel.LangTypeScript, codemodel.LangTSX:
+		return typeScriptSignatureFastVersion, typeScriptDeepProjectionStamp
 	}
 	if lang == codemodel.LangCPP {
 		return cppSymbolVersion, cppSymbolStamp
@@ -99,40 +102,45 @@ func hashObservedBytes(content []byte) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// staleVersionedDepths retires prior deep ranges on declaration projection
-// changes, byte changes, or removal. Fast refresh measures the fast projection.
-func staleVersionedDepths(db *store.LocalStore, root string, prior map[string]CacheEntry, changed, deleted []string, updates []store.FileUpdates) ([]string, []core.Fact, bool, error) {
+// staleNonGoDepths retires deep evidence superseded by a fast scan. A
+// non-Go fast refresh does not remap these files deeply. Go has a separate
+// package-level dependency path through prepareSiblingCallRows.
+func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []string, updates []store.FileUpdates) ([]string, []core.Fact, bool, error) {
 	if db == nil || (len(changed) == 0 && len(deleted) == 0) {
 		return nil, nil, false, nil
 	}
-	hashes := make(map[string]string)
+	hashes := make(map[string]string, len(updates))
 	for _, update := range updates {
-		if version, _ := versionedSymbolProjection(codemodel.LanguageOf(update.Meta.Path)); version != 0 {
-			hashes[update.Meta.Path] = update.Meta.Hash
-		}
+		hashes[update.Meta.Path] = update.Meta.Hash
 	}
 	var paths []string
 	var facts []core.Fact
 	corrupt := false
 	for _, path := range append(append([]string(nil), changed...), deleted...) {
-		version, stamp := versionedSymbolProjection(codemodel.LanguageOf(path))
-		if version == 0 {
+		lang := codemodel.LanguageOf(path)
+		if lang == codemodel.LangGo || !IsDeepMappablePath(path) {
 			continue
 		}
 		canonical := canonicalScanPath(root, path)
-		previous := prior[path]
-		fresh := hashes[canonical]
-		sameContent := fresh != "" && previous.Hash == fresh
-		if sameContent && previous.CompiledSymbolVersion == version {
-			continue
-		}
 		old, fingerprint, err := db.LoadWorldFactsForFile(canonical, "deep")
 		if errors.Is(err, store.ErrCorruptWorldCache) {
 			corrupt = true
 		} else if err != nil {
 			return nil, nil, false, err
-		} else if len(old) == 0 || (sameContent && strings.HasPrefix(fingerprint, stamp)) {
-			continue
+		} else {
+			if len(old) == 0 {
+				continue
+			}
+			// The previous fast manifest is not evidence of what the deep
+			// mapper saw. Only a matching, current deep fingerprint proves
+			// these rows describe the observed bytes.
+			_, projection := versionedSymbolProjection(lang)
+			stamp, current := strings.CutPrefix(fingerprint, projection)
+			if current {
+				if deep, ok := parseContentFingerprint(stamp); ok && deep.hash == hashes[canonical] {
+					continue
+				}
+			}
 		}
 		paths = append(paths, canonical)
 		for _, input := range old {
