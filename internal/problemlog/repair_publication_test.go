@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,18 +167,14 @@ func TestRepairLedger_UnwritablePublicationLeavesTheLastVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Dir(path)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Skipf("cannot simulate native directory write denial: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			t.Error(err)
-		}
-	})
+	restore := denyLedgerDirectoryCreate(t, dir)
 	probe, err := os.CreateTemp(dir, "permission-control-*")
 	if err == nil {
 		probe.Close()
 		os.Remove(probe.Name())
+		if runtime.GOOS == "windows" {
+			t.Fatal("Windows fixture ACL did not deny file creation")
+		}
 		t.Skip("fixture process can still create files in the directory")
 	}
 	if !errors.Is(err, os.ErrPermission) {
@@ -186,8 +184,12 @@ func TestRepairLedger_UnwritablePublicationLeavesTheLastVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := l.EndJob("job", RepairFailed, "fixture", now); !errors.Is(err, os.ErrPermission) || n != 0 {
-		t.Errorf("unwritable EndJob = %d, %v, want zero and permission denial", n, err)
+	t.Logf("native temporary-file creation denied: %v", err)
+	if n, err := l.EndJob("job", RepairFailed, "fixture", now); !errors.Is(err, os.ErrPermission) ||
+		n != 0 || !strings.Contains(err.Error(), "create temp file beside ") {
+		t.Fatalf("unwritable EndJob = %d, %v, want zero and permission denial at staging create", n, err)
+	} else {
+		t.Logf("ledger staging creation denied: %v", err)
 	}
 	if a, _ := l.Get("control"); a.Status != RepairBeingFixed || a.Failures != 0 {
 		t.Errorf("uncommitted failure visible: %+v", a)
@@ -199,15 +201,20 @@ func TestRepairLedger_UnwritablePublicationLeavesTheLastVersion(t *testing.T) {
 	if _, err := LoadRepairLedger(path, now); err != nil {
 		t.Errorf("read-only load without startup work failed: %v", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := restore(); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := l.EndJob("job", RepairFailed, "fixture", now); err != nil || n != 1 {
 		t.Fatalf("repeat after restoring write access = %d, %v", n, err)
 	}
-	if a, _ := l.Get("control"); a.Failures != 1 {
-		t.Errorf("previous failed write advanced failures: %+v", a)
+	reopened, err := LoadRepairLedger(path, now)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if a, _ := reopened.Get("control"); a.Status != RepairFailed || a.Failures != 1 {
+		t.Errorf("reopened attempt after restoring writes = %+v, want one committed failure", a)
+	}
+	t.Log("explicit retry after restoring directory access committed exactly one failure")
 }
 
 func TestRepairLedger_BadDiskStateDoesNotReplaceCommittedMemory(t *testing.T) {
