@@ -19,7 +19,7 @@ func TestKotlinWorldScanRetiresStaleSourceRanges(t *testing.T) {
 	root := t.TempDir()
 	const path = "src/Worker.kt"
 	const script = "build.kts"
-	const source = "package sample\n\ninterface Reader { fun read(): String fun count(): Int }\nclass Worker {\n    fun oldName() = 17\n}\n"
+	const source = "package sample\n\ninterface Reader { fun read(): kotlin.String fun count(): Int }\nclass Worker {\n    fun oldName() = 17\n}\n"
 	const oldRef = path + ":Worker.oldName"
 	const interfaceRef = path + ":Reader.count"
 	writeWorkspaceFile(t, root, path, source)
@@ -56,7 +56,7 @@ func TestKotlinWorldScanRetiresStaleSourceRanges(t *testing.T) {
 	// index the adjacent declarations. A migration must run on equal bytes.
 	abs := physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(path)))
 	cache := NewFileCache(root)
-	cache.markCompiledSymbols(abs, compiledSymbolVersion-1)
+	cache.markCompiledSymbols(abs, compiledSymbolVersion)
 	require.NoError(t, cache.Save())
 	reindexed, err := scanner.Refresh(ctx, root, db, kernel, opts)
 	require.NoError(t, err)

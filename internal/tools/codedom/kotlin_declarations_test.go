@@ -74,7 +74,7 @@ fun Int.label(): String = toString()
 
 func TestKotlinCompactInterfaceThroughRegisteredTools(t *testing.T) {
 	const path = "src/Reader.kt"
-	const header = "interface Reader { fun read(): String fun count(): Int}"
+	const header = "interface Reader { fun read(): List<String> fun count(): Int}"
 	const bad = "src/Broken.kt"
 	reg, _ := structWorkspace(t, map[string]string{
 		path: "package sample\r\n// café\r\n" + header + "\r\n",
@@ -92,6 +92,9 @@ func TestKotlinCompactInterfaceThroughRegisteredTools(t *testing.T) {
 	found := run(t, reg, "find_symbol", map[string]any{"name": "count", "path": path})
 	if !strings.Contains(found, path+":Reader.count") {
 		t.Fatalf("count was missing from the workspace index: %s", found)
+	}
+	if out := run(t, reg, "get_element", map[string]any{"ref": path + ":Reader.read"}); !strings.HasSuffix(out, "3  fun read(): List<String>\n") {
+		t.Fatalf("the generic method lost its original text: %s", out)
 	}
 	if out := run(t, reg, "get_elements", map[string]any{"path": bad}); !strings.Contains(out, "syntax_error") {
 		t.Fatalf("a separate error was lost: %s", out)

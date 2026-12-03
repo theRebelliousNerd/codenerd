@@ -124,6 +124,37 @@ func TestKotlinCompactInterfaceDoesNotHideOtherErrors(t *testing.T) {
 	}
 }
 
+func TestKotlinAdjacentMethodsRetainQualifiedAndGenericReturnTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name, authoring string
+		methods         map[string]string
+	}{
+		{"qualified", "interface Reader { fun read(): kotlin.String fun count(): Int }",
+			map[string]string{"Reader.read": "fun read(): kotlin.String", "Reader.count": "fun count(): Int"}},
+		{"generic", "interface Reader<T> { fun read(): List<T>  fun again(): List<T> }",
+			map[string]string{"Reader.read": "fun read(): List<T>", "Reader.again": "fun again(): List<T>"}},
+		{"nested owners", "class Outer {\n  interface Reader { fun read(): List<String> fun count(): Int }\n}",
+			map[string]string{"Outer.Reader.read": "fun read(): List<String>", "Outer.Reader.count": "fun count(): Int"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "package reader\n// café\n" + tc.authoring + "\n"
+			f, ok := Parse("Fixture.kt", strings.ReplaceAll(source, "\n", "\r\n"))
+			if !ok || !f.Parsed || len(f.Errors) != 0 || f.Source != source {
+				t.Fatalf("expected original source with no diagnostics: %+v", f)
+			}
+			for key, text := range tc.methods {
+				e := f.Element(key)
+				start := strings.Index(source, text)
+				line := 1 + strings.Count(source[:start], "\n")
+				if e == nil || e.Kind != KindMethod || e.Start != start || e.End != start+len(text) ||
+					e.StartLine != line || e.EndLine != line || f.Text(e) != text || e.Revision != Revision(text) {
+					t.Errorf("%s lost its source-range evidence: %+v", key, e)
+				}
+			}
+		})
+	}
+}
+
 func TestKotlinCompactRecoveryKeepsUnsupportedGrammarBoundaries(t *testing.T) {
 	for _, source := range []string{
 		"class Reader { fun read(): String fun write(): Int }",
@@ -133,6 +164,11 @@ func TestKotlinCompactRecoveryKeepsUnsupportedGrammarBoundaries(t *testing.T) {
 		`interface Reader { fun read(): String /* label: String fun ghost */ fun write(): Int }`,
 		"interface Reader { fun read(): String ??? }",
 		"class Reader { fun read(): String }",
+		"class Reader { fun read(): List<String> fun write(): Int }",
+		"interface Reader { fun read(): List<String> write(): Int }",
+		"interface Reader { fun read(): List<String> fun write(): }",
+		"interface Reader { fun read(): List<String> fun write(): Int }\nfun broken() =",
+		"interface Reader<T> { fun read(): List<T> fun count(): Int fun again(): List<T> }",
 	} {
 		model, ok := Parse("OutsideRecovery.kt", source)
 		if !ok || model.Parsed || len(model.Errors) == 0 || model.Source != source {

@@ -95,6 +95,9 @@ func parseCompiled(path, src string) *File {
 			validatedOriginal = validateKotlinCompactInterfaces(parser, tree.RootNode(), bytes)
 			if !validatedOriginal {
 				compatible = reparseKotlinAdjacentMethods(parser, tree.RootNode(), bytes)
+				if compatible == nil {
+					compatible = reparseKotlinParserGaps(parser, tree.RootNode(), bytes)
+				}
 				validatedOriginal = compatible != nil
 			}
 		}

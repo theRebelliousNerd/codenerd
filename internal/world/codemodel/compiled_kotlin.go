@@ -263,7 +263,7 @@ func reparseKotlinAdjacentMethods(parser *sitter.Parser, root *sitter.Node, sour
 		return nil
 	}
 	parsed := tree.RootNode()
-	if err == nil && kotlinProveAdjacentMethodBoundaries(parsed, source, offsets) &&
+	if err == nil && kotlinProveAdjacentMethodBoundaries(parsed, source, offsets, nil) &&
 		(!parsed.HasError() || validateKotlinCompactInterfaces(parser, parsed, shadow)) {
 		return tree
 	}
@@ -271,7 +271,73 @@ func reparseKotlinAdjacentMethods(parser *sitter.Parser, root *sitter.Node, sour
 	return nil
 }
 
-func kotlinProveAdjacentMethodBoundaries(root *sitter.Node, source []byte, offsets []int) bool {
+type kotlinWrittenRange struct{ start, end uint32 }
+
+const kotlinMaxParserGaps = 4
+
+// The pinned parser can retain a complete first method in an error node,
+// then resume at the next method's parameter list. The complete method's
+// end provides a candidate separator without scanning for declaration text.
+// Each accepted separator must recover two adjacent interface members and
+// preserve the complete method's original source span.
+func reparseKotlinParserGaps(parser *sitter.Parser, root *sitter.Node, source []byte) *sitter.Tree {
+	anchors := make(map[int]kotlinWrittenRange)
+	kotlinCollectMethodGaps(root, source, anchors)
+	if len(anchors) == 0 || len(anchors) > kotlinMaxParserGaps {
+		return nil
+	}
+	shadow := bytes.Clone(source)
+	offsets := make([]int, 0, len(anchors))
+	for offset := range anchors {
+		shadow[offset] = ';'
+		offsets = append(offsets, offset)
+	}
+	sort.Ints(offsets)
+	tree, err := parser.ParseCtx(context.Background(), nil, shadow)
+	if tree == nil {
+		return nil
+	}
+	parsed := tree.RootNode()
+	if err == nil && kotlinProveAdjacentMethodBoundaries(parsed, source, offsets, anchors) &&
+		(!parsed.HasError() || validateKotlinCompactInterfaces(parser, parsed, shadow)) {
+		return tree
+	}
+	tree.Close()
+	return nil
+}
+
+func kotlinCollectMethodGaps(n *sitter.Node, source []byte, anchors map[int]kotlinWrittenRange) {
+	if len(anchors) > kotlinMaxParserGaps || !n.HasError() {
+		return
+	}
+	if n.IsError() || kotlinInterfaceBody(n) {
+		for i := 0; i+1 < int(n.ChildCount()); i++ {
+			method, next := n.Child(i), n.Child(i+1)
+			if next.IsError() && next.ChildCount() > 0 {
+				next = next.Child(0)
+			}
+			if !kotlinNominalAbstractMethod(method) || next.Type() != "(" || next.IsMissing() {
+				continue
+			}
+			end, limit := method.EndByte(), next.StartByte()
+			pos := end
+			for pos < limit && (source[pos] == ' ' || source[pos] == '\t') {
+				pos++
+			}
+			if pos > end && pos < limit {
+				anchors[int(pos-1)] = kotlinWrittenRange{method.StartByte(), end}
+				if len(anchors) > kotlinMaxParserGaps {
+					return
+				}
+			}
+		}
+	}
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		kotlinCollectMethodGaps(n.NamedChild(i), source, anchors)
+	}
+}
+
+func kotlinProveAdjacentMethodBoundaries(root *sitter.Node, source []byte, offsets []int, anchors map[int]kotlinWrittenRange) bool {
 	proven := 0
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
@@ -283,7 +349,10 @@ func kotlinProveAdjacentMethodBoundaries(root *sitter.Node, source []byte, offse
 				previous := n.PrevNamedSibling()
 				if kotlinNominalAbstractMethod(previous) && int(previous.EndByte()) <= offsets[proven] &&
 					len(bytes.Trim(source[previous.EndByte():n.StartByte()], " \t")) == 0 {
-					proven++
+					anchor, anchored := anchors[offsets[proven]]
+					if !anchored || (kotlinWrittenRange{previous.StartByte(), previous.EndByte()}) == anchor {
+						proven++
+					}
 				}
 			}
 		}
