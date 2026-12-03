@@ -88,6 +88,10 @@ func parseCompiled(path, src string) *File {
 			compatible, declarationEnds = reparseSwiftTypedThrows(parser, tree.RootNode(), bytes)
 		case LangKotlin:
 			validatedOriginal = validateKotlinCompactInterfaces(parser, tree.RootNode(), bytes)
+			if !validatedOriginal {
+				compatible = reparseKotlinAdjacentMethods(parser, tree.RootNode(), bytes)
+				validatedOriginal = compatible != nil
+			}
 		}
 		if compatible != nil {
 			tree.Close()

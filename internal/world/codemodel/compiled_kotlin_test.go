@@ -74,6 +74,7 @@ interface Reader { fun read(): String }
 interface GenericReader<T> { suspend fun read(): T /* café */ }
 interface ExplicitReader { fun read(): String; }
 interface NoSpaceReader { fun read(): String}
+interface MultiReader { fun read(): String  fun count(): Int fun ready(): Boolean }
 val label: String = "interface Mirage { fun read(): String }"
 `
 	model, ok := Parse("Fixture.kt", strings.ReplaceAll(source, "\n", "\r\n"))
@@ -88,10 +89,14 @@ val label: String = "interface Mirage { fun read(): String }"
 		{"GenericReader.read", "suspend fun read(): T", 4},
 		{"ExplicitReader.read", "fun read(): String", 5},
 		{"NoSpaceReader.read", "fun read(): String", 6},
+		{"MultiReader.read", "fun read(): String", 7},
+		{"MultiReader.count", "fun count(): Int", 7},
+		{"MultiReader.ready", "fun ready(): Boolean", 7},
 	} {
 		e := model.Element(tc.key)
 		if e == nil || e.Kind != KindMethod || e.StartLine != tc.line || e.EndLine != tc.line ||
-			model.Text(e) != tc.text || model.Source[e.NameStart:e.NameEnd] != "read" || e.Revision != Revision(tc.text) {
+			model.Text(e) != tc.text || model.Source[e.NameStart:e.NameEnd] != e.Name ||
+			e.Receiver != strings.Split(tc.key, ".")[0] || e.Revision != Revision(tc.text) {
 			t.Errorf("loss of original declaration for %s: %+v", tc.key, e)
 		}
 	}
@@ -121,9 +126,11 @@ func TestKotlinCompactInterfaceDoesNotHideOtherErrors(t *testing.T) {
 
 func TestKotlinCompactRecoveryKeepsUnsupportedGrammarBoundaries(t *testing.T) {
 	for _, source := range []string{
-		// Kotlin 2.5 accepts adjacent abstract members, but the pinned
-		// grammar does not give this form intact declaration nodes.
-		"interface Reader { fun read(): String fun write(): Int }",
+		"class Reader { fun read(): String fun write(): Int }",
+		"interface Reader { fun read(): String fun write(): }",
+		"interface Reader { fun read(): String fun write(): Int }\nfun bad() =",
+		`interface Reader { fun read(): String = "label: String fun ghost" fun write(): Int }`,
+		`interface Reader { fun read(): String /* label: String fun ghost */ fun write(): Int }`,
 		"interface Reader { fun read(): String ??? }",
 		"class Reader { fun read(): String }",
 	} {

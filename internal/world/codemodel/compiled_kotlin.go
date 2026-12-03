@@ -1,7 +1,9 @@
 package codemodel
 
 import (
+	"bytes"
 	"context"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -195,11 +197,7 @@ func kotlinSameValidationTree(original, validated *sitter.Node, insertions []int
 }
 
 func kotlinCompactInterfaceSeparator(body *sitter.Node, source []byte) (uint32, bool) {
-	if body.Type() != "class_body" || body.IsError() || body.ChildCount() < 3 {
-		return 0, false
-	}
-	owner := body.Parent()
-	if owner == nil || owner.Type() != "class_declaration" || kotlinChild(owner, "interface") == nil {
+	if !kotlinInterfaceBody(body) || body.IsError() || body.ChildCount() < 3 {
 		return 0, false
 	}
 	closing := body.Child(int(body.ChildCount()) - 1)
@@ -210,13 +208,7 @@ func kotlinCompactInterfaceSeparator(body *sitter.Node, source []byte) (uint32, 
 	for last != nil && last.Type() == "multiline_comment" && !last.HasError() {
 		last = last.PrevSibling()
 	}
-	if last == nil || last.Type() != "function_declaration" || last.HasError() ||
-		kotlinChild(last, "function_body") != nil || last.ChildCount() == 0 {
-		return 0, false
-	}
-	// Require the return type to be a grammar-owned nominal type. This
-	// recovery does not decide how the grammar should recognize other types.
-	if last.Child(int(last.ChildCount())-1).Type() != "user_type" {
+	if !kotlinNominalAbstractMethod(last) {
 		return 0, false
 	}
 	gap := closing.PrevSibling().EndByte()
@@ -230,4 +222,89 @@ func kotlinCompactInterfaceSeparator(body *sitter.Node, source []byte) (uint32, 
 		}
 	}
 	return end, true
+}
+
+// This only proposes offsets. The Kotlin tree must show that every offset
+// is between two eligible declarations before the shadow parse is used.
+var kotlinAdjacentMethodHint = regexp.MustCompile(`:[ 	]*[A-Za-z_][A-Za-z_0-9]*[ 	]+(fun)[ 	]`)
+
+func reparseKotlinAdjacentMethods(parser *sitter.Parser, root *sitter.Node, source []byte) *sitter.Tree {
+	var offsets []int
+	var collect func(*sitter.Node)
+	collect = func(n *sitter.Node) {
+		if !n.HasError() {
+			return
+		}
+		if n.IsError() {
+			start := int(n.StartByte())
+			for _, match := range kotlinAdjacentMethodHint.FindAllSubmatchIndex(source[start:n.EndByte()], -1) {
+				offsets = append(offsets, start+match[2]-1)
+			}
+			return
+		}
+		for i := 0; i < int(n.NamedChildCount()); i++ {
+			collect(n.NamedChild(i))
+		}
+	}
+	collect(root)
+	if len(offsets) == 0 {
+		return nil
+	}
+
+	// Replace one byte of horizontal whitespace at each proposed boundary.
+	// This keeps the original positions for every node, including its lines
+	// and byte offsets, and leaves all original declaration text untouched.
+	shadow := bytes.Clone(source)
+	for _, offset := range offsets {
+		shadow[offset] = ';'
+	}
+	tree, err := parser.ParseCtx(context.Background(), nil, shadow)
+	if tree == nil {
+		return nil
+	}
+	parsed := tree.RootNode()
+	if err == nil && kotlinProveAdjacentMethodBoundaries(parsed, source, offsets) &&
+		(!parsed.HasError() || validateKotlinCompactInterfaces(parser, parsed, shadow)) {
+		return tree
+	}
+	tree.Close()
+	return nil
+}
+
+func kotlinProveAdjacentMethodBoundaries(root *sitter.Node, source []byte, offsets []int) bool {
+	proven := 0
+	var walk func(*sitter.Node)
+	walk = func(n *sitter.Node) {
+		if proven == len(offsets) || int(n.EndByte()) <= offsets[proven] || int(n.StartByte()) > offsets[proven]+1 {
+			return
+		}
+		if kotlinNominalAbstractMethod(n) && int(n.StartByte()) == offsets[proven]+1 {
+			if kotlinInterfaceBody(n.Parent()) {
+				previous := n.PrevNamedSibling()
+				if kotlinNominalAbstractMethod(previous) && int(previous.EndByte()) <= offsets[proven] &&
+					len(bytes.Trim(source[previous.EndByte():n.StartByte()], " \t")) == 0 {
+					proven++
+				}
+			}
+		}
+		for i := 0; i < int(n.NamedChildCount()); i++ {
+			walk(n.NamedChild(i))
+		}
+	}
+	walk(root)
+	return proven == len(offsets)
+}
+
+func kotlinInterfaceBody(body *sitter.Node) bool {
+	if body == nil || body.Type() != "class_body" {
+		return false
+	}
+	owner := body.Parent()
+	return owner != nil && owner.Type() == "class_declaration" && kotlinChild(owner, "interface") != nil
+}
+
+func kotlinNominalAbstractMethod(n *sitter.Node) bool {
+	return n != nil && n.Type() == "function_declaration" && !n.HasError() &&
+		n.ChildCount() > 0 && n.Child(int(n.ChildCount())-1).Type() == "user_type" &&
+		kotlinChild(n, "function_body") == nil
 }
