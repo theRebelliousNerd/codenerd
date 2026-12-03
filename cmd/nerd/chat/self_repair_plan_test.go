@@ -281,3 +281,50 @@ func TestSelfRepairPlan_CancelledWithTheSession(t *testing.T) {
 		t.Fatal("a cancelled plan started a job")
 	}
 }
+
+func TestSelfRepairPlan_StaleVerdictPlanIsDiscarded(t *testing.T) {
+	rig := newSelfRepairRig(t, "", "20261028_061954_problems.log", "")
+	path := problemlog.RepairLedgerPath(rig.m.workspace)
+	now := rig.m.selfRepair.clock()
+	first, err := problemlog.LoadRepairLedger(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := []string{"first", "second"}
+	if err := first.Begin(targets, problemlog.LaneRepair, "sample-job", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Fixing("sample-job", now); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := first.Installed("fixture", now); n != 2 || err != nil {
+		t.Fatalf("save fixture installation = %d, %v", n, err)
+	}
+
+	cached := rig.ledger(t)
+	other, err := problemlog.LoadRepairLedger(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Begin([]string{"unrelated"}, problemlog.LaneRepair, "other-job", nil, now); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := selfRepairPlanMsg{verified: targets, now: now}
+	model, cmd := rig.m.landSelfRepairPlan(plan)
+	if cmd == nil {
+		t.Fatal("stale plan did not schedule a fresh check")
+	}
+	for _, target := range targets {
+		if a, _ := cached.Get(target); a.Status != problemlog.RepairVerifying {
+			t.Errorf("stale plan applied a verdict to %s: %+v", target, a)
+		}
+	}
+	if _, ok := cached.Get("unrelated"); !ok {
+		t.Error("chat's previously cached ledger did not adopt durable state")
+	}
+	rows, err := model.kernel.Query(problemlog.RepairAttemptPredicate)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("refreshed repair facts = %v, %v, want three attempts", rows, err)
+	}
+}

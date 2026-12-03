@@ -1,17 +1,21 @@
 package problemlog
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"codenerd/internal/atomicfile"
+	"codenerd/internal/filelock"
 	"codenerd/internal/types"
 )
 
@@ -140,9 +144,24 @@ type RepairLedger struct {
 	path      string
 	attempts  map[string]*RepairAttempt
 	windows   []FixWindow
+	revision  ledgerRevision
 }
 
 const ledgerVersion = 1
+
+// ErrRepairLedgerStale means another writer published since this ledger last
+// loaded or saved. The handle now holds that publication. The attempted change
+// was not applied and may be reconsidered against the new state.
+var ErrRepairLedgerStale = errors.New("self-repair ledger changed since it was loaded")
+
+type ledgerRevision struct {
+	present bool
+	digest  [sha256.Size]byte
+}
+
+func revisionOf(data []byte) ledgerRevision {
+	return ledgerRevision{present: true, digest: sha256.Sum256(data)}
+}
 
 type ledgerFile struct {
 	Version  int             `json:"version"`
@@ -168,37 +187,79 @@ func LoadRepairLedger(path string, now time.Time) (*RepairLedger, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read self-repair ledger: %w", err)
 	}
-	var f ledgerFile
-	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("parse self-repair ledger %s: %w", path, err)
+	if err := l.loadDisk(data); err != nil {
+		return nil, err
 	}
-	if f.Version != ledgerVersion {
-		return nil, fmt.Errorf("self-repair ledger %s is version %d, this build reads %d", path, f.Version, ledgerVersion)
+	if !l.hasStartupTransitions() {
+		return l, nil
+	}
+	lock, err := filelock.Acquire(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("lock self-repair ledger: %w", err)
+	}
+	defer lock.Release()
+	// Re-read after acquiring the lock. Another loader or writer may
+	// already have changed the state that led to startup adoption.
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read self-repair ledger: %w", err)
+	}
+	if err := l.loadDisk(data); err != nil {
+		return nil, err
 	}
 	adopted := false
 	// A window still open was the previous process's fix turn, which ended
 	// with that process. Its lines are in that process's problems log, never
 	// this one's: closed where it began, it attributes nothing here.
-	for _, w := range f.Windows {
+	for i, w := range l.windows {
 		if w.EndUnix == 0 {
-			w.EndUnix, adopted = w.StartUnix, true
+			l.windows[i].EndUnix, adopted = w.StartUnix, true
 		}
-		l.windows = append(l.windows, w)
 	}
-	for i := range f.Attempts {
-		a := f.Attempts[i]
+	for _, a := range l.attempts {
 		if a.Status == RepairPendingRestart {
 			a.Status, a.UpdatedUnix = RepairVerifying, now.Unix()
 			adopted = true
 		}
-		l.attempts[a.Target] = &a
 	}
 	if adopted {
-		if err := l.saveLocked(); err != nil {
+		if err := l.writeDisk(l.attempts, l.windows); err != nil {
 			return nil, err
 		}
 	}
 	return l, nil
+}
+
+func (l *RepairLedger) hasStartupTransitions() bool {
+	for _, w := range l.windows {
+		if w.EndUnix == 0 {
+			return true
+		}
+	}
+	for _, a := range l.attempts {
+		if a.Status == RepairPendingRestart {
+			return true
+		}
+	}
+	return false
+}
+
+// loadDisk refreshes a validated snapshot without the startup transitions.
+func (l *RepairLedger) loadDisk(data []byte) error {
+	var f ledgerFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return fmt.Errorf("parse self-repair ledger %s: %w", l.path, err)
+	}
+	if f.Version != ledgerVersion {
+		return fmt.Errorf("self-repair ledger %s is version %d, this build reads %d", l.path, f.Version, ledgerVersion)
+	}
+	attempts := make(map[string]*RepairAttempt, len(f.Attempts))
+	for i := range f.Attempts {
+		a := &f.Attempts[i]
+		attempts[a.Target] = a
+	}
+	l.attempts, l.windows, l.revision = attempts, f.Windows, revisionOf(data)
+	return nil
 }
 
 // Path is the file the ledger persists to.
@@ -212,20 +273,25 @@ func (l *RepairLedger) Get(target string) (RepairAttempt, bool) {
 	if !ok {
 		return RepairAttempt{}, false
 	}
-	return *a, true
+	return copyAttempt(*a), true
 }
 
 // Attempts returns a copy of every record, by target.
 func (l *RepairLedger) Attempts() []RepairAttempt {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.listLocked()
+	return listAttempts(l.attempts)
 }
 
-func (l *RepairLedger) listLocked() []RepairAttempt {
-	out := make([]RepairAttempt, 0, len(l.attempts))
-	for _, a := range l.attempts {
-		out = append(out, *a)
+func copyAttempt(a RepairAttempt) RepairAttempt {
+	a.FailedTests = slices.Clone(a.FailedTests)
+	return a
+}
+
+func listAttempts(attempts map[string]*RepairAttempt) []RepairAttempt {
+	out := make([]RepairAttempt, 0, len(attempts))
+	for _, a := range attempts {
+		out = append(out, copyAttempt(*a))
 	}
 	sort.Slice(out, func(i, k int) bool { return out[i].Target < out[k].Target })
 	return out
@@ -236,19 +302,20 @@ func (l *RepairLedger) listLocked() []RepairAttempt {
 func (l *RepairLedger) Begin(targets []string, lane, job string, baselines map[string]int64, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	next := maps.Clone(l.attempts)
 	for _, t := range targets {
-		a, ok := l.attempts[t]
-		if !ok {
-			a = &RepairAttempt{Target: t}
-			l.attempts[t] = a
+		a := RepairAttempt{Target: t}
+		if prev := next[t]; prev != nil {
+			a = *prev
 		}
 		a.Lane, a.Status, a.Phase, a.Job = lane, RepairBeingFixed, PhaseDiagnosing, job
 		a.Tries++
 		a.UpdatedUnix = now.Unix()
 		a.BaselineMs = baselines[t]
 		a.Build = ""
+		next[t] = &a
 	}
-	return l.saveLocked()
+	return l.publishLocked(next, l.windows)
 }
 
 // JobTargets is the targets job is working on.
@@ -256,7 +323,7 @@ func (l *RepairLedger) JobTargets(job string) []RepairAttempt {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []RepairAttempt
-	for _, a := range l.listLocked() {
+	for _, a := range listAttempts(l.attempts) {
 		if a.Job == job && a.Status == RepairBeingFixed {
 			out = append(out, a)
 		}
@@ -266,31 +333,29 @@ func (l *RepairLedger) JobTargets(job string) []RepairAttempt {
 
 // Fixing moves job's targets from their diagnosis to their fix turn.
 func (l *RepairLedger) Fixing(job string, now time.Time) error {
-	return l.update(func(a *RepairAttempt) bool {
+	_, err := l.update(func(a *RepairAttempt) bool {
 		if a.Job != job || a.Status != RepairBeingFixed {
 			return false
 		}
 		a.Phase, a.UpdatedUnix = PhaseFixing, now.Unix()
 		return true
 	})
+	return err
 }
 
 // NoDefect settles job's targets whose diagnosis found nothing of codeNERD's
 // to fix, each with the evidence count it was judged on (at least 1), and
 // returns how many it settled. It is not a failure.
 func (l *RepairLedger) NoDefect(job string, evidence map[string]int, note string, now time.Time) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		count, ok := evidence[a.Target]
 		if !ok || a.Job != job || a.Status != RepairBeingFixed {
 			return false
 		}
 		settle(a, RepairNoDefect, note, now)
 		a.EvidenceCount = max(count, 1)
-		n++
 		return true
 	})
-	return n, err
 }
 
 // InFixing reports the jobs whose fix turn is running.
@@ -299,7 +364,7 @@ func (l *RepairLedger) InFixing() []string {
 	defer l.mu.Unlock()
 	seen := map[string]bool{}
 	var jobs []string
-	for _, a := range l.listLocked() {
+	for _, a := range listAttempts(l.attempts) {
 		if a.Status == RepairBeingFixed && a.Phase == PhaseFixing && !seen[a.Job] {
 			seen[a.Job] = true
 			jobs = append(jobs, a.Job)
@@ -311,91 +376,73 @@ func (l *RepairLedger) InFixing() []string {
 // Installed records that every fix turn now running ended in a rebuilt,
 // self-checked binary installed as build: those targets wait for the restart.
 func (l *RepairLedger) Installed(build string, now time.Time) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		if a.Status != RepairBeingFixed || a.Phase != PhaseFixing {
 			return false
 		}
 		a.Status, a.Phase, a.Build, a.Note, a.UpdatedUnix = RepairPendingRestart, "", build, "", now.Unix()
-		n++
 		return true
 	})
-	return n, err
 }
 
 // EndJob settles job's targets that are still being fixed with status and
 // why. A failure counts toward the targets being left.
 func (l *RepairLedger) EndJob(job string, status RepairStatus, note string, now time.Time) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		if a.Job != job || a.Status != RepairBeingFixed {
 			return false
 		}
 		settle(a, status, note, now)
-		n++
 		return true
 	})
-	return n, err
 }
 
 // EndFixing settles every running fix turn's targets: the turn ended.
 func (l *RepairLedger) EndFixing(status RepairStatus, note string, now time.Time) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		if a.Status != RepairBeingFixed || a.Phase != PhaseFixing {
 			return false
 		}
 		settle(a, status, note, now)
-		n++
 		return true
 	})
-	return n, err
 }
 
 // Park settles job's targets still being fixed as parked on the candidate
 // manifest, with why, and returns how many it parked.
 func (l *RepairLedger) Park(job, manifest, note string, now time.Time) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		if a.Job != job || a.Status != RepairBeingFixed {
 			return false
 		}
 		settle(a, RepairParked, note, now)
 		a.Parked = manifest
-		n++
 		return true
 	})
-	return n, err
 }
 
 // Resume takes job's parked targets back into their fix turn: the candidate
 // is applied and its remaining gates run (being fixed, fixing).
 func (l *RepairLedger) Resume(job string, now time.Time) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		if a.Job != job || a.Status != RepairParked {
 			return false
 		}
 		a.Status, a.Phase, a.UpdatedUnix = RepairBeingFixed, PhaseFixing, now.Unix()
-		n++
 		return true
 	})
-	return n, err
 }
 
 // DropParked settles job's parked targets with status and why (a stale
 // candidate, one that cannot be read).
 func (l *RepairLedger) DropParked(job string, status RepairStatus, note string, now time.Time) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		if a.Job != job || a.Status != RepairParked {
 			return false
 		}
 		settle(a, status, note, now)
-		n++
 		return true
 	})
-	return n, err
 }
 
 // ParkedManifest is the candidate manifest job's parked targets name, "" when
@@ -411,16 +458,14 @@ func (l *RepairLedger) ParkedManifest(job string) string {
 
 // Verdict adopts the kernel's verdict on a verifying target.
 func (l *RepairLedger) Verdict(target string, status RepairStatus, note string, now time.Time) (bool, error) {
-	changed := false
-	err := l.update(func(a *RepairAttempt) bool {
+	n, err := l.update(func(a *RepairAttempt) bool {
 		if a.Target != target || a.Status != RepairVerifying {
 			return false
 		}
 		settle(a, status, note, now)
-		changed = true
 		return true
 	})
-	return changed, err
+	return n != 0, err
 }
 
 func settle(a *RepairAttempt, status RepairStatus, note string, now time.Time) {
@@ -435,8 +480,7 @@ func settle(a *RepairAttempt, status RepairStatus, note string, now time.Time) {
 // sentence for the note, the saved diff of its undone edits, and the tests
 // failing when it ended. It returns how many attempts it annotated.
 func (l *RepairLedger) Annotate(job, note, diff string, failedTests []string) (int, error) {
-	n := 0
-	err := l.update(func(a *RepairAttempt) bool {
+	return l.update(func(a *RepairAttempt) bool {
 		if a.Job != job || (a.Status != RepairFailed && a.Status != RepairStopped && a.Status != RepairOverBudget) {
 			return false
 		}
@@ -447,10 +491,8 @@ func (l *RepairLedger) Annotate(job, note, diff string, failedTests []string) (i
 			a.Note += note
 		}
 		a.AttemptDiff, a.FailedTests = diff, append([]string(nil), failedTests...)
-		n++
 		return true
 	})
-	return n, err
 }
 
 // OpenFixWindow records that job's fix turn starts now.
@@ -462,25 +504,27 @@ func (l *RepairLedger) OpenFixWindow(job string, now time.Time) error {
 			return nil
 		}
 	}
-	l.windows = append(l.windows, FixWindow{Job: job, StartUnix: now.Unix()})
-	return l.saveLocked()
+	next := append(slices.Clone(l.windows), FixWindow{Job: job, StartUnix: now.Unix()})
+	return l.publishLocked(l.attempts, next)
 }
 
 // CloseFixWindow records that job's fix turn ended now.
 func (l *RepairLedger) CloseFixWindow(job string, now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	changed := false
-	for i := range l.windows {
-		if l.windows[i].Job == job && l.windows[i].EndUnix == 0 {
-			l.windows[i].EndUnix = max(now.Unix(), l.windows[i].StartUnix)
-			changed = true
+	var next []FixWindow
+	for i, w := range l.windows {
+		if w.Job == job && w.EndUnix == 0 {
+			if next == nil {
+				next = slices.Clone(l.windows)
+			}
+			next[i].EndUnix = max(now.Unix(), w.StartUnix)
 		}
 	}
-	if !changed {
+	if next == nil {
 		return nil
 	}
-	return l.saveLocked()
+	return l.publishLocked(l.attempts, next)
 }
 
 // FixWindows returns a copy of every fix window, oldest first.
@@ -490,36 +534,75 @@ func (l *RepairLedger) FixWindows() []FixWindow {
 	return append([]FixWindow(nil), l.windows...)
 }
 
-// update applies f to every record and saves when it changed one.
-func (l *RepairLedger) update(f func(*RepairAttempt) bool) error {
+// update stages matched records and reports only changes that committed.
+func (l *RepairLedger) update(f func(*RepairAttempt) bool) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	changed := false
-	for _, a := range l.attempts {
-		if f(a) {
-			changed = true
+	var next map[string]*RepairAttempt
+	changed := 0
+	for target, a := range l.attempts {
+		staged := *a
+		if f(&staged) {
+			if next == nil {
+				next = maps.Clone(l.attempts)
+			}
+			next[target] = &staged
+			changed++
 		}
 	}
-	if !changed {
-		return nil
+	if changed == 0 {
+		return 0, nil
 	}
-	return l.saveLocked()
+	if err := l.publishLocked(next, l.windows); err != nil {
+		return 0, err
+	}
+	return changed, nil
 }
 
-func (l *RepairLedger) saveLocked() error {
-	if l.path == "" {
-		return nil
+// publishLocked compares and saves under the file lock before advancing the
+// in-memory state. On a valid competing publication it refreshes the handle
+// without applying the rejected mutation or any restart transitions.
+func (l *RepairLedger) publishLocked(attempts map[string]*RepairAttempt, windows []FixWindow) error {
+	if l.path != "" {
+		if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+			return fmt.Errorf("self-repair ledger dir: %w", err)
+		}
+		lock, err := filelock.Acquire(l.path + ".lock")
+		if err != nil {
+			return fmt.Errorf("lock self-repair ledger: %w", err)
+		}
+		defer lock.Release()
+		data, err := os.ReadFile(l.path)
+		switch {
+		case err == nil:
+			if revisionOf(data) != l.revision {
+				if err := l.loadDisk(data); err != nil {
+					return err
+				}
+				return ErrRepairLedgerStale
+			}
+		case !errors.Is(err, os.ErrNotExist) || l.revision.present:
+			return fmt.Errorf("read self-repair ledger before writing: %w", err)
+		}
+		if err := l.writeDisk(attempts, windows); err != nil {
+			return err
+		}
 	}
-	data, err := json.MarshalIndent(ledgerFile{Version: ledgerVersion, Attempts: l.listLocked(), Windows: l.windows}, "", "  ")
+	l.attempts, l.windows = attempts, windows
+	return nil
+}
+
+// writeDisk writes one complete version-1 snapshot. The caller holds the
+// file lock and updates the live state only after this succeeds.
+func (l *RepairLedger) writeDisk(attempts map[string]*RepairAttempt, windows []FixWindow) error {
+	data, err := json.MarshalIndent(ledgerFile{Version: ledgerVersion, Attempts: listAttempts(attempts), Windows: windows}, "", "  ")
 	if err != nil {
 		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
-		return fmt.Errorf("self-repair ledger dir: %w", err)
 	}
 	if err := atomicfile.WriteFile(l.path, data, 0o600); err != nil {
 		return fmt.Errorf("write self-repair ledger: %w", err)
 	}
+	l.revision = revisionOf(data)
 	return nil
 }
 

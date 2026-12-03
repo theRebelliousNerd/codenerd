@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -266,8 +267,18 @@ func (m Model) landSelfRepairPlan(plan selfRepairPlanMsg) (Model, tea.Cmd) {
 // process runs, and says them.
 func (m Model) adoptSelfRepairVerdicts(ledger *problemlog.RepairLedger, verified, regressed []string, now time.Time) Model {
 	changed := false
+	project := func() {
+		if err := problemlog.ReplaceRepair(m.kernel, ledger, now); err != nil {
+			logging.Get(logging.CategoryKernel).Warn("%s self-repair facts: %v", selfDebugMarker, err)
+		}
+	}
 	for _, t := range verified {
-		if ok, err := ledger.Verdict(t, problemlog.RepairVerified, "", now); err == nil && ok {
+		ok, err := ledger.Verdict(t, problemlog.RepairVerified, "", now)
+		if errors.Is(err, problemlog.ErrRepairLedgerStale) {
+			project()
+			return m
+		}
+		if err == nil && ok {
 			changed = true
 			m = m.pushAssistantMsg(fmt.Sprintf("_Self-repair verified after the restart: %s._", selfRepairTargetLabel(t)))
 		}
@@ -278,15 +289,18 @@ func (m Model) adoptSelfRepairVerdicts(ledger *problemlog.RepairLedger, verified
 		if a.Lane == problemlog.LaneOptimize {
 			note = fmt.Sprintf("the optimization installed as build %s did not make it faster than its %dms mean", a.Build, a.BaselineMs)
 		}
-		if ok, err := ledger.Verdict(t, problemlog.RepairRegressed, note, now); err == nil && ok {
+		ok, err := ledger.Verdict(t, problemlog.RepairRegressed, note, now)
+		if errors.Is(err, problemlog.ErrRepairLedgerStale) {
+			project()
+			return m
+		}
+		if err == nil && ok {
 			changed = true
 			m = m.pushAssistantMsg(fmt.Sprintf("_Self-repair regressed: %s; %s. A retry is told so and must find another cause._", selfRepairTargetLabel(t), note))
 		}
 	}
 	if changed {
-		if err := problemlog.ReplaceRepair(m.kernel, ledger, now); err != nil {
-			logging.Get(logging.CategoryKernel).Warn("%s self-repair facts: %v", selfDebugMarker, err)
-		}
+		project()
 	}
 	return m
 }
