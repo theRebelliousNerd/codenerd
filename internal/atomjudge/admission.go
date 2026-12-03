@@ -1,11 +1,11 @@
 package atomjudge
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -119,15 +119,7 @@ func (a Admission) Check(ctx context.Context, candidate *prompt.PromptAtom, exis
 	if a.Asker == nil {
 		return AdmissionVerdict{Decision: Unjudged, Reason: "Jev is not configured"}, nil
 	}
-	var eligible []*prompt.PromptAtom
-	if a.Compare > 0 {
-		for _, atom := range existing {
-			if atom != nil && Reaches(atom, candidate) {
-				eligible = append(eligible, atom)
-			}
-		}
-	}
-	compare := Nearest(candidate, eligible, a.Compare)
+	compare := nearest(candidate, existing, a.Compare, true)
 	at, err := JudgeAtomicity(ctx, a.Asker, candidate, compare)
 	if err != nil {
 		return AdmissionVerdict{Decision: Unjudged, Reason: "no Jev reading: " + err.Error()}, nil
@@ -213,29 +205,68 @@ func Reaches(existing, candidate *prompt.PromptAtom) bool {
 // own ID excluded. It proposes duplicates for Jev to read; it decides
 // nothing.
 func Nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int) []*prompt.PromptAtom {
+	return nearest(candidate, existing, k, false)
+}
+
+func nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int, requireReach bool) []*prompt.PromptAtom {
 	if k <= 0 || len(existing) == 0 {
 		return nil
 	}
 	cv := wordVector(candidate.Content)
+	existingVector := make(map[string]float64)
 	type scored struct {
 		atom *prompt.PromptAtom
 		sim  float64
 	}
-	all := make([]scored, 0, len(existing))
+	order := func(left, right scored) int {
+		if c := cmp.Compare(right.sim, left.sim); c != 0 {
+			return c
+		}
+		return cmp.Compare(left.atom.ID, right.atom.ID)
+	}
+	// Admission normally asks for three neighbours. For small k, keep only
+	// the current top k and insert after any ties to preserve input order.
+	const maxInsertionSize = 16
+	bounded := k <= maxInsertionSize
+	capacity := len(existing)
+	if bounded {
+		capacity = min(k, capacity)
+	}
+	all := make([]scored, 0, capacity)
 	for _, e := range existing {
-		if e == nil || e.ID == candidate.ID || strings.TrimSpace(e.Content) == "" {
+		if e == nil || e.ID == candidate.ID || strings.TrimSpace(e.Content) == "" || (requireReach && !Reaches(e, candidate)) {
 			continue
 		}
-		if s := cosine(cv, wordVector(e.Content)); s > 0 {
-			all = append(all, scored{e, s})
+		clear(existingVector)
+		fillWordVector(existingVector, e.Content)
+		s := cosine(cv, existingVector)
+		if !(s > 0) {
+			continue
 		}
+		entry := scored{e, s}
+		if !bounded {
+			all = append(all, entry)
+			continue
+		}
+		if len(all) == k && order(entry, all[k-1]) >= 0 {
+			continue
+		}
+		insert := len(all)
+		if insert == k {
+			insert--
+		} else {
+			all = append(all, scored{})
+		}
+		for insert > 0 && order(entry, all[insert-1]) < 0 {
+			all[insert] = all[insert-1]
+			insert--
+		}
+		all[insert] = entry
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		if all[i].sim != all[j].sim {
-			return all[i].sim > all[j].sim
-		}
-		return all[i].atom.ID < all[j].atom.ID
-	})
+	if !bounded {
+		slices.SortStableFunc(all, order)
+	}
+
 	out := make([]*prompt.PromptAtom, 0, min(k, len(all)))
 	for _, s := range all[:min(k, len(all))] {
 		out = append(out, s.atom)
@@ -245,14 +276,18 @@ func Nearest(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int)
 
 func wordVector(text string) map[string]float64 {
 	v := map[string]float64{}
-	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+	fillWordVector(v, text)
+	return v
+}
+
+func fillWordVector(v map[string]float64, text string) {
+	for w := range strings.FieldsFuncSeq(strings.ToLower(text), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
 	}) {
 		if len(w) >= 3 {
 			v[w]++
 		}
 	}
-	return v
 }
 
 func cosine(a, b map[string]float64) float64 {

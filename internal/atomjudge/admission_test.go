@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"codenerd/internal/config"
 	"codenerd/internal/prompt"
@@ -104,6 +108,22 @@ func TestAdmission_NarrowerExistingAtomIsNotADuplicate(t *testing.T) {
 	}
 	if !Reaches(cand, existing) {
 		t.Fatal("the wider atom must reach the narrower atom's calls")
+	}
+}
+
+func TestAdmission_ShortlistOnlyCountsReachingLexicalMatches(t *testing.T) {
+	candidate := coder("candidate", "wrap returned errors")
+	candidate.Languages = []string{"go", "rust"}
+	narrow := coder("narrow", candidate.Content)
+	weak := coder("weak", "wrap failures")
+	weak.Languages = nil
+	disjoint := coder("disjoint", "validate individual facts")
+	disjoint.Languages = nil
+	asker := readings(1, 0.3, 0.3, 0.95)
+	admission := Admission{Asker: asker, MaxChars: 1500, Yes: 0.7, Compare: 1}
+	verdict, err := admission.Check(t.Context(), candidate, []*prompt.PromptAtom{narrow, disjoint, weak})
+	if err != nil || verdict.Decision != Duplicate || len(verdict.Atomicity.Covered) != 1 || verdict.Atomicity.Covered[weak.ID] != 0.95 {
+		t.Fatalf("want only coverage from %q, got %+v, %v", weak.ID, verdict, err)
 	}
 }
 
@@ -408,5 +428,93 @@ func TestCosineAndWordVector_Basics(t *testing.T) {
 	}
 	if _, ok := v["a"]; ok {
 		t.Fatalf("words shorter than three letters must be dropped: %v", v)
+	}
+}
+
+// nearestFullSort is the reference order from the previous shortlist.
+func nearestFullSort(candidate *prompt.PromptAtom, existing []*prompt.PromptAtom, k int) []*prompt.PromptAtom {
+	if k <= 0 || len(existing) == 0 {
+		return nil
+	}
+	type scored struct {
+		atom *prompt.PromptAtom
+		sim  float64
+	}
+	wordVector := func(text string) map[string]float64 {
+		vector := map[string]float64{}
+		for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+		}) {
+			if len(word) >= 3 {
+				vector[word]++
+			}
+		}
+		return vector
+	}
+	vector := wordVector(candidate.Content)
+	all := make([]scored, 0, len(existing))
+	for _, e := range existing {
+		if e == nil || e.ID == candidate.ID || strings.TrimSpace(e.Content) == "" {
+			continue
+		}
+		if score := cosine(vector, wordVector(e.Content)); score > 0 {
+			all = append(all, scored{e, score})
+		}
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].sim != all[j].sim {
+			return all[i].sim > all[j].sim
+		}
+		return all[i].atom.ID < all[j].atom.ID
+	})
+	out := make([]*prompt.PromptAtom, 0, min(k, len(all)))
+	for _, entry := range all[:min(k, len(all))] {
+		out = append(out, entry.atom)
+	}
+	return out
+}
+
+func TestNearest_MatchesFullSort(t *testing.T) {
+	candidate := atom("candidate", "wrap errors errors and retry café_µ 91１２")
+	first := atom("same", "wrap errors retry")
+	second := atom("same", "ERRORS Retry Wrap")
+	rng := rand.New(rand.NewSource(91))
+	for _, size := range []int{0, 7, 64, 257} {
+		existing := []*prompt.PromptAtom{first, second, candidate, nil, atom("blank", " "), atom("zero", "xyz")}
+		for i := 0; i < size; i++ {
+			text := []string{"retry once", "wrap errors", "xyz", "wrap errors errors and retry", "Café_µ,91１２! retry"}[rng.Intn(5)]
+			existing = append(existing, atom(strconv.Itoa(rng.Intn(16)), text))
+		}
+		for _, k := range []int{-1, 0, 1, 2, 3, 16, 17, 50, len(existing), len(existing) + 2} {
+			got, want := Nearest(candidate, existing, k), nearestFullSort(candidate, existing, k)
+			if (got == nil) != (want == nil) || !slices.Equal(got, want) {
+				t.Fatalf("pool size %d, k %d: shortlist differs from full sort", len(existing), k)
+			}
+		}
+	}
+}
+
+func BenchmarkNearestShortlist(b *testing.B) {
+	candidate := atom("candidate", "wrap returned errors with fmt errorf so callers can use errors.Is for control flow or recovery")
+	for _, size := range []int{32, 1024, 8192} {
+		pool := make([]*prompt.PromptAtom, size)
+		for i := range pool {
+			topic := []string{"retry after recovery", "wrap returned errors", "caller inspects errors", "validate individual facts"}[i%4]
+			pool[i] = atom(fmt.Sprintf("%06d", size-i), topic)
+		}
+		for _, run := range []struct {
+			name string
+			rank func(*prompt.PromptAtom, []*prompt.PromptAtom, int) []*prompt.PromptAtom
+		}{
+			{"full_sort", nearestFullSort},
+			{"shortlist", Nearest},
+		} {
+			b.Run(fmt.Sprintf("%d/%s", size, run.name), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					run.rank(candidate, pool, 3)
+				}
+			})
+		}
 	}
 }
