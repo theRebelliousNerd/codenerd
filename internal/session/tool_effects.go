@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"codenerd/internal/logging"
 	"codenerd/internal/observation"
@@ -135,19 +137,30 @@ func (e *PostconditionError) Error() string {
 	return "post-action validation failed: " + e.Validation.Summary()
 }
 
+var effectHashBuffers = sync.Pool{New: func() any { return new([32 * 1024]byte) }}
+
 // contentIdentity is a path's identity now: its content digest, absent, or
 // unknown (ok false) when it cannot be read.
 func contentIdentity(path string) (string, bool) {
-	data, err := os.ReadFile(path)
-	switch {
-	case err == nil:
-		sum := sha256.Sum256(data)
-		return "sha256:" + hex.EncodeToString(sum[:]), true
-	case errors.Is(err, fs.ErrNotExist):
+	file, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return identityAbsent, true
-	default:
+	}
+	if err != nil {
 		return "", false
 	}
+	defer file.Close()
+
+	buffer := effectHashBuffers.Get().(*[32 * 1024]byte)
+	defer effectHashBuffers.Put(buffer)
+	digest := sha256.New()
+	// The reader wrapper keeps io.CopyBuffer on this reusable buffer even
+	// when os.File implements WriterTo.
+	if _, err := io.CopyBuffer(digest, struct{ io.Reader }{file}, buffer[:]); err != nil {
+		return "", false
+	}
+	var sum [sha256.Size]byte
+	return "sha256:" + hex.EncodeToString(digest.Sum(sum[:0])), true
 }
 
 // snapshotEffectTargets reads each target's identity before the call. It
