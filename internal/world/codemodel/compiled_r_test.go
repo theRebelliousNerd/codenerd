@@ -11,7 +11,8 @@ import (
 func TestRDeclarationsFollowNativeSourceShapes(t *testing.T) {
 	raw, err := os.ReadFile("testdata/r_declarations/valid.R")
 	require.NoError(t, err)
-	source := string(raw)
+	// Git may already have checked the fixture out with CRLF.
+	source := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	file, ok := Parse("fixture.R", strings.ReplaceAll(source, "\n", "\r\n"))
 	require.True(t, ok)
 	require.True(t, file.Parsed)
@@ -19,6 +20,9 @@ func TestRDeclarationsFollowNativeSourceShapes(t *testing.T) {
 	require.Empty(t, file.Package)
 	require.Equal(t, source, file.Source)
 	require.Len(t, file.Elements, 7)
+	lf, ok := Parse("fixture.R", source)
+	require.True(t, ok)
+	require.Equal(t, lf.Elements, file.Elements)
 
 	// The declaration names and line ranges follow R 4.5 parse/srcref for
 	// ordinary bindings. Quoted targets and runtime binding forms are outside
