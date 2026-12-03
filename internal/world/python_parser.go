@@ -17,17 +17,21 @@ import (
 // PythonCodeParser implements CodeParser for Python source files.
 // It uses Tree-sitter for accurate AST parsing.
 type PythonCodeParser struct {
-	projectRoot string
-	parser      *sitter.Parser
+	scopePathIdentity
+	parser *sitter.Parser
 }
 
 // NewPythonCodeParser creates a new Python parser.
 func NewPythonCodeParser(projectRoot string) *PythonCodeParser {
+	return newPythonCodeParser(newScopePathIdentity(projectRoot))
+}
+
+func newPythonCodeParser(paths scopePathIdentity) *PythonCodeParser {
 	parser := sitter.NewParser()
 	parser.SetLanguage(python.GetLanguage())
 	return &PythonCodeParser{
-		projectRoot: projectRoot,
-		parser:      parser,
+		scopePathIdentity: paths,
+		parser:            parser,
 	}
 }
 
@@ -340,13 +344,4 @@ func (p *PythonCodeParser) determineVisibility(name string) Visibility {
 		return VisibilityPrivate // Convention private
 	}
 	return VisibilityPublic
-}
-
-// relativePath returns the path relative to project root.
-func (p *PythonCodeParser) relativePath(absPath string) string {
-	rel, err := filepath.Rel(p.projectRoot, absPath)
-	if err != nil {
-		return absPath
-	}
-	return filepath.ToSlash(rel)
 }

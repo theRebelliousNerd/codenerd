@@ -3,7 +3,6 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
-	"codenerd/internal/tools"
 	"codenerd/internal/world/codemodel"
 	"fmt"
 	"path/filepath"
@@ -20,9 +19,9 @@ import (
 //  3. Aggregating language facts from all parsers
 //  4. Providing a unified interface for the rest of the system
 type ParserFactory struct {
-	mu          sync.RWMutex
-	parsers     map[string]CodeParser // extension -> parser (e.g., ".go" -> GoCodeParser)
-	projectRoot string                // For generating repo-anchored refs
+	mu                sync.RWMutex
+	parsers           map[string]CodeParser // extension -> parser (e.g., ".go" -> GoCodeParser)
+	scopePathIdentity                       // For generating repo-anchored refs
 }
 
 // NewParserFactory creates a new ParserFactory with the given project root.
@@ -30,8 +29,8 @@ type ParserFactory struct {
 func NewParserFactory(projectRoot string) *ParserFactory {
 	logging.WorldDebug("Creating ParserFactory with project root: %s", projectRoot)
 	return &ParserFactory{
-		parsers:     make(map[string]CodeParser),
-		projectRoot: projectRoot,
+		parsers:           make(map[string]CodeParser),
+		scopePathIdentity: newScopePathIdentity(projectRoot),
 	}
 }
 
@@ -170,12 +169,7 @@ func (f *ParserFactory) ProjectRoot() string {
 // RelativePath returns the path relative to the project root.
 // This is used for generating repo-anchored Ref URIs.
 func (f *ParserFactory) RelativePath(absPath string) string {
-	rel, err := filepath.Rel(f.projectRoot, absPath)
-	if err != nil {
-		return absPath
-	}
-	// Normalize to forward slashes for cross-platform consistency
-	return filepath.ToSlash(rel)
+	return f.relativePath(absPath)
 }
 
 // normalizeExtension ensures extensions are lowercase with leading dot.
@@ -199,33 +193,27 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 	factory.Register(NewMangleCodeParser(projectRoot))
 
 	// Register Python parser (Tree-sitter based)
-	factory.Register(NewPythonCodeParser(projectRoot))
+	factory.Register(newPythonCodeParser(factory.scopePathIdentity))
 
 	// Register TypeScript/JavaScript parser (Tree-sitter based)
-	factory.Register(NewTypeScriptCodeParser(projectRoot))
+	factory.Register(newTypeScriptCodeParser(factory.scopePathIdentity))
 
 	// Register Rust parser (Tree-sitter based)
-	factory.Register(NewRustCodeParser(projectRoot))
+	factory.Register(newRustCodeParser(factory.scopePathIdentity))
 
-	// Keep both spellings. Absolute inputs can use the same physical root as
-	// the world scanner. Parsers also accept source without an on-disk file.
-	var physicalRoot string
-	if projectRoot != "" {
-		physicalRoot, _ = tools.CanonicalWorkspaceRoot(projectRoot)
-	}
 	for _, parser := range []compiledScopeParser{
-		{root: projectRoot, language: codemodel.LangC, extensions: []string{".c", ".h"}},
-		{root: projectRoot, language: codemodel.LangCPP, extensions: []string{".C", ".H", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++"}},
-		{root: projectRoot, language: codemodel.LangCSharp, extensions: []string{".cs"}},
-		{root: projectRoot, language: codemodel.LangJava, extensions: []string{".java"}},
-		{root: projectRoot, language: codemodel.LangRuby, extensions: []string{".rb"}},
-		{root: projectRoot, language: codemodel.LangPHP, extensions: []string{".php"}},
-		{root: projectRoot, language: codemodel.LangSwift, extensions: []string{".swift"}},
-		{root: projectRoot, language: codemodel.LangKotlin, extensions: []string{".kt", ".kts"}},
-		{root: projectRoot, language: codemodel.LangSQL, extensions: []string{".sql"}},
-		{root: projectRoot, language: codemodel.LangBash, extensions: []string{".bash"}},
+		{language: codemodel.LangC, extensions: []string{".c", ".h"}},
+		{language: codemodel.LangCPP, extensions: []string{".C", ".H", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++"}},
+		{language: codemodel.LangCSharp, extensions: []string{".cs"}},
+		{language: codemodel.LangJava, extensions: []string{".java"}},
+		{language: codemodel.LangRuby, extensions: []string{".rb"}},
+		{language: codemodel.LangPHP, extensions: []string{".php"}},
+		{language: codemodel.LangSwift, extensions: []string{".swift"}},
+		{language: codemodel.LangKotlin, extensions: []string{".kt", ".kts"}},
+		{language: codemodel.LangSQL, extensions: []string{".sql"}},
+		{language: codemodel.LangBash, extensions: []string{".bash"}},
 	} {
-		parser.physicalRoot = physicalRoot
+		parser.scopePathIdentity = factory.scopePathIdentity
 		factory.Register(&parser)
 	}
 

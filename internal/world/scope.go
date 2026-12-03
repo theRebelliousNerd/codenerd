@@ -802,6 +802,9 @@ func (s *FileScope) detectModulePath() error {
 // (types.CanonicalPath), and seven policy rules joining the two families were
 // dead for as long as this family was absolute.
 func (s *FileScope) factPath(p string) string {
+	if s.parserFactory != nil && s.parserFactory.projectRoot == s.ProjectRoot {
+		return s.parserFactory.canonicalPath(p)
+	}
 	return types.CanonicalPath(s.ProjectRoot, p)
 }
 

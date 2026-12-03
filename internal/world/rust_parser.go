@@ -16,17 +16,21 @@ import (
 // RustCodeParser implements CodeParser for Rust source files.
 // It uses Tree-sitter for accurate AST parsing.
 type RustCodeParser struct {
-	projectRoot string
-	parser      *sitter.Parser
+	scopePathIdentity
+	parser *sitter.Parser
 }
 
 // NewRustCodeParser creates a new Rust parser.
 func NewRustCodeParser(projectRoot string) *RustCodeParser {
+	return newRustCodeParser(newScopePathIdentity(projectRoot))
+}
+
+func newRustCodeParser(paths scopePathIdentity) *RustCodeParser {
 	parser := sitter.NewParser()
 	parser.SetLanguage(rust.GetLanguage())
 	return &RustCodeParser{
-		projectRoot: projectRoot,
-		parser:      parser,
+		scopePathIdentity: paths,
+		parser:            parser,
 	}
 }
 
@@ -771,13 +775,4 @@ func (p *RustCodeParser) extractSerdeAttrs(body string) map[string]string {
 		}
 	}
 	return attrs
-}
-
-// relativePath returns the path relative to project root.
-func (p *RustCodeParser) relativePath(absPath string) string {
-	rel, err := filepath.Rel(p.projectRoot, absPath)
-	if err != nil {
-		return absPath
-	}
-	return filepath.ToSlash(rel)
 }

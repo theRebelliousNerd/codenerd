@@ -17,20 +17,24 @@ import (
 // TypeScriptCodeParser implements CodeParser for TypeScript and JavaScript source files.
 // It uses Tree-sitter for accurate AST parsing.
 type TypeScriptCodeParser struct {
-	projectRoot string
-	tsParser    *sitter.Parser
-	jsParser    *sitter.Parser
+	scopePathIdentity
+	tsParser *sitter.Parser
+	jsParser *sitter.Parser
 }
 
 // NewTypeScriptCodeParser creates a new TypeScript/JavaScript parser.
 func NewTypeScriptCodeParser(projectRoot string) *TypeScriptCodeParser {
+	return newTypeScriptCodeParser(newScopePathIdentity(projectRoot))
+}
+
+func newTypeScriptCodeParser(paths scopePathIdentity) *TypeScriptCodeParser {
 	tsParser := sitter.NewParser()
 	jsParser := sitter.NewParser()
 	jsParser.SetLanguage(javascript.GetLanguage())
 	return &TypeScriptCodeParser{
-		projectRoot: projectRoot,
-		tsParser:    tsParser,
-		jsParser:    jsParser,
+		scopePathIdentity: paths,
+		tsParser:          tsParser,
+		jsParser:          jsParser,
 	}
 }
 
@@ -645,13 +649,4 @@ func (p *TypeScriptCodeParser) extractHookCalls(body string) []string {
 	}
 
 	return hooks
-}
-
-// relativePath returns the path relative to project root.
-func (p *TypeScriptCodeParser) relativePath(absPath string) string {
-	rel, err := filepath.Rel(p.projectRoot, absPath)
-	if err != nil {
-		return absPath
-	}
-	return filepath.ToSlash(rel)
 }
