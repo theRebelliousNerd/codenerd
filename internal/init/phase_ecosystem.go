@@ -846,7 +846,9 @@ func (i *Initializer) persistEcosystemAtoms(ctx context.Context, atoms []*store.
 	}
 	dsn, err := sqlitepath.LiveURI(corpus, "", true)
 	if err != nil {
-		result.Warnings = append(result.Warnings, fmt.Sprintf("prompt corpus path was not usable: %v", err))
+		for _, atom := range atoms {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("prompt atom %s was not ingested: %v", atom.AtomID, err))
+		}
 		return
 	}
 	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)
