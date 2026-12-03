@@ -384,7 +384,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List every element of one file with its line span, kind, ref, rev, signature and doc line: for Go the header (package clause, file doc, build tags, imports) and every func, method, type, const and var; for Mangle every Decl, rule, fact and query; for Markdown every section (a heading with its body and nested sections, ref \"docs/guide.md:Install > Linux\"), fenced code block and table. " +
-			"A file that does not parse is listed too, with its errors and its broken region as a syntax_error element. Pass a row's ref to get_element to see the source. C, C++, C#, Java, Rust, Ruby, PHP and Swift have read-only declaration models.",
+			"A file with parse errors is listed with diagnostics. Supported repairable regions are labeled syntax_error. Pass a row's ref to get_element to see the source. C, C++, C#, Java, Rust, Ruby, PHP, Swift, Kotlin and SQL have read-only declaration models.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
@@ -476,7 +476,9 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	for _, r := range rows {
 		sb.WriteString(r + "\n")
 	}
-	if len(rows) > 0 {
+	if model.Language == codemodel.LangSQL && !model.Parsed {
+		fmt.Fprintf(&sb, "-- %d rows, partial SQL declaration evidence\n", len(rows))
+	} else if len(rows) > 0 {
 		fmt.Fprintf(&sb, "-- %d rows, complete\n", len(rows))
 	}
 	if !model.Parsed {

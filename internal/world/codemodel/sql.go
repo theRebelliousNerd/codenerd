@@ -1,0 +1,195 @@
+package codemodel
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode"
+
+	sitter "github.com/smacker/go-tree-sitter"
+	"github.com/smacker/go-tree-sitter/sql"
+)
+
+const maxSQLDiagnostics = 64
+
+// parseSQL catalogs source declarations. Owner, name and statement offsets
+// address the same LF-normalized source as every other CodeDOM model. The
+// grammar preserves authored whitespace and quoting within those lines.
+func parseSQL(path, source string) *File {
+	file := newFile(path, LangSQL, Normalize(source))
+	file.Parsed = true
+	parser := sitter.NewParser()
+	defer parser.Close()
+	parser.SetLanguage(sql.GetLanguage())
+	bytes := []byte(file.Source)
+	tree, err := parser.ParseCtx(context.Background(), nil, bytes)
+	if err != nil || tree == nil {
+		sqlDiagnostic(file, 1, 1, "SQL grammar could not parse input")
+		return file
+	}
+	defer tree.Close()
+
+	scan := compiledScan{file: file, source: bytes, declarationEnds: make(map[uint32]uint32, 1)}
+	root := tree.RootNode()
+	var statement, invalid *sitter.Node
+	for i := 0; i < int(root.ChildCount()); i++ {
+		node := root.Child(i)
+		switch node.Type() {
+		case ";":
+			scan.sqlStatement(statement, invalid, node.EndByte())
+			statement, invalid = nil, nil
+		case "comment", "marginalia":
+			// Comments before a statement do not belong to its span.
+		default:
+			// Separate grammar recovery fragments may follow an otherwise
+			// intact CREATE node. Refuse the whole statement in that case.
+			if statement == nil {
+				statement = node
+			} else if invalid == nil {
+				invalid = node
+			}
+		}
+	}
+	scan.sqlStatement(statement, invalid, 0)
+	numberSQLDuplicates(file)
+	return file
+}
+
+func (s *compiledScan) sqlStatement(statement, invalid *sitter.Node, end uint32) {
+	if statement == nil {
+		return
+	}
+	if statement.HasError() {
+		invalid = statement
+	}
+	if invalid != nil {
+		for invalid.HasError() && !invalid.IsError() && !invalid.IsMissing() {
+			child := sqlErrorChild(invalid)
+			if child == nil {
+				break
+			}
+			invalid = child
+		}
+		p := invalid.StartPoint()
+		sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "unrecognized or unsupported SQL syntax")
+		return
+	}
+	if statement.Type() != "statement" || statement.NamedChildCount() != 1 {
+		return
+	}
+	node := statement.NamedChild(0)
+	var decl compiledDecl
+	var owner string
+	relation := sqlDirectChild(node, "object_reference")
+	switch node.Type() {
+	case "create_table":
+		decl.name, owner = sqlObjectName(relation, s.source)
+		decl.kind, decl.body = KindSQLTable, sqlDirectChild(node, "column_definitions")
+	case "create_view":
+		decl.name, owner = sqlObjectName(relation, s.source)
+		decl.kind, decl.body = KindSQLView, sqlDirectChild(node, "create_query")
+	case "create_index":
+		// The pinned grammar labels the index's optional name "column".
+		// The table/indexed columns live in separate grammar subtrees.
+		name, schema := sqlObjectName(relation, s.source)
+		if sqlIdentifier(name, s.source) {
+			owner = compiledOwner(schema, name.Content(s.source))
+			decl.name = node.ChildByFieldName("column")
+		}
+		decl.kind, decl.body = KindSQLIndex, sqlDirectChild(node, "index_fields")
+	default:
+		if sqlDirectChild(node, "keyword_create") != nil {
+			p := node.StartPoint()
+			sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "SQL CREATE form is outside the supported declaration subset")
+		}
+		return
+	}
+	if !sqlIdentifier(decl.name, s.source) || decl.body == nil {
+		p := node.StartPoint()
+		sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "SQL declaration form is outside the supported named subset")
+		return
+	}
+	name := decl.name.Content(s.source)
+	s.declarationEnds[node.StartByte()] = end
+	before := len(s.file.Elements)
+	s.add(node, decl, name, compiledOwner(owner, name), owner)
+	if len(s.file.Elements) > before {
+		s.file.Elements[before].DeclLine = s.file.Elements[before].StartLine
+	}
+	delete(s.declarationEnds, node.StartByte())
+}
+
+func sqlObjectName(ref *sitter.Node, source []byte) (*sitter.Node, string) {
+	if ref == nil {
+		return nil, ""
+	}
+	name := ref.ChildByFieldName("name")
+	schema := ref.ChildByFieldName("schema")
+	if schema == nil {
+		return name, ""
+	}
+	if !sqlIdentifier(schema, source) {
+		return nil, ""
+	}
+	return name, schema.Content(source)
+}
+
+func sqlIdentifier(n *sitter.Node, source []byte) bool {
+	if n == nil || n.IsMissing() || n.HasError() {
+		return false
+	}
+	name := n.Content(source)
+	if name == "" || strings.ContainsFunc(name, unicode.IsControl) {
+		return false
+	}
+	// The grammar parses double-quoted index names as string literals.
+	// Admit only SQL identifier quoting and never a single-quoted string.
+	if n.Type() == "literal" || strings.HasPrefix(name, "\"") {
+		return len(name) > 2 && name[0] == '"' && name[len(name)-1] == '"'
+	}
+	return n.Type() == "identifier"
+}
+
+func sqlDirectChild(n *sitter.Node, kind string) *sitter.Node {
+	for i := 0; i < int(n.NamedChildCount()); i++ {
+		if child := n.NamedChild(i); child.Type() == kind {
+			return child
+		}
+	}
+	return nil
+}
+
+func sqlErrorChild(n *sitter.Node) *sitter.Node {
+	for i := 0; i < int(n.ChildCount()); i++ {
+		if child := n.Child(i); child.HasError() || child.IsMissing() {
+			return child
+		}
+	}
+	return nil
+}
+
+func sqlDiagnostic(file *File, line, column int, message string) {
+	file.Parsed = false
+	if file.Err == nil {
+		file.Err = fmt.Errorf("SQL syntax at %d:%d: %s", line, column, message)
+	}
+	if len(file.Errors) < maxSQLDiagnostics {
+		file.Errors = append(file.Errors, SyntaxError{Line: line, Column: column, Msg: message})
+	}
+}
+
+func numberSQLDuplicates(file *File) {
+	counts := make(map[string]int)
+	for _, element := range file.Elements {
+		counts[element.Key]++
+	}
+	ordinal := make(map[string]int)
+	for i := range file.Elements {
+		element := &file.Elements[i]
+		if counts[element.Key] > 1 {
+			ordinal[element.Key]++
+			element.Key += "#" + strconv.Itoa(ordinal[element.Key])
+		}
+	}
+}

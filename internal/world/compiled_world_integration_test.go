@@ -335,3 +335,103 @@ func TestOpenPHPFileScopeContainsOnlyObservedFile(t *testing.T) {
 		return f.Predicate == "file_in_scope" && f.Args[0] == path && f.Args[2] == "/php"
 	}))
 }
+
+func TestSQLProjectsDeclarationsOverLegacyWorldCache(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	const path = "db/schema.sql"
+	const source = "CREATE TABLE main.\"thing.x\" (v INTEGER);\r\n" +
+		"CREATE VIEW main.summary AS SELECT v FROM main.\"thing.x\";\r" +
+		"CREATE INDEX idx ON \"thing.x\" (v);\nSELECT v FROM reference_only;"
+	writeWorkspaceFile(t, root, path, source)
+	db, err := store.NewLocalStore(filepath.Join(t.TempDir(), "world.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	kernel, err := core.NewRealKernelWithWorkspace(root)
+	require.NoError(t, err)
+	config := DefaultScannerConfig()
+	config.MaxASTFileBytes = int64(len(source) - 1)
+	scanner := NewScannerWithConfig(config)
+	opts := IncrementalOptions{SkipWhenUnchanged: true}
+	_, err = scanner.Refresh(ctx, root, db, kernel, opts)
+	require.NoError(t, err)
+	aboveCap, _, err := db.LoadWorldFactsForFile(path, "fast")
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(aboveCap, func(f store.WorldFactInput) bool {
+		return f.Predicate == "symbol_graph"
+	}))
+	// The scanner compares the configured limit with raw disk bytes. The
+	// normalized model is smaller than this fixture's raw file size.
+	config.MaxASTFileBytes = int64(len(source))
+	scanner = NewScannerWithConfig(config)
+
+	// Version zero is how the scanner recorded SQL before it had the
+	// declaration projection. Seed an unversioned deep row, too.
+	cache := NewFileCache(root)
+	cache.markCompiledSymbols(physicalFixturePath(t, filepath.Join(root, path)), 0)
+	require.NoError(t, cache.Save())
+	require.NoError(t, db.ReplaceWorldFactsForFile(path, "deep", "legacy", []store.WorldFactInput{
+		{Predicate: "code_defines", Args: []any{path, path + ":wrong", core.MangleAtom("/function"), int64(1), int64(1)}},
+	}))
+	refresh, err := scanner.Refresh(ctx, root, db, kernel, opts)
+	require.NoError(t, err)
+	require.NotEmpty(t, refresh.ChangedFiles)
+	retired, _, err := db.LoadWorldFactsForFile(path, "deep")
+	require.NoError(t, err)
+	require.Empty(t, retired)
+
+	fast, _, err := db.LoadWorldFactsForFile(path, "fast")
+	require.NoError(t, err)
+	var declarationIDs []string
+	var topologyHash string
+	for _, f := range fast {
+		switch f.Predicate {
+		case "file_topology":
+			topologyHash = types.ExtractString(f.Args[1])
+		case "symbol_graph":
+			declarationIDs = append(declarationIDs, types.ExtractString(f.Args[0]))
+		case "dependency_link", "code_calls":
+			t.Errorf("SQL received unsupported %s fact", f.Predicate)
+		}
+	}
+	require.Equal(t, hashObservedBytes([]byte(source)), topologyHash)
+	require.ElementsMatch(t, []string{
+		path + `:main."thing.x"`, path + ":main.summary", path + `:"thing.x".idx`,
+	}, declarationIDs)
+	deep, err := EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, deep.FilesParsed)
+	require.NoError(t, ApplyDeepResult(kernel, db, deep))
+	_, fingerprint, err := db.LoadWorldFactsForFile(path, "deep")
+	require.NoError(t, err)
+	stamp, ok := parseContentFingerprint(strings.TrimPrefix(fingerprint, compiledSymbolStamp))
+	require.True(t, ok)
+	require.Equal(t, hashObservedBytes([]byte(source)), stamp.hash)
+	for _, ref := range declarationIDs {
+		findCompiledDefinition(t, kernel, path, ref, 1)
+	}
+	index := NewStructureIndex(root)
+	target, uses, stats, err := index.Uses(ctx, path+":main.summary")
+	require.NoError(t, err)
+	require.Equal(t, "view", target.Kind)
+	require.Empty(t, uses)
+	require.NotEmpty(t, stats.Deficits)
+
+	facts, err := NewCodeElementFacts(root).FileFacts(path)
+	require.NoError(t, err)
+	var interactions []string
+	for _, fact := range facts {
+		if fact.Predicate == "code_interactable" {
+			require.Equal(t, "/view", fact.Args[1])
+			interactions = append(interactions, types.ExtractString(fact.Args[0]))
+		}
+		require.NotEqual(t, "code_calls", fact.Predicate)
+	}
+	require.ElementsMatch(t, declarationIDs, interactions)
+	for _, f := range deep.NewFacts {
+		require.Equal(t, "code_defines", f.Predicate)
+	}
+	reuse, err := EnsureDeepFactsInRoot(ctx, root, []string{path}, db, 1)
+	require.NoError(t, err)
+	require.Zero(t, reuse.FilesParsed)
+}
