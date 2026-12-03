@@ -3,8 +3,14 @@ package world
 import (
 	"fmt"
 
+	"codenerd/internal/store"
 	"codenerd/internal/types"
 )
+
+type fastDeepRetirement struct {
+	db          *store.LocalStore
+	acknowledge map[string]string
+}
 
 // ApplyIncrementalResult updates the kernel with an incremental scan result.
 // For Full results, it replaces the scanner-owned world predicates.
@@ -13,6 +19,25 @@ func ApplyIncrementalResult(kernel types.Kernel, res *IncrementalResult) error {
 	if res == nil {
 		return nil
 	}
+	retirement := res.deepRetirement
+	if retirement == nil {
+		return applyIncrementalResult(kernel, res)
+	}
+	defer retirement.db.LockDeepProjection()()
+	generations := make(map[string]store.DeepPublication, len(retirement.acknowledge))
+	for path, generation := range retirement.acknowledge {
+		generations[path] = store.DeepPublication{Generation: generation}
+	}
+	if err := retirement.db.VerifyDeepPublication(generations); err != nil {
+		return err
+	}
+	if err := applyIncrementalResult(kernel, res); err != nil {
+		return err
+	}
+	return retirement.db.AcknowledgeDeepPublication(retirement.acknowledge)
+}
+
+func applyIncrementalResult(kernel types.Kernel, res *IncrementalResult) error {
 	if res.Orientation != nil && res.Orientation.Refreshed {
 		if _, ok := types.TransactorOf(kernel); !ok {
 			return fmt.Errorf("apply orientation refresh: kernel %T does not support transactions", kernel)
@@ -68,7 +93,15 @@ func ApplyIncrementalResult(kernel types.Kernel, res *IncrementalResult) error {
 	// again made the kernel see the whole world change and run a full
 	// fixpoint; only the facts that are not asserted again are retracted.
 	if retract := notReasserted(res.RetractFacts, res.NewFacts); len(retract) > 0 {
-		_ = kernel.RetractExactFactsBatch(toTypesFacts(retract))
+		if res.deepRetirement != nil {
+			// A journal is cleared only after its exact retractions have
+			// reached the kernel. Keep the failed delta retryable.
+			if err := publishDeepFacts(kernel, &DeepResult{RetractFacts: toTypesFacts(retract)}); err != nil {
+				return fmt.Errorf("retire pending deep facts: %w", err)
+			}
+		} else {
+			_ = kernel.RetractExactFactsBatch(toTypesFacts(retract))
+		}
 	}
 	edgesChanged := importEdgesChanged(res.RetractFacts, res.NewFacts)
 

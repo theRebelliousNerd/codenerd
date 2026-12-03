@@ -413,6 +413,12 @@ func (p worldWritePhases) log(files, rows int) {
 
 // DeleteWorldFiles removes world_files and all cached facts for multiple files.
 func (s *LocalStore) DeleteWorldFiles(paths []string) error {
+	return s.DeleteWorldFilesPreservingDeepPublications(paths, nil)
+}
+
+// DeleteWorldFilesPreservingDeepPublications removes file caches while leaving
+// selected recovery journals available until the live retractions succeed.
+func (s *LocalStore) DeleteWorldFilesPreservingDeepPublications(paths []string, preserve map[string]string) error {
 	if len(paths) == 0 {
 		return nil
 	}
@@ -429,7 +435,7 @@ func (s *LocalStore) DeleteWorldFiles(paths []string) error {
 	}
 	defer tx.Rollback()
 
-	factStmt, err := tx.Prepare("DELETE FROM world_facts WHERE path = ?")
+	factStmt, err := tx.Prepare("DELETE FROM world_facts WHERE path = ? AND (NOT ? OR depth != ?)")
 	if err != nil {
 		return err
 	}
@@ -442,7 +448,8 @@ func (s *LocalStore) DeleteWorldFiles(paths []string) error {
 	defer fileStmt.Close()
 
 	for _, path := range paths {
-		if _, err := factStmt.Exec(path); err != nil {
+		_, keepJournal := preserve[path]
+		if _, err := factStmt.Exec(path, keepJournal, deepPublicationDepth); err != nil {
 			return err
 		}
 		if _, err := fileStmt.Exec(path); err != nil {

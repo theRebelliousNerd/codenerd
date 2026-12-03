@@ -93,7 +93,7 @@ func TestDeepScanFingerprintAndFactsUseOneSource(t *testing.T) {
 			updates := []store.FileUpdates{{Meta: store.WorldFileMeta{
 				Path: tc.filename, Hash: hashObservedBytes([]byte(tc.after)),
 			}}}
-			retired, _, _, err := staleNonGoDepths(db, root, []string{tc.filename}, nil, updates)
+			retired, _, _, _, err := staleNonGoDepths(db, root, []string{tc.filename}, nil, updates)
 			require.NoError(t, err)
 			require.Empty(t, retired)
 		})

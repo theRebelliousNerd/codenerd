@@ -120,9 +120,9 @@ func hashObservedBytes(content []byte) string {
 // staleNonGoDepths retires deep evidence superseded by a fast scan. A
 // non-Go fast refresh does not remap these files deeply. Go has a separate
 // package-level dependency path through prepareSiblingCallRows.
-func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []string, updates []store.FileUpdates) ([]string, []core.Fact, bool, error) {
+func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []string, updates []store.FileUpdates) ([]string, []core.Fact, bool, map[string]string, error) {
 	if db == nil || (len(changed) == 0 && len(deleted) == 0) {
-		return nil, nil, false, nil
+		return nil, nil, false, nil, nil
 	}
 	candidates := make([]string, 0, len(changed)+len(deleted))
 	for _, group := range [][]string{changed, deleted} {
@@ -132,9 +132,9 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 			}
 		}
 	}
-	cached, err := db.LoadDeepWorldFiles(candidates)
+	cached, err := db.LoadDeepWorldFilesForRetirement(candidates)
 	if err != nil || len(cached) == 0 {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 	hashes := make(map[string]string, len(updates))
 	for _, update := range updates {
@@ -143,6 +143,7 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 	var paths []string
 	var facts []core.Fact
 	corrupt := false
+	var acknowledge map[string]string
 	for _, canonical := range candidates {
 		old, ok := cached[canonical]
 		if !ok {
@@ -162,10 +163,22 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 				}
 			}
 		}
+		if len(old.Facts) == 0 && len(old.Retractions) == 0 && !old.Corrupt && !old.JournalCorrupt {
+			continue // Only the acknowledged generation marker remains.
+		}
 		paths = append(paths, canonical)
-		for _, input := range old.Facts {
-			facts = append(facts, core.Fact{Predicate: input.Predicate, Args: input.Args})
+		corrupt = corrupt || old.JournalCorrupt
+		if old.Generation != "" && (len(old.Retractions) != 0 || old.JournalCorrupt) {
+			if acknowledge == nil {
+				acknowledge = make(map[string]string)
+			}
+			acknowledge[canonical] = old.Generation
+		}
+		for _, rows := range [][]store.WorldFactInput{old.Facts, old.Retractions} {
+			for _, input := range rows {
+				facts = append(facts, core.Fact{Predicate: input.Predicate, Args: input.Args})
+			}
 		}
 	}
-	return paths, facts, corrupt, nil
+	return paths, facts, corrupt, acknowledge, nil
 }

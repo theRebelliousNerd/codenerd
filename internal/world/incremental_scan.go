@@ -43,6 +43,7 @@ type IncrementalResult struct {
 	WorldApplied     bool
 	Published        bool
 	deepCacheCorrupt bool
+	deepRetirement   *fastDeepRetirement
 	Full             bool
 	Unchanged        bool
 	NewFacts         []core.Fact
@@ -728,11 +729,14 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		return nil, generationErr
 	}
 
+	if db != nil {
+		defer db.LockDeepProjection()()
+	}
 	deepRows, deepErr := prepareSiblingCallRows(ctx, root, db, currentFiles, callSiblings)
 	if deepErr != nil {
 		return nil, deepErr
 	}
-	retired, stale, corruptDeep, err := staleNonGoDepths(db, root, changed, deleted, updates)
+	retired, stale, corruptDeep, acknowledgeDeep, err := staleNonGoDepths(db, root, changed, deleted, updates)
 	if err != nil {
 		return nil, err
 	}
@@ -756,6 +760,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		DirectoryCount:   dirCount,
 		ProjectLanguage:  globals.projectLanguage,
 		TreatmentFacts:   treatment.coverageFacts(),
+	}
+	if len(acknowledgeDeep) > 0 {
+		res.deepRetirement = &fastDeepRetirement{db: db, acknowledge: acknowledgeDeep}
 	}
 	if err := refreshOrientationForScan(ctx, root, res); err != nil {
 		return nil, err
@@ -794,7 +801,10 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		for _, p := range deleted {
 			canonicalDeleted = append(canonicalDeleted, canonicalScanPath(root, p))
 		}
-		if err := db.DeleteWorldFiles(canonicalDeleted); err != nil {
+		if err := db.DeleteWorldFilesPreservingDeepPublications(canonicalDeleted, acknowledgeDeep); err != nil {
+			if len(acknowledgeDeep) > 0 {
+				return nil, err
+			}
 			logging.WorldWarn("ScanWorkspaceIncremental: failed to batch delete world files: %v", err)
 		}
 	}
