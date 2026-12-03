@@ -556,7 +556,11 @@ func collectFacts(store *factstore.SimpleColumnStore) ([]types.Fact, error) {
 	var out []types.Fact
 	for _, p := range preds {
 		if err := store.GetFacts(ast.NewQuery(p), func(a ast.Atom) error {
-			out = append(out, atomToFact(a))
+			fact, err := atomToFact(a)
+			if err != nil {
+				return err
+			}
+			out = append(out, fact)
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("factsnap: collect facts for %s/%d: %w", p.Symbol, p.Arity, err)
@@ -565,23 +569,20 @@ func collectFacts(store *factstore.SimpleColumnStore) ([]types.Fact, error) {
 	return out, nil
 }
 
-// atomToFact mirrors the conversion in internal/core/kernel_query.go but is
-// duplicated here to avoid an import cycle. Argument typing intentionally
-// matches the most common forms: name constants become MangleAtom (preserving
-// the leading slash so round-trips stay symmetric). Strings that the host
-// would re-encode as names become MangleString. Ordinary strings and numeric
-// constants use their Go equivalents.
-//
-// See baseTermToValue below for the deliberate divergence from core.
-func atomToFact(a ast.Atom) types.Fact {
+// atomToFact retains the argument types that Fact.ToAtom will reassert.
+func atomToFact(a ast.Atom) (types.Fact, error) {
 	args := make([]any, len(a.Args))
 	for i, term := range a.Args {
-		args[i] = baseTermToValue(term)
+		value, err := baseTermToValue(term)
+		if err != nil {
+			return types.Fact{}, fmt.Errorf("argument %d: %w", i+1, err)
+		}
+		args[i] = value
 	}
 	return types.Fact{
 		Predicate: a.Predicate.Symbol,
 		Args:      args,
-	}
+	}, nil
 }
 
 // baseTermToValue is the snapshot-side twin of core.baseTermToValue
@@ -599,36 +600,37 @@ func atomToFact(a ast.Atom) types.Fact {
 //     file extension or more than two slashes, so "/a/b/c.go" would silently
 //     degrade from a name constant to a string constant on the second hop.
 //
-// Unifying them therefore means changing one set of consumers, not moving a
-// function: a shared helper under internal/types would have to pick one
-// behaviour and migrate the other package's callers and tests. That is the
-// open item recorded in Docs/architecture/persist/OPEN-QUESTIONS.md (Q5); until
-// it is taken, TestNameConstant_WhenRoundTripped_ShouldStayMangleAtom in this
-// package and the core query tests pin the two behaviours independently so the
-// divergence cannot widen unnoticed.
-func baseTermToValue(term ast.BaseTerm) any {
+// Go containers passed to Fact.ToAtom encode JSON text. A native structured
+// term from a SimpleColumn file needs a different carrier to keep its type.
+func baseTermToValue(term ast.BaseTerm) (any, error) {
 	c, ok := term.(ast.Constant)
 	if !ok {
-		return fmt.Sprintf("%v", term)
+		return nil, fmt.Errorf("nonconstant Mangle term %T", term)
 	}
 	switch c.Type {
 	case ast.NameType:
 		// Preserve the slash so that Write -> Read returns MangleAtom-shaped
 		// values that ToAtom() will encode the same way next round.
-		return types.MangleAtom(c.Symbol)
+		return types.MangleAtom(c.Symbol), nil
 	case ast.StringType:
 		if types.MangleConstantFromString(c.Symbol).Type == ast.NameType {
-			return types.MangleString(c.Symbol)
+			return types.MangleString(c.Symbol), nil
 		}
-		return c.Symbol
+		return c.Symbol, nil
 	case ast.BytesType:
-		return c.Symbol
+		return nil, errors.New("unsupported Mangle byte string")
 	case ast.NumberType:
-		return c.NumValue
+		return c.NumValue, nil
 	case ast.Float64Type:
 		v, _ := c.Float64Value()
-		return v
+		return v, nil
+	case ast.TimeType:
+		return time.Unix(0, c.NumValue).UTC(), nil
+	case ast.DurationType:
+		return time.Duration(c.NumValue), nil
+	case ast.PairShape, ast.ListShape, ast.MapShape, ast.StructShape:
+		return nil, fmt.Errorf("unsupported structured Mangle constant type %d", c.Type)
 	default:
-		return c.Symbol
+		return nil, fmt.Errorf("unsupported Mangle constant type %d", c.Type)
 	}
 }
