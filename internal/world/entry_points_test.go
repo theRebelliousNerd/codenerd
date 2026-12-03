@@ -142,6 +142,12 @@ func entryPointPaths(facts []core.Fact) []string {
 
 func TestEntryPoints_LegacyRowsMigrateOnce(t *testing.T) {
 	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "workspace-alias")
+	if err := os.Symlink(root, alias); err == nil {
+		root = alias
+	} else {
+		t.Logf("workspace symlink unavailable: %v", err)
+	}
 	const desired = "app/launch.go"
 	const oldFull = "app/helper.go"
 	const oldDelta = "web/library.js"
@@ -199,7 +205,7 @@ func TestEntryPoints_LegacyRowsMigrateOnce(t *testing.T) {
 	var mu sync.Mutex
 	opts.runDeltaFile = func(path string, run func()) {
 		mu.Lock()
-		workers = append(workers, canonicalScanPath(root, path))
+		workers = append(workers, path)
 		mu.Unlock()
 		run()
 	}
@@ -207,7 +213,16 @@ func TestEntryPoints_LegacyRowsMigrateOnce(t *testing.T) {
 	delta, err := scanner.ScanWorkspaceIncremental(t.Context(), root, db, opts)
 	require.NoError(t, err)
 	require.False(t, delta.Full)
-	require.Equal(t, []string{unrelated}, workers)
+	// Workers receive physical walk paths even when callers supply a root
+	// alias. The facts they produce still carry workspace-relative keys.
+	require.Equal(t, []string{physicalFixturePath(t, filepath.Join(root, unrelated))}, workers)
+	var topologyPaths []string
+	for _, fact := range delta.NewFacts {
+		if fact.Predicate == "file_topology" {
+			topologyPaths = append(topologyPaths, types.ExtractString(fact.Args[0]))
+		}
+	}
+	require.Equal(t, []string{unrelated}, topologyPaths)
 	require.Empty(t, entryPointPaths(delta.NewFacts))
 	require.Empty(t, entryPointPaths(delta.RetractFacts))
 }
