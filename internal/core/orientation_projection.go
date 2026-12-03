@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"codenerd/internal/atomicfile"
+	"codenerd/internal/mangle"
 
 	"golang.org/x/sync/singleflight"
 )
@@ -15,9 +16,14 @@ import (
 // The cache retains one parsed snapshot per projection path. Published entries
 // are immutable. Each kernel receives its own argument and row slices.
 type orientationProjectionCacheEntry struct {
-	key   [sha256.Size]byte
-	decls string
-	facts []Fact
+	key [sha256.Size]byte
+	parsedOrientationProjection
+}
+
+type parsedOrientationProjection struct {
+	decls        string
+	facts        []Fact
+	usesZoneData bool
 }
 
 var (
@@ -77,36 +83,40 @@ func loadOrientationProjection(path string) (string, []Fact, error) {
 	body := buffer.Bytes()
 	key := sha256.Sum256(body)
 	// Concurrent boots can span a refresh. Only readers of the same path
-	// and source bytes can share their parse, including parse failures.
-	v, err, _ := orientationProjectionFlight.Do(path+"\x00"+string(key[:]), func() (any, error) {
+	// and source bytes can share a parse independent of named timezones.
+	v, err, shared := orientationProjectionFlight.Do(path+"\x00"+string(key[:]), func() (any, error) {
 		orientationProjectionCacheMu.Lock()
 		entry, found := orientationProjectionCache[path]
 		orientationProjectionCacheMu.Unlock()
 		if found && entry.key == key {
 			return entry, nil
 		}
-		decls, facts, err := cachedProjectionParse(projectionCachePath(path), key, func() (string, []Fact, error) {
+		projection, err := cachedProjectionParse(projectionCachePath(path), key, func() (parsedOrientationProjection, error) {
 			return parseProjectionText(path, body)
 		})
-		if err != nil {
-			return nil, err
+		entry = orientationProjectionCacheEntry{key: key, parsedOrientationProjection: projection}
+		if err == nil && !projection.usesZoneData {
+			orientationProjectionCacheMu.Lock()
+			orientationProjectionCache[path] = entry
+			orientationProjectionCacheMu.Unlock()
 		}
-		entry = orientationProjectionCacheEntry{key: key, decls: decls, facts: facts}
-		orientationProjectionCacheMu.Lock()
-		orientationProjectionCache[path] = entry
-		orientationProjectionCacheMu.Unlock()
-		return entry, nil
+		return entry, err
 	})
+	projection := v.(orientationProjectionCacheEntry).parsedOrientationProjection
+	if projection.usesZoneData && shared {
+		// A result (or error) that depended on zone files belongs to its
+		// own read. Only an unshared evaluation can be returned directly.
+		projection, err = parseProjectionText(path, body)
+	}
 	if err != nil {
 		return "", nil, err
 	}
-	entry := v.(orientationProjectionCacheEntry)
-	return entry.decls, cloneOrientationFacts(entry.facts), nil
+	return projection.decls, cloneOrientationFacts(projection.facts), nil
 }
 
 // parseProjectionText splits the projection text into its declarations and
 // parses its rows, which must all be ground facts.
-func parseProjectionText(path string, body []byte) (string, []Fact, error) {
+func parseProjectionText(path string, body []byte) (parsedOrientationProjection, error) {
 	var decls, rows strings.Builder
 	rowCount := 0
 	for _, line := range strings.Split(string(body), "\n") {
@@ -127,21 +137,22 @@ func parseProjectionText(path string, body []byte) (string, []Fact, error) {
 	if declarations != "" {
 		unit, err := parseUnit(strings.NewReader(declarations))
 		if err != nil {
-			return "", nil, fmt.Errorf("orientation projection %s declarations: %w", path, err)
+			return parsedOrientationProjection{}, fmt.Errorf("orientation projection %s declarations: %w", path, err)
 		}
 		if len(unit.Clauses) != 0 {
-			return "", nil, fmt.Errorf("orientation projection %s: declarations contain clauses", path)
+			return parsedOrientationProjection{}, fmt.Errorf("orientation projection %s: declarations contain clauses", path)
 		}
 	}
 	if rowCount == 0 {
-		return declarations, nil, nil
+		return parsedOrientationProjection{decls: declarations}, nil
 	}
-	facts, err := parseGroundSourceFacts(rows.String(), false)
+	var evaluation mangle.GroundSourceEvaluation
+	facts, err := parseGroundSourceFacts(rows.String(), false, evaluation.Eval)
 	if err != nil {
-		return "", nil, fmt.Errorf("orientation projection %s: %w", path, err)
+		return parsedOrientationProjection{usesZoneData: evaluation.UsesZoneData}, fmt.Errorf("orientation projection %s: %w", path, err)
 	}
 	if len(facts) != rowCount {
-		return "", nil, fmt.Errorf("orientation projection %s: %d of %d rows are ground facts; the projection carries rows only", path, len(facts), rowCount)
+		return parsedOrientationProjection{}, fmt.Errorf("orientation projection %s: %d of %d rows are ground facts; the projection carries rows only", path, len(facts), rowCount)
 	}
-	return declarations, facts, nil
+	return parsedOrientationProjection{decls: declarations, facts: facts, usesZoneData: evaluation.UsesZoneData}, nil
 }

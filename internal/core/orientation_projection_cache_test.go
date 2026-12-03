@@ -38,25 +38,25 @@ func writeProjection(t *testing.T, workspace, text string) string {
 func TestParsedProjectionCacheAnswersAsTheParser(t *testing.T) {
 	ws := t.TempDir()
 	path := writeProjection(t, ws, projectionFixture)
-	wantDecls, wantFacts, err := parseProjectionText(path, []byte(projectionFixture))
+	want, err := parseProjectionText(path, []byte(projectionFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
 	parses := 0
-	parse := func(text string) func() (string, []Fact, error) {
-		return func() (string, []Fact, error) {
+	parse := func(text string) func() (parsedOrientationProjection, error) {
+		return func() (parsedOrientationProjection, error) {
 			parses++
 			return parseProjectionText(path, []byte(text))
 		}
 	}
 	cache := projectionCachePath(path)
 	for i := 0; i < 2; i++ {
-		decls, facts, err := cachedProjectionParse(cache, sha256.Sum256([]byte(projectionFixture)), parse(projectionFixture))
+		actual, err := cachedProjectionParse(cache, sha256.Sum256([]byte(projectionFixture)), parse(projectionFixture))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if decls != wantDecls || !reflect.DeepEqual(facts, wantFacts) {
-			t.Fatalf("pass %d: cache answered %q %v, parser %q %v", i, decls, facts, wantDecls, wantFacts)
+		if actual.decls != want.decls || !reflect.DeepEqual(actual.facts, want.facts) {
+			t.Fatalf("pass %d: cache answered %q %v, parser %q %v", i, actual.decls, actual.facts, want.decls, want.facts)
 		}
 	}
 	if parses != 1 {
@@ -67,19 +67,19 @@ func TestParsedProjectionCacheAnswersAsTheParser(t *testing.T) {
 	}
 
 	changed := projectionFixture + `oriented_document("Docs/new.md", "d3").` + "\n"
-	_, facts, err := cachedProjectionParse(cache, sha256.Sum256([]byte(changed)), parse(changed))
+	actual, err := cachedProjectionParse(cache, sha256.Sum256([]byte(changed)), parse(changed))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parses != 2 || len(facts) != len(wantFacts)+1 {
-		t.Fatalf("a changed text was not parsed again (parses %d, rows %d)", parses, len(facts))
+	if parses != 2 || len(actual.facts) != len(want.facts)+1 {
+		t.Fatalf("a changed text was not parsed again (parses %d, rows %d)", parses, len(actual.facts))
 	}
 
 	if err := os.WriteFile(cache, []byte("garbage"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, facts, err := cachedProjectionParse(cache, sha256.Sum256([]byte(changed)), parse(changed)); err != nil || len(facts) != len(wantFacts)+1 || parses != 3 {
-		t.Fatalf("an unreadable cache: rows %d, parses %d, err %v", len(facts), parses, err)
+	if actual, err := cachedProjectionParse(cache, sha256.Sum256([]byte(changed)), parse(changed)); err != nil || len(actual.facts) != len(want.facts)+1 || parses != 3 {
+		t.Fatalf("an unreadable cache: rows %d, parses %d, err %v", len(actual.facts), parses, err)
 	}
 }
 
@@ -88,11 +88,11 @@ func TestParsedProjectionCacheAnswersAsTheParser(t *testing.T) {
 func TestKernelBootsTheSameRowsFromTheRememberedParse(t *testing.T) {
 	ws := t.TempDir()
 	path := writeProjection(t, ws, projectionFixture)
-	_, parsed, err := parseProjectionText(path, []byte(projectionFixture))
+	parsed, err := parseProjectionText(path, []byte(projectionFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := cachedProjectionParse(projectionCachePath(path), sha256.Sum256([]byte(projectionFixture)), func() (string, []Fact, error) {
+	if _, err := cachedProjectionParse(projectionCachePath(path), sha256.Sum256([]byte(projectionFixture)), func() (parsedOrientationProjection, error) {
 		return parseProjectionText(path, []byte(projectionFixture))
 	}); err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestKernelBootsTheSameRowsFromTheRememberedParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range parsed {
+	for _, want := range parsed.facts {
 		rows, err := k.Query(want.Predicate)
 		if err != nil {
 			t.Fatal(err)

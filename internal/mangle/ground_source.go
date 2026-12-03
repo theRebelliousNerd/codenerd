@@ -14,10 +14,20 @@ import (
 // persistence. A native temporal value must fit signed nanoseconds at every
 // level. Rule evaluation continues to use the pinned Mangle evaluator directly.
 func EvalGroundSource(term ast.BaseTerm) (ast.Constant, error) {
-	return evalGroundSource(term, false)
+	return evalGroundSource(term, false, nil)
 }
 
-func evalGroundSource(term ast.BaseTerm, temporalOperand bool) (ast.Constant, error) {
+// GroundSourceEvaluation records dependencies shared across a batch of
+// evaluated ground arguments. A named zone can change outside the source.
+type GroundSourceEvaluation struct {
+	UsesZoneData bool
+}
+
+func (evaluation *GroundSourceEvaluation) Eval(term ast.BaseTerm) (ast.Constant, error) {
+	return evalGroundSource(term, false, &evaluation.UsesZoneData)
+}
+
+func evalGroundSource(term ast.BaseTerm, temporalOperand bool, usesZoneData *bool) (ast.Constant, error) {
 	switch term := term.(type) {
 	case ast.Constant:
 		return term, nil
@@ -35,14 +45,14 @@ func evalGroundSource(term ast.BaseTerm, temporalOperand bool) (ast.Constant, er
 		}
 		args := make([]ast.BaseTerm, len(term.Args))
 		for i, arg := range term.Args {
-			value, err := evalGroundSource(arg, numberIsTemporal)
+			value, err := evalGroundSource(arg, numberIsTemporal, usesZoneData)
 			if err != nil {
 				return ast.Constant{}, err
 			}
 			args[i] = value
 		}
 		term.Args = args
-		result, err := evalGroundApplication(term, temporalOperand)
+		result, err := evalGroundApplication(term, temporalOperand, usesZoneData)
 		if err != nil {
 			return ast.Constant{}, fmt.Errorf("%s: %w", symbol, err)
 		}
@@ -52,15 +62,23 @@ func evalGroundSource(term ast.BaseTerm, temporalOperand bool) (ast.Constant, er
 	}
 }
 
-func evalGroundApplication(fn ast.ApplyFn, temporalOperand bool) (ast.Constant, error) {
+func evalGroundApplication(fn ast.ApplyFn, temporalOperand bool, usesZoneData *bool) (ast.Constant, error) {
 	symbol := fn.Function.Symbol
 	arg := func(i int) ast.Constant { return fn.Args[i].(ast.Constant) }
 
 	switch symbol {
 	case symbols.TimeParseCivil.Symbol, symbols.TimeFormatCivil.Symbol, symbols.TimeTruncCivil.Symbol,
 		symbols.TimeAddCivil.Symbol, symbols.TimeWeekdayCivil.Symbol:
-		if len(fn.Args) > 1 && arg(1).Type == ast.StringType && arg(1).Symbol == "Local" {
-			return ast.Constant{}, fmt.Errorf("the Local timezone depends on the host")
+		if len(fn.Args) > 1 && arg(1).Type == ast.StringType {
+			switch arg(1).Symbol {
+			case "", "UTC": // time.LoadLocation returns the fixed UTC location.
+			case "Local":
+				return ast.Constant{}, fmt.Errorf("the Local timezone depends on the host")
+			default:
+				if usesZoneData != nil {
+					*usesZoneData = true
+				}
+			}
 		}
 	}
 	// The whole signed-nanosecond span is less than 214,000 days.
@@ -119,9 +137,7 @@ func evalGroundApplication(fn ast.ApplyFn, temporalOperand bool) (ast.Constant, 
 		}
 	case symbols.TimeParseRFC3339.Symbol, symbols.TimeParseCivil.Symbol, symbols.TimeTrunc.Symbol,
 		symbols.TimeTruncCivil.Symbol, symbols.TimeAddCivil.Symbol:
-		if err := checkSourceCalendar(fn); err != nil {
-			return ast.Constant{}, err
-		}
+		return checkedSourceCalendar(fn)
 	case symbols.Plus.Symbol, symbols.Minus.Symbol, symbols.Mult.Symbol, symbols.Div.Symbol:
 		if temporalOperand && sourceIntegerOverflows(fn) {
 			return ast.Constant{}, temporalSourceRangeError()
@@ -220,9 +236,10 @@ func sourceIntegerOverflows(fn ast.ApplyFn) bool {
 }
 
 // These pinned calendar operations immediately narrow time.Time to int64.
-// Check the same calendar result before trusting the narrowed value. The
-// pinned evaluator has already checked syntax, arity, units, and argument types.
-func checkSourceCalendar(fn ast.ApplyFn) error {
+// Use the result of the checked calculation, since a second read of named
+// zone data can see a different generation. The pinned evaluator has already
+// checked syntax, arity, units, and argument types.
+func checkedSourceCalendar(fn ast.ApplyFn) (ast.Constant, error) {
 	arg := func(i int) ast.Constant { return fn.Args[i].(ast.Constant) }
 	symbol := fn.Function.Symbol
 	var tm time.Time
@@ -240,12 +257,13 @@ func checkSourceCalendar(fn ast.ApplyFn) error {
 		tm, err = sourceCivilTime(fn)
 	}
 	if err != nil {
-		return err
+		return ast.Constant{}, err
 	}
-	if !time.Unix(0, tm.UnixNano()).Equal(tm) {
-		return temporalSourceRangeError()
+	nanos := tm.UnixNano()
+	if !time.Unix(0, nanos).Equal(tm) {
+		return ast.Constant{}, temporalSourceRangeError()
 	}
-	return nil
+	return ast.Time(nanos), nil
 }
 
 func sourceCivilTime(fn ast.ApplyFn) (time.Time, error) {

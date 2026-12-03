@@ -638,7 +638,7 @@ func ParseSingleFact(content string) (Fact, error) {
 	if err != nil {
 		return Fact{}, err
 	}
-	return groundSourceFact(atom)
+	return groundSourceFact(atom, mangle.EvalGroundSource)
 }
 
 // atomToFact converts a Mangle AST Atom back to our Fact type.
@@ -737,10 +737,12 @@ func onlyImplicitPackageDecl(decls []ast.Decl) bool {
 // order. Rules are left to the program loader. A malformed or unrepresentable
 // fact aborts the whole read.
 func ParseFactsFromString(content string) ([]Fact, error) {
-	return parseGroundSourceFacts(content, true)
+	return parseGroundSourceFacts(content, true, mangle.EvalGroundSource)
 }
 
-func parseGroundSourceFacts(content string, skipRules bool) ([]Fact, error) {
+type groundSourceEvaluator func(ast.BaseTerm) (ast.Constant, error)
+
+func parseGroundSourceFacts(content string, skipRules bool, evaluate groundSourceEvaluator) ([]Fact, error) {
 	parsed, err := parseUnit(strings.NewReader(content))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse facts: %w", err)
@@ -759,7 +761,7 @@ func parseGroundSourceFacts(content string, skipRules bool) ([]Fact, error) {
 		if clause.HeadTime != nil {
 			return nil, fmt.Errorf("%s: Fact cannot represent a temporal annotation", clause.Head.Predicate.Symbol)
 		}
-		fact, err := groundSourceFact(clause.Head)
+		fact, err := groundSourceFact(clause.Head, evaluate)
 		if err != nil {
 			return nil, err
 		}
@@ -768,13 +770,13 @@ func parseGroundSourceFacts(content string, skipRules bool) ([]Fact, error) {
 	return facts, nil
 }
 
-func groundSourceFact(atom ast.Atom) (Fact, error) {
+func groundSourceFact(atom ast.Atom, evaluate groundSourceEvaluator) (Fact, error) {
 	if !types.IsFactPredicateName(atom.Predicate.Symbol) {
 		return Fact{}, fmt.Errorf("invalid Fact predicate %q", atom.Predicate.Symbol)
 	}
 	fact := Fact{Predicate: atom.Predicate.Symbol, Args: make([]any, len(atom.Args))}
 	for i, term := range atom.Args {
-		c, err := mangle.EvalGroundSource(term)
+		c, err := evaluate(term)
 		if err == nil {
 			fact.Args[i], err = groundSourceValue(c)
 		}

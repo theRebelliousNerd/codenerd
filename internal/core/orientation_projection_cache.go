@@ -21,17 +21,17 @@ import (
 // this repository). Parsing it with the Mangle parser cost ~0.45 s of every
 // process start (measured 2026-10-29), though it changes only when
 // orientation refreshes. The parse is remembered beside the workspace's
-// other caches, keyed by the SHA-256 of the projection's exact bytes: the
-// same text always parses to the same declarations and rows, so a cache
-// whose key matches is that parse. Any other key is a miss, and the miss
-// re-parses and replaces the cache.
+// other caches, keyed by the SHA-256 of the projection's exact bytes.
+// Only projections whose evaluation is independent of external timezone
+// data are eligible. Any other key is a miss and re-parses the projection.
 //
 // Layout: magic, key, uvarint-prefixed declarations, uvarint row count, and
 // per row a uvarint-prefixed predicate and uvarint-prefixed arguments in the
 // store's binary fact codec. A final SHA-256 covers the preceding bytes so
-// damage to a decodable row is also a miss. Earlier formats are rebuilt.
+// damage to a decodable row is also a miss. Earlier formats lack the
+// eligibility guarantee and are rebuilt when the projection is cacheable.
 
-var projectionCacheMagic = []byte("CNORPRJ2")
+var projectionCacheMagic = []byte("CNORPRJ3")
 
 // projectionCachePath is where the parsed projection at projectionPath
 // (<workspace>/.nerd/orientation/orientation.mg) is remembered:
@@ -125,27 +125,27 @@ func decodeParsedProjection(data []byte, key [sha256.Size]byte) (string, []Fact,
 }
 
 // cachedProjectionParse returns the parse for the source digest at cachePath, or
-// parses it with parse and remembers the result. A cache that cannot be read
-// or written costs only the parse.
-func cachedProjectionParse(cachePath string, key [sha256.Size]byte, parse func() (string, []Fact, error)) (string, []Fact, error) {
+// parses it with parse and remembers eligible results. A cache that cannot
+// be read or written costs only the parse.
+func cachedProjectionParse(cachePath string, key [sha256.Size]byte, parse func() (parsedOrientationProjection, error)) (parsedOrientationProjection, error) {
 	if buffer, err := readProjectionFile(cachePath); err == nil {
 		decls, facts, err := decodeParsedProjection(buffer.Bytes(), key)
 		orientationFileBuffers.Put(buffer)
 		if err == nil {
-			return decls, facts, nil
+			return parsedOrientationProjection{decls: decls, facts: facts}, nil
 		}
 		if !errors.Is(err, errProjectionCacheMiss) {
 			logging.Get(logging.CategoryKernel).Warn("orientation projection cache %s unreadable, re-parsing: %v", cachePath, err)
 		}
 	}
-	decls, facts, err := parse()
-	if err != nil {
-		return "", nil, err
+	projection, err := parse()
+	if err != nil || projection.usesZoneData {
+		return projection, err
 	}
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err == nil {
-		if err := atomicfile.WriteFile(cachePath, encodeParsedProjection(key, decls, facts), 0o644); err != nil {
+		if err := atomicfile.WriteFile(cachePath, encodeParsedProjection(key, projection.decls, projection.facts), 0o644); err != nil {
 			logging.Get(logging.CategoryKernel).Warn("orientation projection cache %s not written: %v", cachePath, err)
 		}
 	}
-	return decls, facts, nil
+	return projection, nil
 }

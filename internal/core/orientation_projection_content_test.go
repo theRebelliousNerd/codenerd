@@ -122,7 +122,7 @@ func TestOrientationProjectionRebuildsPreviousCacheFormat(t *testing.T) {
 
 func TestOrientationProjectionConcurrentCallersOwnTheirRows(t *testing.T) {
 	path := writeProjection(t, t.TempDir(), projectionFixture)
-	_, want, err := parseProjectionText(path, []byte(projectionFixture))
+	want, err := parseProjectionText(path, []byte(projectionFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,13 +132,13 @@ func TestOrientationProjectionConcurrentCallersOwnTheirRows(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			_, got, err := loadOrientationProjection(path)
-			if err != nil || !reflect.DeepEqual(got, want) {
+			if err != nil || !reflect.DeepEqual(got, want.facts) {
 				t.Errorf("initial rows = %v, %v", got, err)
 				return
 			}
 			got[0].Args[0] = "changed-head"
 			got[0].Args = append(got[0].Args, "extra")
-			if !reflect.DeepEqual(got[1], want[1]) {
+			if !reflect.DeepEqual(got[1], want.facts[1]) {
 				t.Errorf("append changed neighboring row: %v", got[1])
 			}
 		})
@@ -146,7 +146,7 @@ func TestOrientationProjectionConcurrentCallersOwnTheirRows(t *testing.T) {
 	close(start)
 	wg.Wait()
 	_, got, err := loadOrientationProjection(path)
-	if err != nil || !reflect.DeepEqual(got, want) {
+	if err != nil || !reflect.DeepEqual(got, want.facts) {
 		t.Fatalf("cached source rows = %v, %v", got, err)
 	}
 }

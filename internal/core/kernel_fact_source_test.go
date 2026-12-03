@@ -84,19 +84,19 @@ func TestKernelGroundFactSourceKeepsQuotedNameIdentity(t *testing.T) {
 
 func TestOrientationProjectionRequiresGroundRows(t *testing.T) {
 	text := "Decl sample_head(Head) bound [/string].\nsample_head(Head).\n"
-	_, rows, err := parseProjectionText("fixture.mg", []byte(text))
-	if err == nil || rows != nil || !strings.Contains(err.Error(), "fixture.mg") {
-		t.Fatalf("invalid projection yielded %v, %v", rows, err)
+	projection, err := parseProjectionText("fixture.mg", []byte(text))
+	if err == nil || projection.facts != nil || !strings.Contains(err.Error(), "fixture.mg") {
+		t.Fatalf("invalid projection yielded %v, %v", projection.facts, err)
 	}
 }
 
 func TestOrientationProjectionPreservesNativeScalarRows(t *testing.T) {
 	text := []byte("Decl sample_time(When, Span) bound [/time, /duration].\n" +
 		"sample_time(fn:time:from_unix_nanos(1), fn:duration:from_nanos(7)).\n")
-	_, rows, err := parseProjectionText("fixture.mg", text)
+	projection, err := parseProjectionText("fixture.mg", text)
 	want := []Fact{{Predicate: "sample_time", Args: []any{time.Unix(0, 1).UTC(), 7 * time.Nanosecond}}}
-	if err != nil || !reflect.DeepEqual(rows, want) {
-		t.Fatalf("native projection rows = %#v, want %#v, err = %v", rows, want, err)
+	if err != nil || !reflect.DeepEqual(projection.facts, want) {
+		t.Fatalf("native projection rows = %#v, want %#v, err = %v", projection.facts, want, err)
 	}
 }
 
