@@ -258,7 +258,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		importNames: make(map[string]string),
 		idents:      make(map[string]int),
 	}
-	if f.lang != codemodel.LangGo && !codemodel.IsScriptLang(f.lang) {
+	if f.lang != codemodel.LangGo && f.lang != codemodel.LangMangle && !codemodel.IsScriptLang(f.lang) {
 		f.contentFP = codemodel.Fingerprint(f.lang, string(data))
 	}
 	if codemodel.IsScriptLang(f.lang) {
@@ -288,8 +288,9 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		return f
 	}
 	if f.lang == codemodel.LangMangle {
-		model := codemodel.ParseMangle(canonical, string(data))
+		model := codemodel.ParseMangleForStructure(canonical, string(data))
 		f.parsed = model.Parsed
+		f.contentFP = model.StructureFingerprint(nil)
 		for _, se := range model.Errors {
 			f.errors = append(f.errors, se.Msg)
 		}
@@ -357,7 +358,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 
 func symbolFromElement(e *codemodel.Element, model *codemodel.File, canonical, pkg, dir, lang string) StructSymbol {
 	var fingerprint string
-	if codemodel.IsScriptLang(lang) {
+	if lang == codemodel.LangMangle || codemodel.IsScriptLang(lang) {
 		fingerprint = model.StructureFingerprint(e)
 	} else {
 		fingerprint = codemodel.Fingerprint(lang, model.Text(e))

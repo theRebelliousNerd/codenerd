@@ -169,10 +169,12 @@ func fingerprintScriptRange(lang, src string, spans []scriptTokenSpan, start, en
 	return scriptFingerprintPrefix(lang) + hex.EncodeToString(digest.Sum(sum[:0])[:8])
 }
 
-// StructureFingerprint returns the script file identity (e nil) or a
-// declaration identity using the spans from the structure parser. Broken
-// source and ranges without token proof keep their byte spelling.
+// StructureFingerprint returns a file identity (e nil) or a declaration
+// identity. Script and Mangle models can reuse their file-wide token spans.
 func (f *File) StructureFingerprint(e *Element) string {
+	if f.Language == LangMangle {
+		return f.MangleStructureFingerprint(e)
+	}
 	if !IsScriptLang(f.Language) {
 		if e == nil {
 			return Fingerprint(f.Language, f.Source)

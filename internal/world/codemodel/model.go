@@ -293,8 +293,9 @@ type File struct {
 	// Parsed reports whether the language parser accepted the whole file.
 	Parsed bool
 
-	lineStarts   []int
-	scriptTokens []scriptTokenSpan
+	lineStarts              []int
+	scriptTokens            []scriptTokenSpan
+	mangleFingerprintSource *mangleFingerprintSource
 }
 
 // SyntaxError is one positioned parse error.
@@ -398,8 +399,8 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 	return parseRoot(path, absPath, root, src, false)
 }
 
-// ParseRootForStructure also captures the script token evidence that the
-// structure index needs while the native parse tree is available.
+// ParseRootForStructure also captures the token evidence the structure index
+// needs for script and Mangle fingerprints.
 func ParseRootForStructure(path, absPath, root, src string) (f *File, ok bool) {
 	return parseRoot(path, absPath, root, src, true)
 }
@@ -412,6 +413,9 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 	case LangGo:
 		return ParseGo(path, src), true
 	case LangMangle:
+		if structure {
+			return ParseMangleForStructure(path, src), true
+		}
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src, structure), true
