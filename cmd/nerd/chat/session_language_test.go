@@ -2,10 +2,13 @@ package chat
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
 	"codenerd/internal/core"
+	"codenerd/internal/prompt"
+	"codenerd/internal/system"
 )
 
 // The prompt corpus gates 326 of its 918 atom entries on a language -- 113
@@ -47,6 +50,9 @@ func TestSessionContextCarriesTheProjectLanguage(t *testing.T) {
 			"excludes every atom that declares a language -- a third of the corpus, "+
 			"including the Go and Mangle methodology this session would be using.", got)
 	}
+	if cc := m.buildChatCompilationContext(); cc == nil || cc.Language != "/go" {
+		t.Fatalf("chat compilation context = %v, want project language /go", cc)
+	}
 }
 
 // A kernel with no scan yet must not invent a language. Guessing one is worse
@@ -63,6 +69,9 @@ func TestSessionContextOmitsLanguageWhenTheKernelHasNone(t *testing.T) {
 	if got, ok := sessionCtx.ExtraContext["language"]; ok && got != "" {
 		t.Errorf("ExtraContext[\"language\"] = %q with no project_language fact asserted; "+
 			"an invented language selects the wrong ecosystem's atoms", got)
+	}
+	if cc := m.buildChatCompilationContext(); cc == nil || cc.Language != "" {
+		t.Fatalf("chat compilation context = %v, want an unset project language", cc)
 	}
 }
 
@@ -126,4 +135,113 @@ func TestProjectFrameworksReachTheSessionContext(t *testing.T) {
 	if strings.Contains(sessionCtx.ExtraContext["frameworks"], ",,") {
 		t.Error("frameworks value has an empty element; prompt_assembler would produce an empty tag")
 	}
+}
+
+// projectContextKernel lets a test control the order and Go representation of
+// the project facts while both model paths use the production query API.
+type projectContextKernel struct {
+	chatKernel
+	rows map[string][]core.Fact
+}
+
+func (k projectContextKernel) Query(predicate string) ([]core.Fact, error) {
+	if rows, ok := k.rows[predicate]; ok {
+		return rows, nil
+	}
+	return k.chatKernel.Query(predicate)
+}
+
+func TestChatProjectLanguageUsesCanonicalFactsInThePrompt(t *testing.T) {
+	m, _ := SetupLiveModel(t)
+	goAtom := prompt.NewPromptAtom("test/project-go", prompt.CategoryMethodology, "Project language witness for Go.")
+	goAtom.Languages, goAtom.IsMandatory = []string{"go"}, true
+	pythonAtom := prompt.NewPromptAtom("test/project-python", prompt.CategoryMethodology, "Project language witness for Python.")
+	pythonAtom.Languages, pythonAtom.IsMandatory = []string{"python"}, true
+	corpus, err := prompt.LoadEmbeddedCorpus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler, err := prompt.NewJITPromptCompiler(
+		prompt.WithKernel(system.NewKernelAdapter(m.kernel)),
+		prompt.WithEmbeddedCorpus(prompt.NewEmbeddedCorpus(corpus.AppendAll([]*prompt.PromptAtom{goAtom, pythonAtom}))),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = compiler.Close() })
+	m.jitCompiler = compiler
+
+	projectKernel := projectContextKernel{chatKernel: m.kernel, rows: map[string][]core.Fact{}}
+	m.kernel = projectKernel
+	goFact := core.Fact{Predicate: "project_language", Args: []any{core.MangleAtom("/go")}}
+	pythonFact := core.Fact{Predicate: "project_language", Args: []any{"/python"}}
+	const projectLanguage = "project_language"
+	for _, tc := range []struct {
+		name           string
+		facts          []core.Fact
+		language       string
+		want, excluded *prompt.PromptAtom
+	}{
+		{"python-first conflict", []core.Fact{pythonFact, goFact, goFact}, "/go", goAtom, pythonAtom},
+		{"go-first conflict", []core.Fact{goFact, pythonFact, goFact}, "/go", goAtom, pythonAtom},
+		{"single plain name", []core.Fact{{Predicate: projectLanguage, Args: []any{"python"}}}, "/python", pythonAtom, goAtom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectKernel.rows[projectLanguage] = tc.facts
+			sessionCtx := m.buildSessionContext(t.Context())
+			if got := sessionCtx.ExtraContext["language"]; got != tc.language {
+				t.Errorf("session project language = %q, want %q", got, tc.language)
+			}
+			cc := m.buildChatCompilationContext()
+			if cc == nil {
+				t.Fatal("chat compilation context is unavailable")
+			}
+			if cc.Language != tc.language {
+				t.Errorf("chat project language = %q, want %q", cc.Language, tc.language)
+			}
+			compiled := m.articulationSystemPrompt()
+			if !strings.Contains(compiled, tc.want.Content) || strings.Contains(compiled, tc.excluded.Content) {
+				t.Errorf("chat prompt did not select only the %s language witness", tc.language)
+			}
+		})
+	}
+}
+
+func TestChatProjectFrameworkOrderDoesNotChangeThePromptCache(t *testing.T) {
+	m := newChatModelWithCompiler(t, "Explain the CLI and terminal UI", "/explain")
+	const projectFramework = "project_framework"
+	cobra := core.Fact{Predicate: projectFramework, Args: []any{core.MangleAtom("/cobra")}}
+	bubbletea := core.Fact{Predicate: projectFramework, Args: []any{"/bubbletea"}}
+	projectKernel := projectContextKernel{
+		chatKernel: m.kernel,
+		rows:       map[string][]core.Fact{projectFramework: {cobra, bubbletea, cobra}},
+	}
+	m.kernel = projectKernel
+	want := []string{"/bubbletea", "/cobra"}
+	ctx := m.buildChatCompilationContext()
+	if ctx == nil {
+		t.Fatal("chat compilation context is unavailable")
+	}
+	if !slices.Equal(ctx.Frameworks, want) {
+		t.Errorf("chat frameworks in original order = %v, want %v", ctx.Frameworks, want)
+	}
+	if got := m.buildSessionContext(t.Context()).ExtraContext["frameworks"]; got != strings.Join(want, ",") {
+		t.Errorf("session frameworks in original order = %q, want %v", got, want)
+	}
+	firstPrompt := m.articulationSystemPrompt()
+	firstStats := m.jitCompiler.GetStats()
+	if firstStats.TotalCompilations != 1 || firstPrompt == personaAlone() {
+		t.Fatal("expected a JIT prompt compiled on the first call")
+	}
+
+	projectKernel.rows[projectFramework] = []core.Fact{bubbletea, cobra}
+	if reordered := m.buildChatCompilationContext(); reordered == nil || reordered.Hash() != ctx.Hash() {
+		t.Fatal("framework order changed the compilation context hash")
+	}
+	secondPrompt := m.articulationSystemPrompt()
+	secondStats := m.jitCompiler.GetStats()
+	if secondPrompt != firstPrompt || secondStats.CacheHits != firstStats.CacheHits+1 || secondStats.TotalCompilations != firstStats.TotalCompilations {
+		t.Fatal("framework order prevented reuse of the compiled prompt")
+	}
+	t.Logf("both framework orders used the same compiled prompt (%d bytes)", len(firstPrompt))
 }

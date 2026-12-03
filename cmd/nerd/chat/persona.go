@@ -360,38 +360,9 @@ func (m Model) buildChatCompilationContext() *prompt.CompilationContext {
 	// handleSubmit appends the user message to history before processInput runs.
 	cc.SemanticQuery = m.lastUserUtterance()
 
-	// Language and framework are relevance hints, not regime dimensions, but
-	// they are free: the world model already asserted them.
-	if m.kernel != nil {
-		if langFacts, err := m.kernel.Query("project_language"); err == nil &&
-			len(langFacts) > 0 && len(langFacts[0].Args) > 0 {
-			if lang := types.ExtractString(langFacts[0].Args[0]); lang != "" {
-				if !strings.HasPrefix(lang, "/") {
-					lang = "/" + lang
-				}
-				cc.Language = lang
-			}
-		}
-		if fwFacts, err := m.kernel.Query("project_framework"); err == nil {
-			seen := make(map[string]struct{}, len(fwFacts))
-			for _, f := range fwFacts {
-				if len(f.Args) == 0 {
-					continue
-				}
-				fw := types.ExtractString(f.Args[0])
-				if fw == "" {
-					continue
-				}
-				if !strings.HasPrefix(fw, "/") {
-					fw = "/" + fw
-				}
-				if _, ok := seen[fw]; !ok {
-					seen[fw] = struct{}{}
-					cc.Frameworks = append(cc.Frameworks, fw)
-				}
-			}
-		}
-	}
+	// Apply the session context's project fact ordering and conflict policy.
+	cc.Language = m.queryProjectLanguage()
+	cc.Frameworks = m.queryProjectFacts("project_framework")
 
 	// What reads this answer: the chat turn's articulation, which consults
 	// envelope knowledge_requests (process.go). The kernel says what that

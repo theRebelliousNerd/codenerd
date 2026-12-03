@@ -307,8 +307,8 @@ func (m *Model) queryKernelStrings(predicate string) []string {
 	return strs
 }
 
-// queryProjectFacts returns the distinct first arguments of a whole-project
-// predicate, sorted, or nil when the kernel holds none.
+// queryProjectFacts returns the distinct names of a whole-project predicate
+// with leading slashes, in lexical order, or nil when the kernel holds none.
 //
 // types.ExtractString rather than a string type assertion. These are asserted
 // as Mangle atoms and query readback renders a /name sometimes as an atom and
@@ -329,8 +329,7 @@ func (m *Model) queryProjectFacts(predicate string) []string {
 	results, err := m.kernel.Query(predicate)
 	if err != nil {
 		logging.Get(logging.CategoryContext).Warn(
-			"%s query failed: %v; this turn compiles without it and cannot select "+
-				"any prompt atom gated on it", predicate, err)
+			"%s query failed: %v; project context has no selector values from this predicate", predicate, err)
 		return nil
 	}
 
@@ -340,10 +339,11 @@ func (m *Model) queryProjectFacts(predicate string) []string {
 		if len(fact.Args) == 0 {
 			continue
 		}
-		v := strings.TrimSpace(types.ExtractString(fact.Args[0]))
+		v := strings.TrimPrefix(strings.TrimSpace(types.ExtractString(fact.Args[0])), "/")
 		if v == "" {
 			continue
 		}
+		v = "/" + v
 		if _, dup := seen[v]; dup {
 			continue
 		}
