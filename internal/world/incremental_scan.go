@@ -754,7 +754,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 
 	newFacts = append(newFacts, deepRows.fresh...)
 	retractFacts = append(retractFacts, deepRows.old...)
-	projectLanguage := snapshotLanguage(root, currentFiles)
+	projectLanguage := snapshotLanguage(currentFiles)
 	newFacts = append(newFacts, projectLanguageFact(projectLanguage)...)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -862,16 +862,12 @@ func refreshOrientationForScan(ctx context.Context, root string, res *Incrementa
 
 // snapshotLanguage derives the majority language from the current census,
 // including files whose contents did not need to be read in this delta.
-func snapshotLanguage(root string, currentFiles map[string]os.FileInfo) string {
-	topology := make([]core.Fact, 0, len(currentFiles))
-	for p := range currentFiles {
-		lang := detectLanguage(filepath.Ext(p), p)
-		topology = append(topology, core.Fact{
-			Predicate: "file_topology",
-			Args:      []any{canonicalScanPath(root, p), "", core.MangleAtom("/" + lang), int64(0), core.MangleAtom("/false")},
-		})
+func snapshotLanguage(currentFiles map[string]os.FileInfo) string {
+	counts := make(languageCounts)
+	for path := range currentFiles {
+		counts.add(detectLanguage(filepath.Ext(path), path))
 	}
-	return detectProjectLanguage(topology)
+	return counts.winner()
 }
 
 func projectLanguageFact(lang string) []core.Fact {
@@ -1326,42 +1322,38 @@ func extractHashFromFacts(facts []core.Fact) string {
 	return ""
 }
 
-// detectProjectLanguage aggregates file stats to identify dominant language
+// detectProjectLanguage aggregates file stats to identify dominant language.
 func detectProjectLanguage(facts []core.Fact) string {
-	counts := make(map[string]int)
+	counts := make(languageCounts)
 	for _, f := range facts {
 		if f.Predicate == "file_topology" && len(f.Args) >= 3 {
-			// ExtractString rather than a core.MangleAtom assertion: scan
-			// output carries the atom, but query readback renders a /name as a
-			// plain string, so the assertion silently skipped every row when
-			// these facts came back from the kernel.
-			lang := strings.TrimPrefix(types.ExtractString(f.Args[2]), "/")
-			if lang != "" && lang != "unknown" && lang != "text" {
-				counts[lang]++
-			}
+			// Scanner output carries a typed atom and kernel readback can
+			// return a plain string. Count either representation.
+			counts.add(strings.TrimPrefix(types.ExtractString(f.Args[2]), "/"))
 		}
 	}
+	return counts.winner()
+}
 
-	// Simple majority wins, and ties are broken by name rather than by luck.
-	//
-	// Ranging a map with a strict `>` picks whichever key Go's randomised
-	// iteration reaches first, so a workspace with equal Go and Python files
-	// reported a different primary language on different runs — and the
-	// primary language decides which build and test commands the agent
-	// reaches for. The tie-break being alphabetical is arbitrary; its being
-	// FIXED is not. A stable wrong answer can be found and argued with, a
-	// varying one cannot.
-	langs := make([]string, 0, len(counts))
-	for lang := range counts {
-		langs = append(langs, lang)
+type languageCounts map[string]int
+
+func (counts languageCounts) add(lang string) {
+	switch lang {
+	case "", "unknown", "text":
+		return
+	default:
+		counts[lang]++
 	}
-	sort.Strings(langs)
+}
 
-	bestLang := ""
-	maxCount := 0
-	for _, lang := range langs {
-		if counts[lang] > maxCount {
-			maxCount = counts[lang]
+func (counts languageCounts) winner() string {
+	// A stable alphabetical tie break keeps primary language independent
+	// of walk order and Go map iteration order.
+	var bestLang string
+	var bestCount int
+	for lang, count := range counts {
+		if count > bestCount || (count == bestCount && lang < bestLang) {
+			bestCount = count
 			bestLang = lang
 		}
 	}
