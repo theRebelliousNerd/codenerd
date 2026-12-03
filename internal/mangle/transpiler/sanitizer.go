@@ -3,6 +3,7 @@ package transpiler
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 // Sanitizer acts as a Compiler Frontend for LLM-generated Mangle logic.
 type Sanitizer struct {
 	validator *mangle.AtomValidator
+	nameSlots map[ast.PredicateSym][]int
 }
 
 // NewSanitizer creates a new Sanitizer with core schemas loaded.
@@ -27,7 +29,32 @@ func NewSanitizer() *Sanitizer {
 // UpdateFromProgramInfo refreshes the sanitizer's predicate/type map from parsed ProgramInfo.
 // This is preferred over UpdateSchema when analysis.ProgramInfo is available.
 func (s *Sanitizer) UpdateFromProgramInfo(info *analysis.ProgramInfo) {
+	if info == nil {
+		return
+	}
 	s.validator.UpdateFromProgramInfo(info)
+	s.nameSlots = make(map[ast.PredicateSym][]int)
+	for sym, decl := range info.Decls {
+		if decl == nil || len(decl.Bounds) == 0 {
+			continue
+		}
+		for i := 0; i < sym.Arity; i++ {
+			if declRequiresName(decl, sym.Arity, i) {
+				s.nameSlots[sym] = append(s.nameSlots[sym], i)
+			}
+		}
+	}
+}
+
+// Each declared alternative must require a name. Bounds that also admit
+// strings are not evidence that the author intended a coercion.
+func declRequiresName(decl *ast.Decl, arity, arg int) bool {
+	for _, alternative := range decl.Bounds {
+		if len(alternative.Bounds) != arity || !ast.NameBound.Equals(alternative.Bounds[arg]) {
+			return false
+		}
+	}
+	return true
 }
 
 // Sanitize cleans up LLM-generated Mangle code.
@@ -54,7 +81,7 @@ func (s *Sanitizer) Sanitize(raw string) (string, error) {
 	for _, clause := range unit.Clauses {
 		c := clause
 		// Pass 1: Atom Interning
-		c = s.transformClauseAtoms(c)
+		c, _ = s.transformClauseAtoms(c)
 		// Pass 2: Aggregation Repair
 		c, err = s.repairAggregations(c)
 		if err != nil {
@@ -146,12 +173,17 @@ func (s *Sanitizer) SanitizeAtoms(raw string) (string, error) {
 		return "", fmt.Errorf("parse error: %w", err)
 	}
 
-	var newClauses []ast.Clause
-	for _, clause := range unit.Clauses {
-		newClauses = append(newClauses, s.transformClauseAtoms(clause))
+	changed := false
+	for i, clause := range unit.Clauses {
+		transformed, interned := s.transformClauseAtoms(clause)
+		unit.Clauses[i] = transformed
+		changed = changed || interned
+	}
+	if !changed {
+		return raw, nil
 	}
 
-	out, err := s.serializeUnit(unit.Decls, newClauses)
+	out, err := s.serializeUnit(unit.Decls, unit.Clauses)
 	if err != nil {
 		return "", err
 	}
@@ -161,75 +193,68 @@ func (s *Sanitizer) SanitizeAtoms(raw string) (string, error) {
 	return out, nil
 }
 
-func (s *Sanitizer) transformClauseAtoms(clause ast.Clause) ast.Clause {
-	newHead := s.transformAtom(clause.Head)
-
-	var newPremises []ast.Term
-	for _, term := range clause.Premises {
-		newTerm := s.transformTerm(term)
-		newPremises = append(newPremises, newTerm)
-	}
-
-	return ast.Clause{
-		Head:      newHead,
-		Premises:  newPremises,
-		Transform: clause.Transform,
-	}
+func (s *Sanitizer) transformClauseAtoms(clause ast.Clause) (ast.Clause, bool) {
+	head, internedHead := s.transformAtom(clause.Head)
+	clause.Head = head
+	internedPremises := s.transformPremiseAtoms(clause.Premises)
+	return clause, internedHead || internedPremises
 }
 
-func (s *Sanitizer) transformTerm(term ast.Term) ast.Term {
-	switch t := term.(type) {
-	case ast.Atom:
-		return s.transformAtom(t)
-	case ast.NegAtom:
-		return ast.NegAtom{Atom: s.transformAtom(t.Atom)}
-	default:
-		return t
+func (s *Sanitizer) transformPremiseAtoms(premises []ast.Term) bool {
+	changed := false
+	for i, term := range premises {
+		switch atom := term.(type) {
+		case ast.Atom:
+			if transformed, interned := s.transformAtom(atom); interned {
+				premises[i] = transformed
+				changed = true
+			}
+		case ast.NegAtom:
+			if transformed, interned := s.transformAtom(atom.Atom); interned {
+				premises[i] = ast.NegAtom{Atom: transformed}
+				changed = true
+			}
+		}
 	}
+	return changed
 }
 
-func (s *Sanitizer) transformAtom(atom ast.Atom) ast.Atom {
-	predName := atom.Predicate.Symbol
-	spec, known := s.validator.ValidPredicates[predName]
-
-	if !known {
-		return atom
-	}
-
-	var newArgs []ast.BaseTerm
-	for i, argBase := range atom.Args {
-		newTerm := argBase
-
-		switch t := argBase.(type) {
-		case ast.Constant:
-			if i < len(spec.Args) {
-				expectedType := spec.Args[i].Type
-				if expectedType == mangle.ArgTypeName {
-					// Check if it's currently a String but needs to be a Name
-					if t.Type == ast.StringType {
-						val := t.Symbol
-						cleanVal := strings.Trim(val, "\"")
-						// Ensure slash prefix
-						if !strings.HasPrefix(cleanVal, "/") {
-							cleanVal = "/" + cleanVal
-						}
-						// Build via the constructor so the constant is valid
-						// (hash included). If the string cannot be a name at
-						// all, keep the original: inventing garbage helps no one.
-						if name, err := ast.Name(cleanVal); err == nil {
-							newTerm = name
-						}
-					}
+func (s *Sanitizer) transformAtom(atom ast.Atom) (ast.Atom, bool) {
+	slots := s.nameSlots[atom.Predicate]
+	if s.nameSlots == nil {
+		// The built-in table is only a fallback before a program is known.
+		if spec, known := s.validator.ValidPredicates[atom.Predicate.Symbol]; known && spec.Arity == atom.Predicate.Arity {
+			for i, arg := range spec.Args {
+				if i < len(atom.Args) && arg.Type == mangle.ArgTypeName {
+					slots = append(slots, i)
 				}
 			}
 		}
-		newArgs = append(newArgs, newTerm)
 	}
-
-	return ast.Atom{
-		Predicate: atom.Predicate,
-		Args:      newArgs,
+	var args []ast.BaseTerm
+	for _, i := range slots {
+		value, ok := atom.Args[i].(ast.Constant)
+		if !ok || value.Type != ast.StringType {
+			continue
+		}
+		name := value.Symbol
+		if !strings.HasPrefix(name, "/") {
+			name = "/" + name
+		}
+		interned, err := ast.Name(name)
+		if err != nil {
+			continue
+		}
+		if args == nil {
+			args = slices.Clone(atom.Args)
+		}
+		args[i] = interned
 	}
+	if args == nil {
+		return atom, false
+	}
+	atom.Args = args
+	return atom, true
 }
 
 // repairAggregations handles the "Pipe Fix".

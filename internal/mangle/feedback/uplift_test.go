@@ -347,7 +347,7 @@ func TestUpliftQuickFixCoversRemainingRewrites(t *testing.T) {
 		{`fn:Max(X)`, `fn:max(X)`},
 		{`fn:Avg(X)`, `fn:avg(X)`},
 		{"`out(X) :- in(X).`", `out(X) :- in(X).`},
-		{`state("pending") :- item(X).`, `state(/pending) :- item(X).`},
+		{`state("pending") :- item(X).`, `state("pending") :- item(X).`},
 		{`a :- b |> fn:sum(c).`, `a :- b |> do fn:sum(c).`},
 	}
 	for _, c := range cases {
@@ -365,7 +365,7 @@ func TestUpliftStripStringsIgnoresHashInString(t *testing.T) {
 			t.Fatalf("false unbalanced-parentheses on %q: %v", rule, e)
 		}
 	}
-	bare := stripStringsAndComments("a \"b#c\" d # e\nf")
+	bare := maskRuleData("a \"b#c\" d # e\nf")
 	if strings.Contains(bare, "b#c") {
 		t.Fatalf("string literal leaked through strip: %q", bare)
 	}

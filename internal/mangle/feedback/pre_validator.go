@@ -7,7 +7,6 @@ import (
 
 var (
 	// Pre-compiled regexes for QuickFix
-	quotedAtomRegex     = regexp.MustCompile(`"([a-z][a-z0-9_]*)"`)
 	prologNegationRegex = regexp.MustCompile(`\\\+\s*`)
 	fnCountRegex        = regexp.MustCompile(`fn:Count\(`)
 	fnSumRegex          = regexp.MustCompile(`fn:Sum\(`)
@@ -346,7 +345,7 @@ func (pv *PreValidator) validateGlobal(code string) []ValidationError {
 	// Check for unbalanced parentheses, ignoring parens inside string
 	// literals and comments: desc(X, "a)b") is balanced, and flagging it
 	// sends the LLM chasing a defect that does not exist.
-	bare := stripStringsAndComments(code)
+	bare := maskRuleData(code)
 	openCount := strings.Count(bare, "(")
 	closeCount := strings.Count(bare, ")")
 	if openCount != closeCount {
@@ -364,84 +363,25 @@ func (pv *PreValidator) validateGlobal(code string) []ValidationError {
 	return errors
 }
 
-// stripStringsAndComments removes double-quoted spans (with backslash
-// escapes) and #-to-end-of-line comments for structural checks that must
-// not see inside literals.
-func stripStringsAndComments(code string) string {
-	var sb strings.Builder
-	sb.Grow(len(code))
-	runes := []rune(code)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		switch {
-		case r == '"':
-			// Skip the whole literal, honouring backslash escapes, so a
-			// quote inside a string cannot flip the state.
-			i++
-			for i < len(runes) {
-				if runes[i] == '\\' {
-					i += 2
-					continue
-				}
-				if runes[i] == '"' {
-					break
-				}
-				if runes[i] == '\n' {
-					sb.WriteRune('\n')
-				}
-				i++
-			}
-		case r == '#':
-			// Skip to end of line, preserving the newline itself.
-			for i < len(runes) && runes[i] != '\n' {
-				i++
-			}
-			if i < len(runes) {
-				sb.WriteRune('\n')
-			}
-		default:
-			sb.WriteRune(r)
-		}
-	}
-	return sb.String()
-}
-
-// QuickFix attempts to auto-fix simple errors and returns the fixed code.
-// Returns the original code if no fixes were applied.
-//
-// Heuristic warning: the quoted-atom rewrite turns EVERY lowercase quoted
-// identifier into an atom, including string constants that are legitimately
-// strings (desc(X, "bob") becomes desc(X, /bob)). Callers that cannot
-// tolerate that must disable auto-repair and validate the original text.
-
+// QuickFix repairs common syntax outside written literals and comments.
+// Type-directed name interning belongs to the schema-aware sanitizer.
 func (pv *PreValidator) QuickFix(code string) string {
-	fixed := code
-
-	// Remove all backticks (markdown artifacts) - critical for LLM-generated rules
-	fixed = strings.ReplaceAll(fixed, "`", "")
-
-	// Convert quoted atoms to /atoms: "compile" -> /compile
-	fixed = quotedAtomRegex.ReplaceAllString(fixed, "/$1")
-
-	// Fix Prolog negation \+ -> ! (regex \\\+ matches literal \+)
-	fixed = prologNegationRegex.ReplaceAllString(fixed, "!")
-
-	// Fix capitalized aggregation functions to lowercase (engine expects lowercase)
-	fixed = fnCountRegex.ReplaceAllString(fixed, "fn:count(")
-	fixed = fnSumRegex.ReplaceAllString(fixed, "fn:sum(")
-	fixed = fnMinRegex.ReplaceAllString(fixed, "fn:min(")
-	fixed = fnMaxRegex.ReplaceAllString(fixed, "fn:max(")
-	fixed = fnAvgRegex.ReplaceAllString(fixed, "fn:avg(")
-
-	// Fix missing 'do' keyword: |> fn: -> |> do fn:
-	fixed = missingDoRegex.ReplaceAllString(fixed, "|> do fn:")
-
-	// Fix colon atoms :atom -> /atom
-	for _, fix := range colonAtomFixes {
-		fixed = fix.pattern.ReplaceAllString(fixed, "${1}/"+fix.word)
+	if len(code) >= 2 && code[0] == '`' && code[len(code)-1] == '`' {
+		code = code[1 : len(code)-1]
 	}
-
-	return fixed
+	return rewriteRuleSyntax(code, func(fixed string) string {
+		fixed = prologNegationRegex.ReplaceAllString(fixed, "!")
+		fixed = fnCountRegex.ReplaceAllString(fixed, "fn:count(")
+		fixed = fnSumRegex.ReplaceAllString(fixed, "fn:sum(")
+		fixed = fnMinRegex.ReplaceAllString(fixed, "fn:min(")
+		fixed = fnMaxRegex.ReplaceAllString(fixed, "fn:max(")
+		fixed = fnAvgRegex.ReplaceAllString(fixed, "fn:avg(")
+		fixed = missingDoRegex.ReplaceAllString(fixed, "|> do fn:")
+		for _, fix := range colonAtomFixes {
+			fixed = fix.pattern.ReplaceAllString(fixed, "${1}/"+fix.word)
+		}
+		return fixed
+	})
 }
 
 // GetPatterns returns all configured error patterns (for testing/debugging).

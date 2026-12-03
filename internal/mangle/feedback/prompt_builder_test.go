@@ -36,9 +36,9 @@ func TestCleanRuleCandidate(t *testing.T) {
 			expected:  "rule(/test).",
 		},
 		{
-			name:      "Convert quoted atoms",
+			name:      "Preserve quoted strings",
 			candidate: `state("active") :- process("running").`,
-			expected:  `state(/active) :- process(/running).`,
+			expected:  `state("active") :- process("running").`,
 		},
 		{
 			name:      "Remove bullet points",

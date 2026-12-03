@@ -272,39 +272,13 @@ func (fl *FeedbackLoop) GenerateAndValidate(
 		}
 		lastRule = rule
 
-		// Phase 1: Pre-validation (fast regex checks)
-		preErrors := fl.preValidator.Validate(rule)
-		if len(preErrors) > 0 {
-			logging.KernelDebug("FeedbackLoop: pre-validation found %d issues", len(preErrors))
-		}
-
-		// Phase 2: Auto-repair via Sanitizer (if enabled)
-		sanitizedRule := rule
-		if fl.config.EnableAutoRepair {
-			// Quick fixes first
-			sanitizedRule = fl.preValidator.QuickFix(rule)
-
-			// Full sanitization
-			fullSanitized, sanitizeErr := fl.sanitizer.Sanitize(sanitizedRule)
-			if sanitizeErr == nil {
-				sanitizedRule = fullSanitized
-				result.AutoFixed = sanitizedRule != rule
-				if result.AutoFixed {
-					logging.KernelDebug("FeedbackLoop: Sanitizer auto-fixed rule")
-				}
-			} else {
-				logging.KernelDebug("FeedbackLoop: Sanitizer failed: %v", sanitizeErr)
-			}
-		}
-
-		// Phase 3: Sandbox compilation (HotLoadRule)
-		compileErr := validator.HotLoadRule(sanitizedRule)
+		// Native sandbox acceptance takes precedence over speculative repairs.
+		sanitizedRule, compileErr, _ := fl.compileCandidate(rule, validator)
 		if compileErr != nil {
-			// Compilation failed - classify error for feedback
 			compileErrors := fl.errorClassifier.ClassifyWithContext(compileErr.Error(), sanitizedRule)
-			lastErrors = append(preErrors, compileErrors...)
+			lastErrors = append(fl.preValidator.Validate(rule), compileErrors...)
 			logging.KernelDebug("FeedbackLoop: compilation failed: %v", compileErr)
-			continue // Retry
+			continue
 		}
 
 		// Phase 4: Schema validation (ensure all predicates are declared)
@@ -316,13 +290,14 @@ func (fl *FeedbackLoop) GenerateAndValidate(
 				Message:    schemaErr.Error(),
 				Suggestion: "Use only predicates declared in schemas. Check available predicates list.",
 			}
-			lastErrors = append(preErrors, schemaError)
+			lastErrors = append(fl.preValidator.Validate(rule), schemaError)
 			logging.KernelDebug("FeedbackLoop: schema validation failed: %v", schemaErr)
 			continue // Retry
 		}
 
 		// Both validations passed!
 		result.Rule = sanitizedRule
+		result.AutoFixed = sanitizedRule != rule
 		result.Valid = true
 		logging.Kernel("FeedbackLoop: rule validated successfully on attempt %d", attempt)
 		return result, nil
@@ -332,6 +307,34 @@ func (fl *FeedbackLoop) GenerateAndValidate(
 	result.Errors = lastErrors
 	logging.Get(logging.CategoryKernel).Warn("FeedbackLoop: all %d attempts failed", fl.config.MaxRetries)
 	return result, fmt.Errorf("rule validation failed after %d attempts", fl.config.MaxRetries)
+}
+
+// compileCandidate uses declared /name slots for type-directed interning.
+// Syntax repairs run only after sandbox rejection. Every candidate that reaches
+// the learned-rule gate has passed the sandbox.
+func (fl *FeedbackLoop) compileCandidate(rule string, validator RuleValidator) (candidate string, compileErr, sanitizeErr error) {
+	// Learned-rule validation treats a leading comment as a comment-only
+	// record. Remove comment lines before passing executable source to it.
+	candidate = trimLeadingRuleComments(rule)
+	if fl.config.EnableAutoRepair {
+		if interned, err := fl.sanitizer.SanitizeAtoms(candidate); err == nil && interned != candidate {
+			candidate = strings.TrimSpace(interned)
+		}
+	}
+	compileErr = validator.HotLoadRule(candidate)
+	if compileErr == nil || !fl.config.EnableAutoRepair {
+		return candidate, compileErr, nil
+	}
+	prior := candidate
+	candidate = fl.preValidator.QuickFix(candidate)
+	sanitized, sanitizeErr := fl.sanitizer.Sanitize(candidate)
+	if sanitizeErr == nil {
+		candidate = strings.TrimSpace(sanitized)
+	}
+	if candidate != prior {
+		compileErr = validator.HotLoadRule(candidate)
+	}
+	return candidate, compileErr, sanitizeErr
 }
 
 // ValidateOnly validates a rule without generation (for testing existing rules).
@@ -346,10 +349,7 @@ func (fl *FeedbackLoop) ValidateOnly(rule string, validator RuleValidator) *Vali
 	preErrors := fl.preValidator.Validate(rule)
 	result.Errors = preErrors
 
-	// Sanitize. On failure keep the original rule (Sanitize returns "" with
-	// the error) and record the real parse failure instead of validating an
-	// empty string and reporting whatever the sandbox says about that.
-	sanitized, sanitizeErr := fl.sanitizer.Sanitize(rule)
+	sanitized, compileErr, sanitizeErr := fl.compileCandidate(rule, validator)
 	if sanitizeErr != nil {
 		result.Errors = append(result.Errors, ValidationError{
 			Category: CategoryParse,
@@ -358,12 +358,9 @@ func (fl *FeedbackLoop) ValidateOnly(rule string, validator RuleValidator) *Vali
 		})
 	}
 	result.Sanitized = sanitized
-
-	// Compilation check
-	if compileErr := validator.HotLoadRule(sanitized); compileErr != nil {
+	if compileErr != nil {
 		compileErrors := fl.errorClassifier.ClassifyWithContext(compileErr.Error(), sanitized)
 		result.Errors = append(result.Errors, compileErrors...)
-		result.Valid = false
 		return result
 	}
 

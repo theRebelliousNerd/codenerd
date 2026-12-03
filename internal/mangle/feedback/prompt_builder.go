@@ -5,19 +5,17 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"codenerd/internal/mangle"
 )
 
 // factPatternRe is precompiled for extractRuleFromResponse (avoids per-call regexp compilation).
 var factPatternRe = regexp.MustCompile(`([a-z_][a-z0-9_]*\s*\([^)]*\)\.)`)
 
-// cleanQuotedAtomRe matches the same quoted-lowercase-identifier shape as the
-// pre-validator's QuickFix rewrite. It is hoisted to package scope: compiling
-// it on every cleanRuleCandidate call wastes a compile per LLM response.
-var cleanQuotedAtomRe = regexp.MustCompile(`"([a-z][a-z0-9_]*)"`)
-
-// ruleLabelRe matches a leading RULE: label, bare or bolded, and the bold
-// markers left in front of the rule when the label was cut off before it.
-var ruleLabelRe = regexp.MustCompile(`^[ \t]*\**(?:(?i:rule)\**:\**)?`)
+// Labels are separated from native source by whitespace. Unlike a label,
+// a qualified predicate such as rule:match has no space after its colon.
+var ruleSectionRe = regexp.MustCompile(`(?im)^[ \t]*\**rule\**:\**[ \t]+`)
+var ruleLabelRe = regexp.MustCompile(`^[ \t]*\**(?:(?i:rule)\**:\**[ \t]+)?`)
 
 // proseFieldRe matches a line that opens a labelled prose field of the
 // structured reply ("CONFIDENCE: 0.9", "RATIONALE: ...", "**Explanation:**").
@@ -328,31 +326,33 @@ func cleanRuleCandidate(candidate string) string {
 	// after it is the model talking about the rule, not the rule. The
 	// 2026-10-28 dogfood session sent "CONFIDENCE: 0.8" and its rationale to
 	// the sandbox compiler from a JSON-wrapped reply.
-	if loc := proseFieldRe.FindStringIndex(trimmed); loc != nil {
+	if loc := proseFieldRe.FindStringIndex(maskRuleData(trimmed)); loc != nil {
 		trimmed = trimmed[:loc[0]]
 	}
 	// The bold markers of a "**CONFIDENCE:**" field cut mid-label.
 	trimmed = strings.TrimRight(trimmed, "* \t\r\n")
 
-	// Remove ALL backticks (not just outer ones) - fixes internal backtick artifacts
-	trimmed = strings.ReplaceAll(trimmed, "`", "")
+	// Strip only enclosing prose markup. Backticks inside source delimit
+	// native long literals.
+	if len(trimmed) >= 2 && trimmed[0] == '`' && trimmed[len(trimmed)-1] == '`' {
+		trimmed = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+	}
 
-	// Remove leaked markdown language identifiers
-	trimmed = strings.TrimSpace(trimmed)
-	trimmed = strings.TrimPrefix(trimmed, "mangle")
-	trimmed = strings.TrimPrefix(trimmed, "datalog")
-	trimmed = strings.TrimPrefix(trimmed, "prolog")
-	trimmed = strings.TrimSpace(trimmed)
-
-	// Convert quoted atoms to /atoms: "compile" -> /compile
-	trimmed = cleanQuotedAtomRe.ReplaceAllString(trimmed, "/$1")
+	// A leaked fence language is a standalone first line.
+	if first, rest, ok := strings.Cut(trimmed, "\n"); ok {
+		switch strings.TrimSpace(first) {
+		case "mangle", "datalog", "prolog":
+			trimmed = strings.TrimSpace(rest)
+		}
+	}
 
 	lines := strings.Split(trimmed, "\n")
+	syntaxLines := strings.Split(maskRuleData(trimmed), "\n")
 	for i, line := range lines {
-		leadingTrimmed := strings.TrimLeft(line, " \t")
+		leadingTrimmed := strings.TrimLeft(syntaxLines[i], " \t")
 		if strings.HasPrefix(leadingTrimmed, "- ") || strings.HasPrefix(leadingTrimmed, "* ") ||
 			strings.HasPrefix(leadingTrimmed, "-\t") || strings.HasPrefix(leadingTrimmed, "*\t") {
-			lines[i] = strings.TrimLeft(leadingTrimmed, "-* \t")
+			lines[i] = strings.TrimLeft(line, "-* \t")
 		} else {
 			lines[i] = line
 		}
@@ -386,25 +386,11 @@ func extractRuleFromText(response string) string {
 		return ""
 	}
 
-	// First, handle structured output format: "RULE: <code>\nCONFIDENCE: ...\nRATIONALE: ..."
-	// This format is used by autopoiesis prompts in executive.go and constitution.go
-	if idx := strings.Index(response, "RULE:"); idx >= 0 {
-		// Find the rule content after "RULE:"
-		ruleStart := idx + len("RULE:")
-		ruleContent := response[ruleStart:]
-
-		// Find where the rule ends (at CONFIDENCE:, RATIONALE:, or end of string)
-		endMarkers := []string{"CONFIDENCE:", "RATIONALE:", "\n\n"}
-		ruleEnd := len(ruleContent)
-		for _, marker := range endMarkers {
-			if markerIdx := strings.Index(ruleContent, marker); markerIdx >= 0 && markerIdx < ruleEnd {
-				ruleEnd = markerIdx
-			}
-		}
-
-		rule := cleanRuleCandidate(ruleContent[:ruleEnd])
-		if rule != "" {
-			return rule
+	// Native source fixes its own clause boundaries, including decimal
+	// points, qualified predicates, comments, and quoted text.
+	if strings.ContainsRune(response, '(') && strings.ContainsRune(response, '.') {
+		if unit, err := mangle.ParseUnit(strings.NewReader(response)); err == nil && len(unit.Clauses) == 1 && len(unit.Decls) == 1 {
+			return response
 		}
 	}
 
@@ -429,6 +415,13 @@ func extractRuleFromText(response string) string {
 		end := strings.Index(response[start:], "```")
 		if end > 0 {
 			return cleanRuleCandidate(response[start : start+end])
+		}
+	}
+
+	// The label and trailing prose remain outside a native clause.
+	if match := ruleSectionRe.FindStringIndex(maskRuleData(response)); match != nil {
+		if rule := cleanRuleCandidate(response[match[1]:]); rule != "" {
+			return rule
 		}
 	}
 

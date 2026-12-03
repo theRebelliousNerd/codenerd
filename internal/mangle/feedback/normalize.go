@@ -11,9 +11,8 @@ import (
 // 2. Backslashes inside quoted strings (unknown escapes get doubled so they
 // parse as literal text instead of failing the lexer)
 //
-// The pass is quote-aware: \+ inside a string literal is data, not negation,
-// and a quote preceded by an escaped backslash (\\") still toggles the
-// string state.
+// Native single, double and long literals retain their delimiter and value.
+// Byte strings admit all lowercase hexadecimal byte escapes.
 func NormalizeRuleInput(rule string) string {
 	rule = strings.TrimSpace(rule)
 
@@ -31,30 +30,48 @@ func NormalizeRuleInput(rule string) string {
 	var sb strings.Builder
 	sb.Grow(len(rule))
 
-	inQuote := false
+	var delimiter byte
+	isBytes := false
 	for i := 0; i < len(rule); i++ {
 		c := rule[i]
-		switch {
-		case c == '"':
-			// Toggle unless escaped by an odd run of backslashes: \\" is an
-			// escaped backslash followed by a real string boundary.
-			slashes := 0
-			for j := i - 1; j >= 0 && rule[j] == '\\'; j-- {
-				slashes++
+		if delimiter != 0 {
+			if c == '\\' {
+				if delimiter == '"' {
+					i = copyStringEscape(rule, i, &sb, isBytes)
+				} else {
+					// Keep the parser's original escape checks for single
+					// and long literals.
+					end := min(i+2, len(rule))
+					sb.WriteString(rule[i:end])
+					i = end - 1
+				}
+				continue
 			}
-			if slashes%2 == 0 {
-				inQuote = !inQuote
+			if c == delimiter {
+				delimiter = 0
 			}
 			sb.WriteByte(c)
-		case c == '\\' && !inQuote && i+1 < len(rule) && rule[i+1] == '+':
-			// Prolog negation outside strings only: \+ -> !
-			sb.WriteByte('!')
-			i++
-			for i+1 < len(rule) && isASCIISpace(rule[i+1]) {
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			delimiter = c
+			isBytes = i > 0 && rule[i-1] == 'b'
+			sb.WriteByte(c)
+		case '#':
+			end := ruleDataEnd(rule, i)
+			sb.WriteString(rule[i:end])
+			i = end - 1
+		case '\\':
+			if i+1 < len(rule) && rule[i+1] == '+' {
+				sb.WriteByte('!')
 				i++
+				for i+1 < len(rule) && isASCIISpace(rule[i+1]) {
+					i++
+				}
+			} else {
+				sb.WriteByte(c)
 			}
-		case c == '\\' && inQuote:
-			i = copyStringEscape(rule, i, &sb)
 		default:
 			sb.WriteByte(c)
 		}
@@ -64,10 +81,10 @@ func NormalizeRuleInput(rule string) string {
 }
 
 // copyStringEscape copies one backslash escape starting at rule[i] == '\\'
-// inside a string literal and returns the index of the last byte consumed.
+// inside a native literal and returns the index of the last byte consumed.
 // Well-formed Mangle escapes pass through untouched; anything else gets its
 // backslash doubled so it parses as literal text instead of failing the lex.
-func copyStringEscape(rule string, i int, sb *strings.Builder) int {
+func copyStringEscape(rule string, i int, sb *strings.Builder, isBytes bool) int {
 	if i+1 >= len(rule) {
 		sb.WriteString("\\\\")
 		return i
@@ -75,9 +92,8 @@ func copyStringEscape(rule string, i int, sb *strings.Builder) int {
 	next := rule[i+1]
 	switch {
 	case next == 'x' && i+3 < len(rule) && isLowerHexDigit(rule[i+2]) && isLowerHexDigit(rule[i+3]) &&
-		hexValue(rule[i+2]) < 8:
-		// \xHH with lowercase hex and a value in [0x00..0x7F]: the only
-		// byte escapes the lexer accepts that Unescape will also decode.
+		(isBytes || hexValue(rule[i+2]) < 8):
+		// Unescape accepts any byte in a byte string and ASCII in text.
 		sb.WriteString(rule[i : i+4])
 		return i + 3
 	case next == 'u':
@@ -137,7 +153,7 @@ func isASCIISpace(b byte) bool {
 }
 
 // isKnownEscape reports whether a backslash escape can be copied blindly into
-// a Mangle double-quoted string. The set is exactly the lexer's
+// a Mangle literal. The set is exactly the lexer's
 // STRING_ESCAPE_SEQ alternatives (parse/gen/Mangle.g4): \\ " n t ' plus the
 // backslash-newline continuation. Notably \r \b \f \0 and \` are NOT valid --
 // preserving them fails the parse with "token recognition error", so they
@@ -145,9 +161,7 @@ func isASCIISpace(b byte) bool {
 // need shape validation and are handled by copyStringEscape, not here.
 //
 // Do NOT add the backtick: a backtick inside a "..." string breaks the lex
-// with or without a preceding backslash (proven by probe), and normalize
-// does not rewrite quote styles. Single-quoted and long-string literals are
-// not tracked either; only double-quoted spans are normalized.
+// with or without a preceding backslash (proven by probe), and normalization preserves the quote style.
 func isKnownEscape(b byte) bool {
 	switch b {
 	case '\\', '"', 'n', 't', '\'', '\n':
