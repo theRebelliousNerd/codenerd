@@ -17,8 +17,11 @@ import (
 
 	"codenerd/internal/core"
 	"codenerd/internal/prompt"
+	"codenerd/internal/store"
 	"codenerd/internal/system"
 	"codenerd/internal/types"
+
+	"github.com/stretchr/testify/require"
 )
 
 // =============================================================================
@@ -776,782 +779,103 @@ func TestE2E_PromptCompilerLLM_OversizedEmbedded(t *testing.T) {
 	}
 }
 
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_1 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_1(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
+// pcbCatalogueSearch recalls only the summary. Mangle must admit the
+// prerequisite catalogue through its dependency rule.
+type pcbCatalogueSearch struct{ summaryID string }
 
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-1",
-				Content: "validation-1",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 1*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
+func (s pcbCatalogueSearch) Search(context.Context, string, int) ([]prompt.SearchResult, error) {
+	return []prompt.SearchResult{{AtomID: s.summaryID, Score: 1}}, nil
 }
 
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_2 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_2(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-2",
-				Content: "validation-2",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 2*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
+func (pcbCatalogueSearch) EmbedQuery(context.Context, string) (store.QueryEmbedding, error) {
+	return store.QueryEmbedding{}, errors.New("catalogue fixture has no semantic store")
 }
 
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_3 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_3(t *testing.T) {
+func TestE2E_PromptCompilerLLM_StructuralIntegrity(t *testing.T) {
 	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
 
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-3",
-				Content: "validation-3",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 3*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_4 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_4(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-4",
-				Content: "validation-4",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 4*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_5 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_5(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-5",
-				Content: "validation-5",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 5*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_6 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_6(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-6",
-				Content: "validation-6",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 6*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_7 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_7(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-7",
-				Content: "validation-7",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 7*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_8 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_8(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-8",
-				Content: "validation-8",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 8*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_9 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_9(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-9",
-				Content: "validation-9",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 9*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_10 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_10(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-10",
-				Content: "validation-10",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 10*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_11 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_11(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-11",
-				Content: "validation-11",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 11*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_12 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_12(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-12",
-				Content: "validation-12",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 12*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_13 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_13(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-13",
-				Content: "validation-13",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 13*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_14 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_14(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-14",
-				Content: "validation-14",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 14*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_15 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_15(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-15",
-				Content: "validation-15",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 15*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_16 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_16(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-16",
-				Content: "validation-16",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 16*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_17 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_17(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-17",
-				Content: "validation-17",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 17*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_18 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_18(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-18",
-				Content: "validation-18",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 18*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_19 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_19(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-19",
-				Content: "validation-19",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 19*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_20 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_20(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-20",
-				Content: "validation-20",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 20*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_21 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_21(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-21",
-				Content: "validation-21",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 21*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_22 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_22(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-22",
-				Content: "validation-22",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 22*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_23 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_23(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-23",
-				Content: "validation-23",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 23*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_24 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_24(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-24",
-				Content: "validation-24",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 24*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_25 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_25(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-25",
-				Content: "validation-25",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 25*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_26 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_26(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-26",
-				Content: "validation-26",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 26*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_27 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_27(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-27",
-				Content: "validation-27",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 27*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_28 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_28(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-28",
-				Content: "validation-28",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 28*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_29 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_29(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-29",
-				Content: "validation-29",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 29*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_30 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_30(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-30",
-				Content: "validation-30",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 30*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_31 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_31(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-31",
-				Content: "validation-31",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 31*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_32 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_32(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-32",
-				Content: "validation-32",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 32*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_33 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_33(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-33",
-				Content: "validation-33",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 33*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_34 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_34(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-34",
-				Content: "validation-34",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 34*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_35 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_35(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-35",
-				Content: "validation-35",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 35*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_36 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_36(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-36",
-				Content: "validation-36",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 36*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_37 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_37(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-37",
-				Content: "validation-37",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 37*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_38 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_38(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-38",
-				Content: "validation-38",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 38*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
-}
-
-// TestE2E_PromptCompilerLLM_StructuralIntegrity_39 verifies structural invariants.
-// Contract Violated: Token manager invariant logic bounds
-func TestE2E_PromptCompilerLLM_StructuralIntegrity_39(t *testing.T) {
-	t.Parallel()
-	budget := prompt.NewTokenBudgetManager()
-	atoms := []*prompt.OrderedAtom{
-		{
-
-			Atom: &prompt.PromptAtom{
-				ID:      "structural-39",
-				Content: "validation-39",
-			},
-		},
-	}
-	_, err := budget.Fit(atoms, 39*100, pcbRenderCounter())
-	if err != nil {
-		t.Log("Safe rejection")
-	}
+	const identityText = "Use the documented catalogue. Identify any missing references before writing the summary."
+	const catalogueTitle = "Local catalogue:\n"
+	const catalogueTemplate = catalogueTitle + "{{available_specialists}}"
+	const summaryText = "Summarize the catalogue entries by topic."
+	roster := strings.Repeat("Référence locale. ", 300) + "End of catalogue."
+
+	identity := prompt.NewPromptAtom("identity/catalogue_fixture", prompt.CategoryIdentity, identityText)
+	identity.IsMandatory = true
+	catalogue := prompt.NewPromptAtom("domain/z_catalogue_fixture", prompt.CategoryDomain, catalogueTemplate)
+	catalogue.RequiresTools = []string{"read_file"}
+	summary := prompt.NewPromptAtom("domain/a_summary_fixture", prompt.CategoryDomain, summaryText)
+	summary.DependsOn = []string{catalogue.ID}
+	workspace := t.TempDir()
+	kernel, err := core.NewRealKernelWithWorkspace(workspace)
+	require.NoError(t, err)
+	compiler, err := prompt.NewJITPromptCompiler(
+		prompt.WithKernel(system.NewKernelAdapter(kernel)),
+		prompt.WithEmbeddedCorpus(prompt.NewEmbeddedCorpus([]*prompt.PromptAtom{summary, identity, catalogue})),
+		prompt.WithVectorSearcher(pcbCatalogueSearch{summaryID: summary.ID}),
+		prompt.WithWorkspace(workspace),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, compiler.Close()) })
+
+	const completionReserve = 100
+	cc := prompt.NewCompilationContext().WithIntent("/explain", "local catalogue").
+		WithSemanticQuery("Summarize the local catalogue", 3).WithTokenBudget(12000, completionReserve)
+	cc.AvailableSpecialists = roster
+	cc.AvailableTools = []string{"read_file"}
+	compile := func(t *testing.T, cc *prompt.CompilationContext, expectedText string, expectedIDs ...string) *prompt.CompilationResult {
+		t.Helper()
+		result, err := compiler.Compile(t.Context(), cc)
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.NotNil(t, result.Stats)
+		require.Empty(t, result.Stats.DegradedSources)
+		require.Equal(t, cc.AvailableTokens(), result.Stats.TokenBudget)
+		require.Equal(t, expectedText, result.Prompt)
+		require.LessOrEqual(t, prompt.EstimateTokens(result.Prompt), cc.AvailableTokens())
+		ids := make([]string, 0, len(result.IncludedAtoms))
+		for _, atom := range result.IncludedAtoms {
+			ids = append(ids, atom.ID)
+		}
+		require.ElementsMatch(t, expectedIDs, ids)
+		require.Equal(t, len(expectedIDs), result.AtomsIncluded)
+		return result
+	}
+
+	fullPrompt := strings.Join([]string{identityText, catalogueTitle + roster, summaryText}, "\n\n")
+	full := compile(t, cc, fullPrompt, identity.ID, catalogue.ID, summary.ID)
+	require.Equal(t, 3, full.AtomsSelected)
+	require.Zero(t, full.Stats.ClosureDropped)
+
+	t.Run("drops_summary_when_rendered_prerequisite_exceeds_budget", func(t *testing.T) {
+		tight := cc.Clone().WithTokenBudget(1000, completionReserve)
+		require.Less(t, prompt.EstimateTokens(catalogueTemplate), tight.AvailableTokens())
+		require.Greater(t, prompt.EstimateTokens(catalogueTitle+roster), tight.AvailableTokens())
+		result := compile(t, tight, identityText, identity.ID)
+		require.False(t, result.Stats.CacheHit)
+		require.Equal(t, 3, result.AtomsSelected, "the compiler admitted the dependency pair before fitting")
+		require.Equal(t, 1, result.Stats.ClosureDropped, "fitting admitted the summary alone, and closure removed it")
+	})
+
+	t.Run("withholds_catalogue_and_summary_when_tool_is_unavailable", func(t *testing.T) {
+		withoutTool := cc.Clone()
+		withoutTool.AvailableTools = nil
+		result := compile(t, withoutTool, identityText, identity.ID)
+		require.False(t, result.Stats.CacheHit)
+		require.Zero(t, result.Stats.ClosureDropped, "resolution handled the missing prerequisite before fitting")
+	})
+
+	t.Run("refuses_budget_that_cannot_hold_mandatory_identity", func(t *testing.T) {
+		tooSmall := cc.Clone().WithTokenBudget(completionReserve+8, completionReserve)
+		result, err := compiler.Compile(t.Context(), tooSmall)
+		require.Nil(t, result)
+		require.ErrorContains(t, err, "prompt budget of 8 tokens cannot hold the mandatory skeleton")
+		require.ErrorContains(t, err, identity.ID)
+	})
+
+	t.Run("original_prompt_survives_other_turns", func(t *testing.T) {
+		result := compile(t, cc, fullPrompt, identity.ID, catalogue.ID, summary.ID)
+		require.True(t, result.Stats.CacheHit)
+		require.Equal(t, catalogueTemplate, catalogue.Content)
+	})
 }
