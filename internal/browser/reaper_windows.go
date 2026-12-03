@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -25,11 +26,17 @@ import (
 )
 
 type windowsProcessQuerier struct {
-	policy config.BrowserReaperConfig
+	policy       config.BrowserReaperConfig
+	processTable func() ([]ProcessInfo, error)
+	openProcess  func(access uint32, inherit bool, pid uint32) (windows.Handle, error)
 }
 
 func newProcessQuerier(policy config.BrowserReaperConfig) ProcessQuerier {
-	return &windowsProcessQuerier{policy: policy}
+	return &windowsProcessQuerier{
+		policy:       policy,
+		processTable: windowsProcessTable,
+		openProcess:  windows.OpenProcess,
+	}
 }
 
 // Send fixed code on stdin so Windows PowerShell does not have to interpret
@@ -150,7 +157,7 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) (result error) {
 	if pid <= 1 || pid == os.Getpid() {
 		return fmt.Errorf("safety refusal: invalid process tree root %d", pid)
 	}
-	processes, err := windowsProcessTable()
+	processes, err := q.processTable()
 	if err != nil {
 		return err
 	}
@@ -175,9 +182,19 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) (result error) {
 		if child <= 1 || child == os.Getpid() {
 			return fmt.Errorf("safety refusal: protected PID in Chrome tree")
 		}
-		handle, openErr := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(child))
+		handle, openErr := q.openProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(child))
 		if errors.Is(openErr, windows.ERROR_INVALID_PARAMETER) {
 			continue
+		}
+		if errors.Is(openErr, windows.ERROR_ACCESS_DENIED) {
+			// Without a retained process handle, only absence from a complete,
+			// fresh snapshot proves there is no process left at this PID.
+			current, snapshotErr := q.processTable()
+			if snapshotErr != nil {
+				openErr = errors.Join(openErr, fmt.Errorf("verify process absence after access denial: %w", snapshotErr))
+			} else if !slices.ContainsFunc(current, func(process ProcessInfo) bool { return process.PID == child }) {
+				continue
+			}
 		}
 		if openErr != nil {
 			return fmt.Errorf("open Chrome process %d: %w", child, openErr)
