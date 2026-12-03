@@ -128,26 +128,25 @@ func TestGoInvocations_WhenSpawningGo_ShouldUseBuildEnvOrBeExempt(t *testing.T) 
 	}
 }
 
-// TestBuildImporters_WhenNewConsumerAppears_ShouldBeDocumented keeps the package
-// comment's consumer list honest. That list was fiction for a long time — it
-// named preflight, attack_runner and tester, which never imported this package,
-// while the real importers went unmentioned. A prose list cannot notice when it
-// stops being true, so this test owns it: adding or dropping an importer fails
-// here until the comment and 08-WIRING-AND-INTEGRATION.md are updated too.
+// Compare the actual package documentation with import declarations. A second
+// list in this test could agree with the source while the published GoDoc drifts.
 func TestBuildImporters_WhenNewConsumerAppears_ShouldBeDocumented(t *testing.T) {
 	root := repoRoot(t)
-
-	documented := map[string]bool{
-		"internal/autopoiesis":   true, // tool_compiler.go, thunderdome.go
-		"internal/session":       true, // build_verify.go, test_verify.go, coverage_profile.go, lsp_diagnostics.go
-		"internal/core":          true, // virtual_store_actions.go (shell-run go test/build)
-		"internal/system":        true, // factory_execution.go (tactile ExecutorConfig.BaseEnvironment)
-		"internal/campaign":      true, // checkpoint.go, orchestrator_task_handlers.go (tags + gate env)
-		"internal/tools/shell":   true, // verification.go (run_build / run_tests via GoInvocation)
-		"internal/tools/codedom": true, // run_impacted_tests.go (run_impacted_tests via GoInvocation)
-		"internal/tools":         true, // build_exclusion.go (build-constraint detection via TestTagsForWorkspace)
-		"internal/gates":         true, // run.go (a workspace's go gates via GoInvocation)
-		"cmd/nerd/chat":          true, // self_restart.go (self-rebuild onto watched binary via BuildBinary)
+	envFile := filepath.Join(root, "internal", "build", "env.go")
+	file, err := parser.ParseFile(token.NewFileSet(), envFile, nil, parser.PackageClauseOnly|parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file.Doc == nil {
+		t.Fatal("internal/build has no package documentation in env.go")
+	}
+	documented := map[string]bool{}
+	for line := range strings.SplitSeq(file.Doc.Text(), "\n") {
+		name, _, ok := strings.Cut(line, " — ")
+		pkg := strings.TrimSpace(name)
+		if ok && (strings.HasPrefix(pkg, "internal/") || strings.HasPrefix(pkg, "cmd/")) {
+			documented[pkg] = true
+		}
 	}
 
 	seen := map[string][]string{}
@@ -156,16 +155,17 @@ func TestBuildImporters_WhenNewConsumerAppears_ShouldBeDocumented(t *testing.T) 
 		seen[pkg] = append(seen[pkg], filepath.Base(file))
 	}
 
-	for pkg, files := range seen {
+	for _, pkg := range slices.Sorted(mapKeys(seen)) {
+		files := seen[pkg]
 		t.Logf("importer %-24s %s", pkg, strings.Join(files, " "))
 		if !documented[pkg] {
-			t.Errorf("new internal/build consumer %q (%s): update the package comment in env.go and Docs/architecture/build/WIRING-AND-NOT-BUILT.md, then add it here",
+			t.Errorf("new internal/build consumer %q (%s): update the package comment in env.go and Docs/architecture/build/WIRING-AND-NOT-BUILT.md",
 				pkg, strings.Join(files, " "))
 		}
 	}
 	for pkg := range documented {
 		if len(seen[pkg]) == 0 {
-			t.Errorf("documented consumer %q no longer imports internal/build: update the package comment and this list", pkg)
+			t.Errorf("documented consumer %q no longer imports internal/build: update the package comment and wiring document", pkg)
 		}
 	}
 }

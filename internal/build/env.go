@@ -7,12 +7,12 @@
 // All components that run go build/test should use GetBuildEnv() to ensure consistent
 // environment configuration across the codebase.
 //
-// Real importers as of this revision (kept honest by
-// TestGoInvocations_WhenSpawningGo_ShouldUseBuildEnvOrBeExempt in this package,
-// which fails when a new unmarked `go` invocation appears anywhere in the repo):
+// TestBuildImporters_WhenNewConsumerAppears_ShouldBeDocumented checks the
+// following package list against the production imports in this repository.
 //
 //	internal/autopoiesis — tool_compiler.go, thunderdome.go
-//	internal/session     — build_verify.go, test_verify.go, coverage_profile.go, lsp_diagnostics.go
+//	internal/session     — build and test verification, diagnostics, and toolchain identification
+//	internal/knowledge   — godoc_host.go (identifies the executable before offering GoDoc)
 //	internal/core        — virtual_store_actions.go
 //	internal/system      — factory_execution.go (tactile ExecutorConfig.BaseEnvironment)
 //	internal/campaign    — checkpoint.go, orchestrator_task_handlers.go (TestTagsForWorkspace, gate env),
