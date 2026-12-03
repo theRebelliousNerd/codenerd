@@ -11,7 +11,8 @@ func TestPowerShellDeclarationsPreserveWrittenTopLevelRanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := string(data)
+	// Git may have checked out the fixture with CRLF already.
+	source := strings.ReplaceAll(string(data), "\r\n", "\n")
 	cases := []struct{ name, signature, span string }{
 		{"Get-Café", "function Get-Café([string]$Name)", "function Get-Café([string]$Name) {\n    # braces in strings are not structure\n    \"café }\"\n    function Nested-Fake {}\n}"},
 		{"Select-Accent", "filter Select-Accent", "filter Select-Accent {\n    param([string]$Name)\n    $Name\n}"},
@@ -21,9 +22,12 @@ func TestPowerShellDeclarationsPreserveWrittenTopLevelRanges(t *testing.T) {
 		{"local:Select-Item", "Filter local:Select-Item", "Filter local:Select-Item {}"},
 		{"private:José-Name", "function private:José-Name", "function private:José-Name {}"},
 	}
-	for _, ending := range []struct{ name, newline string }{{"LF", "\n"}, {"CRLF", "\r\n"}} {
-		t.Run(ending.name, func(t *testing.T) {
-			model, ok := Parse("Fixture.PSM1", strings.ReplaceAll(source, "\n", ending.newline))
+	for _, variant := range []struct{ name, input string }{
+		{"LF", source},
+		{"CRLF", strings.ReplaceAll(source, "\n", "\r\n")},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			model, ok := Parse("Fixture.PSM1", variant.input)
 			if !ok || model == nil || !model.Parsed || model.Language != "powershell" || model.Source != source {
 				t.Fatalf("PowerShell did not parse to its normalized source: %+v", model)
 			}
