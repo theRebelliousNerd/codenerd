@@ -80,9 +80,12 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 	return nil, nil
 }
 
-func parseCompiled(path, src string) *File {
-	src = Normalize(src)
+func parseCompiled(path, raw string, structure bool) *File {
+	src := Normalize(raw)
 	f := newFile(path, LanguageOf(path), src)
+	if structure && src != raw && UsesExactCompiledFingerprint(f.Language) {
+		f.compiledSource = newCompiledFingerprintSource(raw)
+	}
 	grammar, classify := compiledGrammar(f.Language)
 	parser := sitter.NewParser()
 	defer parser.Close()

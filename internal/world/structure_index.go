@@ -266,7 +266,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		return f
 	}
 	if compiledWorldLanguage(canonical) {
-		model, ok := codemodel.Parse(canonical, string(data))
+		model, ok := codemodel.ParseRootForStructure(canonical, modelPath, "", string(data))
 		if !ok || model == nil {
 			f.errors = append(f.errors, "no element model for "+canonical)
 			return f
@@ -358,7 +358,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 
 func symbolFromElement(e *codemodel.Element, model *codemodel.File, canonical, pkg, dir, lang string) StructSymbol {
 	var fingerprint string
-	if lang == codemodel.LangMangle || codemodel.IsScriptLang(lang) {
+	if lang == codemodel.LangMangle || codemodel.IsScriptLang(lang) || codemodel.UsesExactCompiledFingerprint(lang) {
 		fingerprint = model.StructureFingerprint(e)
 	} else {
 		fingerprint = codemodel.Fingerprint(lang, model.Text(e))

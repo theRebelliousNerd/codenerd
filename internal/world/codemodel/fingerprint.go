@@ -13,7 +13,8 @@ import (
 // Go uses native token boundaries and preserves literal and comment spelling.
 // Script languages retain native token spans and physical line boundaries,
 // including Python indentation. Mangle preserves native token spelling.
-// Other languages use legacy whitespace folding. Revision identifies
+// Supported compiled languages use exact source. Other languages use
+// legacy whitespace folding. Revision identifies
 // exact source text under its existing newline convention.
 func Fingerprint(lang, text string) string {
 	if lang == LangGo {
@@ -24,6 +25,9 @@ func Fingerprint(lang, text string) string {
 	}
 	if lang == LangMangle {
 		return mangleFingerprint(text)
+	}
+	if UsesExactCompiledFingerprint(lang) {
+		return compiledFingerprint(lang, text)
 	}
 	h := sha256.New()
 	j := joiner{h: h}
@@ -67,7 +71,7 @@ func isWordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode
 // FingerprintVersionMismatch reports that a retained digest cannot be
 // compared in the current native source fingerprint format.
 func FingerprintVersionMismatch(retained, current string) bool {
-	for _, prefix := range []string{GoFingerprintV1Prefix, PythonFingerprintV1Prefix, ECMAFingerprintV1Prefix, MangleFingerprintV1Prefix} {
+	for _, prefix := range []string{GoFingerprintV1Prefix, PythonFingerprintV1Prefix, ECMAFingerprintV1Prefix, MangleFingerprintV1Prefix, CompiledFingerprintV1Prefix} {
 		if strings.HasPrefix(current, prefix) {
 			return !strings.HasPrefix(retained, prefix)
 		}

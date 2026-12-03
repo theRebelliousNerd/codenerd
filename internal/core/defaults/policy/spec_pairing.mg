@@ -58,6 +58,16 @@ spec_drift(SpecRef, CodeRef) :-
     :string:starts_with(NowPrint, "mg1:"),
     !:string:starts_with(CodePrint, "mg1:").
 
+# Older compiled source digests cannot attest to exact source bytes.
+# Keep the marker aligned with codemodel.CompiledFingerprintV1Prefix.
+spec_drift(SpecRef, CodeRef) :-
+    spec_link(SpecRef, CodeRef, _, _),
+    spec_confirmed(SpecRef, CodeRef, _, CodePrint, _),
+    spec_section(SpecRef, _, _, _),
+    spec_element(CodeRef, _, _, _, _, NowPrint),
+    :string:starts_with(NowPrint, "compiled1:"),
+    !:string:starts_with(CodePrint, "compiled1:").
+
 spec_stale_code(SpecRef, CodeRef) :-
     spec_link(SpecRef, CodeRef, _, _),
     spec_confirmed(SpecRef, CodeRef, SpecPrint, CodePrint, _),

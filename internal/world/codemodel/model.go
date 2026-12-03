@@ -295,6 +295,7 @@ type File struct {
 
 	lineStarts              []int
 	scriptTokens            []scriptTokenSpan
+	compiledSource          *compiledFingerprintSource
 	mangleFingerprintSource *mangleFingerprintSource
 }
 
@@ -384,7 +385,7 @@ func Parse(path, src string) (f *File, ok bool) {
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return ParseScript(path, src), true
 	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell:
-		return parseCompiled(path, src), true
+		return parseCompiled(path, src, false), true
 	case LangSQL:
 		return parseSQL(path, src), true
 	}
@@ -420,7 +421,7 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src, structure), true
 	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell:
-		return parseCompiled(path, src), true
+		return parseCompiled(path, src, structure), true
 	case LangSQL:
 		return parseSQL(path, src), true
 	}

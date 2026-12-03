@@ -170,10 +170,13 @@ func fingerprintScriptRange(lang, src string, spans []scriptTokenSpan, start, en
 }
 
 // StructureFingerprint returns a file identity (e nil) or a declaration
-// identity. Script and Mangle models can reuse their file-wide token spans.
+// identity. Models retain the evidence recorded by the structure parser.
 func (f *File) StructureFingerprint(e *Element) string {
 	if f.Language == LangMangle {
 		return f.MangleStructureFingerprint(e)
+	}
+	if UsesExactCompiledFingerprint(f.Language) {
+		return f.compiledStructureFingerprint(e)
 	}
 	if !IsScriptLang(f.Language) {
 		if e == nil {
