@@ -74,12 +74,12 @@ const (
 // OpenDocument opens or updates a document. Editor notifications add their
 // admission rule to the same locked operation that applies the replacement.
 func (s *LSPServer) OpenDocument(uri, content string, version int, editorUpdate ...editorDocumentUpdate) bool {
-	uri = CanonicalFileURI(uri)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uri = s.documentURILocked(uri)
 	if uri == "" || len(editorUpdate) > 1 {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(editorUpdate) != 0 {
 		current := s.documents[uri]
 		isOpen := current != nil && current.editorOpen
@@ -130,12 +130,12 @@ func (s *LSPServer) setDocumentLocked(uri, content string, version int, editorOp
 // CloseDocument removes a document from the server. An editor close only
 // removes a document owned by the editor.
 func (s *LSPServer) CloseDocument(uri string, editorUpdate ...editorDocumentUpdate) bool {
-	uri = CanonicalFileURI(uri)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uri = s.documentURILocked(uri)
 	if uri == "" || len(editorUpdate) > 1 {
 		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(editorUpdate) != 0 {
 		current := s.documents[uri]
 		if editorUpdate[0] != editorDidClose || current == nil || !current.editorOpen {

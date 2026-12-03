@@ -21,13 +21,16 @@ import (
 
 // LSPServer provides language intelligence for Mangle files.
 type LSPServer struct {
-	mu                sync.RWMutex
-	engine            *Engine
-	documents         map[string]*Document    // Indexed documents by canonical URI
-	definitions       map[string][]Definition // Definitions by symbol name
-	references        map[string][]Reference  // References by symbol name
-	diagnostics       map[string][]Diagnostic // Diagnostics by file URI
-	shutdownRequested atomic.Bool             // Set by the exit notification
+	mu                   sync.RWMutex
+	engine               *Engine
+	documents            map[string]*Document    // Indexed documents by canonical URI
+	definitions          map[string][]Definition // Definitions by symbol name
+	references           map[string][]Reference  // References by symbol name
+	diagnostics          map[string][]Diagnostic // Diagnostics by file URI
+	workspaceRoot        string
+	indexedWorkspaceView string
+	editorWorkspaceView  string
+	shutdownRequested    atomic.Bool // Set by the exit notification
 }
 
 // Document represents an open Mangle file.
@@ -194,7 +197,7 @@ func (s *LSPServer) addReference(symbol, filePath string, line, col, arity int, 
 func (s *LSPServer) GetDiagnostics(uri string) []Diagnostic {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]Diagnostic(nil), s.diagnostics[CanonicalFileURI(uri)]...)
+	return append([]Diagnostic(nil), s.diagnostics[s.documentURILocked(uri)]...)
 }
 
 // ============================================================================
@@ -206,7 +209,7 @@ func (s *LSPServer) GoToDefinition(uri string, line, col int) []Definition {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[CanonicalFileURI(uri)]
+	doc, ok := s.documents[s.documentURILocked(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -228,7 +231,7 @@ func (s *LSPServer) FindReferences(uri string, line, col int, includeDeclaration
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[CanonicalFileURI(uri)]
+	doc, ok := s.documents[s.documentURILocked(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -287,7 +290,7 @@ func (s *LSPServer) GetHover(uri string, line, col int) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[CanonicalFileURI(uri)]
+	doc, ok := s.documents[s.documentURILocked(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return ""
 	}
@@ -362,7 +365,7 @@ func (s *LSPServer) GetCompletions(uri string, line, col int) []CompletionItem {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	doc, ok := s.documents[CanonicalFileURI(uri)]
+	doc, ok := s.documents[s.documentURILocked(uri)]
 	if !ok || line < 1 || line > len(doc.Lines) {
 		return nil
 	}
@@ -449,7 +452,11 @@ func (s *LSPServer) IndexWorkspace(ctx context.Context, rootPath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	mem, err := workspace.For(rootPath)
+	view, err := filepath.Abs(rootPath)
+	if err != nil {
+		return err
+	}
+	mem, err := workspace.For(view)
 	if err != nil {
 		return err
 	}
@@ -464,6 +471,12 @@ func (s *LSPServer) IndexWorkspace(ctx context.Context, rootPath string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("LSP workspace %s is not a directory", root)
 	}
+	s.mu.Lock()
+	if s.workspaceRoot != root {
+		s.editorWorkspaceView = ""
+	}
+	s.workspaceRoot, s.indexedWorkspaceView = root, view
+	s.mu.Unlock()
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -590,6 +603,7 @@ func (s *LSPServer) notificationsFor(req LSPRequest) []any {
 func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 	switch req.Method {
 	case "initialize":
+		s.setEditorWorkspaceView(req.Params)
 		return &LSPResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -630,7 +644,7 @@ func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 		locations := make([]map[string]any, 0, len(refs))
 		for _, ref := range refs {
 			locations = append(locations, map[string]any{
-				"uri": FileURI(ref.FilePath),
+				"uri": s.visibleDocumentURI(params.TextDocument.URI, ref.FilePath),
 				"range": map[string]any{
 					"start": map[string]int{"line": ref.Line - 1, "character": ref.Column},
 					"end":   map[string]int{"line": ref.Line - 1, "character": ref.Column + len(ref.Symbol)},
@@ -685,7 +699,7 @@ func (s *LSPServer) handleRequest(req LSPRequest) *LSPResponse {
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"uri": FileURI(defs[0].FilePath),
+				"uri": s.visibleDocumentURI(params.TextDocument.URI, defs[0].FilePath),
 				"range": map[string]any{
 					"start": map[string]int{"line": defs[0].Line - 1, "character": defs[0].Column},
 					"end":   map[string]int{"line": defs[0].Line - 1, "character": defs[0].Column + len(defs[0].Symbol)},

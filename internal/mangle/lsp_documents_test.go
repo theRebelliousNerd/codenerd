@@ -41,7 +41,32 @@ func TestLSPFileURIUsesNativePathIdentity(t *testing.T) {
 }
 
 func TestLSPWorkspaceURIAndEditorSync(t *testing.T) {
-	root := t.TempDir()
+	t.Run("native root", func(t *testing.T) {
+		root := t.TempDir()
+		testLSPWorkspaceURIAndEditorSync(t, root, root)
+	})
+	t.Run("workspace root alias", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := filepath.Join(base, "indexed")
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(base, "visible")
+		if err := os.Symlink(root, alias); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("directory symlinks unavailable: %v", err)
+			}
+			t.Fatal(err)
+		}
+		testLSPWorkspaceURIAndEditorSync(t, alias, root)
+	})
+}
+
+func testLSPWorkspaceURIAndEditorSync(t *testing.T, root, physicalRoot string) {
+	t.Helper()
 	filename := filepath.Join(root, "space # percent% 雪.mg")
 	if err := os.WriteFile(filename, []byte("Decl disk_symbol(X).\ndisk_symbol(/a).\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -56,18 +81,19 @@ func TestLSPWorkspaceURIAndEditorSync(t *testing.T) {
 	}
 	uri := (&url.URL{Scheme: "file", Path: uriPath}).String()
 	alias := strings.Replace(uri, "file://", "file://localhost", 1)
+	physical := FileURI(filepath.Join(physicalRoot, filepath.Base(filename)))
 	lookup := func(id int, address string) LSPRequest {
 		return LSPRequest{JSONRPC: "2.0", ID: id, Method: "textDocument/definition", Params: json.RawMessage(
 			fmt.Sprintf(`{"textDocument":{"uri":%q},"position":{"line":1,"character":2}}`, address))}
 	}
 	change := func(version int, changes string) LSPRequest {
 		return LSPRequest{JSONRPC: "2.0", Method: "textDocument/didChange", Params: json.RawMessage(
-			fmt.Sprintf(`{"textDocument":{"uri":%q,"version":%d},"contentChanges":%s}`, alias, version, changes))}
+			fmt.Sprintf(`{"textDocument":{"uri":%q,"version":%d},"contentChanges":%s}`, physical, version, changes))}
 	}
 	open := LSPRequest{JSONRPC: "2.0", Method: "textDocument/didOpen", Params: json.RawMessage(
 		fmt.Sprintf(`{"textDocument":{"uri":%q,"version":0,"text":"Decl open_symbol(X).\nopen_symbol(/a).\n"}}`, alias))}
 	closeDoc := LSPRequest{JSONRPC: "2.0", Method: "textDocument/didClose", Params: json.RawMessage(
-		fmt.Sprintf(`{"textDocument":{"uri":%q}}`, uri))}
+		fmt.Sprintf(`{"textDocument":{"uri":%q}}`, physical))}
 	var input, output bytes.Buffer
 	for _, req := range []LSPRequest{
 		closeDoc,         // A stray editor close cannot remove workspace-indexed text.
@@ -75,7 +101,7 @@ func TestLSPWorkspaceURIAndEditorSync(t *testing.T) {
 		change(8, `[{"text":"premature(/a)."}]`),
 		open,
 		{JSONRPC: "2.0", Method: "textDocument/didOpen", Params: json.RawMessage(
-			fmt.Sprintf(`{"textDocument":{"uri":%q,"version":99,"text":"Decl duplicate(X)."}}`, uri))},
+			fmt.Sprintf(`{"textDocument":{"uri":%q,"version":99,"text":"Decl duplicate(X)."}}`, physical))},
 		change(5, `[{"text":"Decl discarded(X).\ndiscarded(/a)."},{"text":"Decl latest(X).\nlatest(/a)."}]`),
 		change(4, `[{"text":"Decl stale(X).\nstale(/a)."}]`),
 		change(5, `[{"text":"Decl equal(X).\nequal(/a)."}]`),
