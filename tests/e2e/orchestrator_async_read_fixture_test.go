@@ -67,12 +67,13 @@ func (c *asyncReadCompiler) Generate(ctx context.Context, _ *prompt.CompilationR
 // come from the provider-facing result of an actual production read_file call.
 type asyncReadModel struct {
 	*oeMockLLMClient
-	mu       sync.Mutex
-	path     string
-	delay    time.Duration
-	issued   bool
-	calls    int
-	observed string
+	mu                  sync.Mutex
+	path                string
+	delay               time.Duration
+	issued              bool
+	calls               int
+	observed            string
+	retryAfterToolError bool
 }
 
 func (m *asyncReadModel) pause(ctx context.Context) error {
@@ -127,6 +128,9 @@ func (m *asyncReadModel) CompleteWithToolResults(ctx context.Context, _ string, 
 		for _, result := range message.ToolResults {
 			if result.ToolUseID == "owned-async-read" {
 				if result.IsError {
+					if m.retryAfterToolError {
+						m.issued = false
+					}
 					return nil, fmt.Errorf("actual read failed: %s", result.Content)
 				}
 				m.observed = result.Content

@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,7 +53,7 @@ func newCampaignAdmissionFixture(t *testing.T) (*campaign.Orchestrator, *core.Re
 }
 
 func TestCampaignSessionFixturePlanAdmission(t *testing.T) {
-	for _, variant := range []string{"base", "appended", "replaced"} {
+	for _, variant := range []string{"base", "appended", "replaced", "mixed_task_types"} {
 		t.Run(variant, func(t *testing.T) {
 			orch, kernel := newCampaignAdmissionFixture(t)
 			plan := createDummyCampaign("/admission_" + variant)
@@ -63,27 +64,34 @@ func TestCampaignSessionFixturePlanAdmission(t *testing.T) {
 					task.DependsOn = []string{plan.Phases[0].Tasks[0].ID}
 					task.ContextFrom = []string{plan.Phases[0].Tasks[0].ID}
 					plan.Phases[0].Tasks = append(plan.Phases[0].Tasks, task)
+				} else if variant == "mixed_task_types" {
+					task.Description = "Read the research input"
+					task.Type = campaign.TaskTypeResearch
+					plan.Phases[0].Tasks = append(plan.Phases[0].Tasks, task)
 				} else {
 					plan.Phases[0].Tasks = []campaign.Task{task}
 				}
 			}
+			expected := slices.Clone(plan.Phases[0].Tasks)
 			if err := orch.SetCampaign(plan); err != nil {
 				t.Fatalf("valid fixture plan rejected: %v", err)
 			}
 			rows, err := kernel.Query("campaign_task")
-			if err != nil || len(rows) != len(plan.Phases[0].Tasks) {
+			if err != nil || len(rows) != len(expected) {
 				t.Fatalf("admitted task rows = %v, %v", rows, err)
 			}
 			byID := make(map[string]core.Fact)
 			for _, row := range rows {
 				byID[fmt.Sprint(row.Args[0])] = row
 			}
-			for _, task := range plan.Phases[0].Tasks {
-				want := []any{task.ID, plan.Phases[0].ID, task.Description, string(campaign.TaskPending), string(campaign.TaskTypeFileModify)}
+			for _, task := range expected {
+				want := []any{task.ID, plan.Phases[0].ID, task.Description, string(campaign.TaskPending), string(task.Type)}
 				if !reflect.DeepEqual(byID[task.ID].Args, want) {
 					t.Errorf("task fact = %v, want %v", byID[task.ID].Args, want)
 				}
-				if task.Type != campaign.TaskTypeFileModify || task.Status != campaign.TaskPending || len(task.WriteSet) != 0 {
+			}
+			for i, task := range plan.Phases[0].Tasks {
+				if i >= len(expected) || task.Type != expected[i].Type || task.Status != campaign.TaskPending || len(task.WriteSet) != 0 {
 					t.Errorf("admission changed task obligations or invented execution: %+v", task)
 				}
 			}
