@@ -99,25 +99,27 @@ func TestRunAllMigrations_ConcurrentRunsRecheckVersionAfterWriterAdmission(t *te
 		migrations.Wait()
 	}()
 	// Both runs inspected v1 and created a backup before either can write.
-	waitForMigrationBackups(t, path, len(results))
+	backups := waitForMigrationBackups(t, path, len(results))
 	require.NoError(t, tx.Commit())
 	migrations.Wait()
 
 	upgraded := 0
+	var reportedBackups []string
 	for _, result := range results {
 		require.NoError(t, result.err)
 		require.Equal(t, CurrentSchemaVersion, result.report.ToVersion)
+		require.FileExists(t, result.report.BackupPath)
+		reportedBackups = append(reportedBackups, result.report.BackupPath)
 		if result.report.MigrationsRun == 0 {
 			require.Equal(t, CurrentSchemaVersion, result.report.FromVersion)
-			require.Empty(t, result.report.BackupPath)
 			continue
 		}
 		upgraded++
 		require.Equal(t, 1, result.report.FromVersion)
 		require.Equal(t, 3, result.report.MigrationsRun)
-		require.FileExists(t, result.report.BackupPath)
 	}
 	require.Equal(t, 1, upgraded)
+	require.ElementsMatch(t, backups, reportedBackups)
 	var stamps int
 	require.NoError(t, writer.QueryRow("SELECT COUNT(*) FROM schema_versions WHERE version = ?", CurrentSchemaVersion).Scan(&stamps))
 	require.Equal(t, 1, stamps)

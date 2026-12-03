@@ -618,6 +618,7 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 		logging.Get(logging.CategoryStore).Error("Failed to create backup before migration: %v", err)
 		return nil, fmt.Errorf("failed to create backup: %w", err)
 	}
+	result.BackupPath = backupPath
 	// Once SQLite admits this writer, concurrent writers cannot change the
 	// schema until the transaction commits or rolls back.
 	tx, err := db.Begin()
@@ -640,8 +641,6 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 		result.Duration = time.Since(startTime)
 		return result, nil
 	}
-	result.BackupPath = backupPath
-
 	// Non-knowledge DBs (e.g. *_learnings.db) have no knowledge_atoms table.
 	// They use LearningStore.initializeSchema, not knowledge migrations.
 	// Stamping current version avoids "unknown migration: v0 -> v1" + backup thrash.

@@ -65,8 +65,9 @@ func (i *Initializer) runPhase0Migrations(runner *phaseRunner, result *InitResul
 			result.Failures = append(result.Failures, fmt.Sprintf("Database migration failed: %v", migErr))
 		}
 		for agentName, migResult := range migrationResults {
-			// A result with a backup represents a verified migration, including stamp-only upgrades.
-			if migResult.BackupPath == "" {
+			// Report completed upgrades, including stamp-only upgrades. A
+			// concurrent no-op may already have created a recovery backup.
+			if migResult.BackupPath == "" || migResult.ToVersion <= migResult.FromVersion {
 				continue
 			}
 			logging.Boot("Migrated %s: v%d → v%d (%d migrations, %d hashes backfilled)",
