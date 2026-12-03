@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"codenerd/internal/core"
+	"codenerd/internal/perception"
 	"codenerd/internal/store"
 )
 
@@ -159,8 +160,16 @@ func TestBuildContext_WhenKernelDerivesInclusion_ShouldUseKernelSelection(t *tes
 	// These EDB facts drive context_compilation.mg's C1 rules:
 	//   user_intent -> context_relevant(Target, /p100)
 	//   modified    -> context_relevant(File, /p85)
-	if err := comp.kernel.AssertString(`user_intent("i1", "/code", "/fix", "auth.go", "none")`); err != nil {
-		t.Fatalf("assert user_intent: %v", err)
+	if err := comp.kernel.AssertString(`user_intent(/current_intent, "/code", /fix, "auth.go", "none")`); err == nil {
+		t.Fatal("quoted intent category populated a name slot")
+	}
+	intent := perception.Intent{Category: "/code", Verb: "/fix", Target: "auth.go", Constraint: "none"}
+	if err := comp.kernel.Assert(intent.ToFact()); err != nil {
+		t.Fatalf("assert typed user_intent: %v", err)
+	}
+	relevant, err := comp.kernel.Query(`context_relevant("auth.go", /p100)`)
+	if err != nil || len(relevant) == 0 {
+		t.Fatalf("typed intent derived no /p100 context relevance (err=%v, rows=%d)", err, len(relevant))
 	}
 	if err := comp.kernel.AssertString(`modified("auth.go")`); err != nil {
 		t.Fatalf("assert modified: %v", err)
