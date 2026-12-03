@@ -3,6 +3,7 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
+	"codenerd/internal/tools"
 	"codenerd/internal/world/codemodel"
 	"fmt"
 	"path/filepath"
@@ -206,6 +207,12 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 	// Register Rust parser (Tree-sitter based)
 	factory.Register(NewRustCodeParser(projectRoot))
 
+	// Keep both spellings. Absolute inputs can use the same physical root as
+	// the world scanner. Parsers also accept source without an on-disk file.
+	var physicalRoot string
+	if projectRoot != "" {
+		physicalRoot, _ = tools.CanonicalWorkspaceRoot(projectRoot)
+	}
 	for _, parser := range []compiledScopeParser{
 		{root: projectRoot, language: codemodel.LangC, extensions: []string{".c", ".h"}},
 		{root: projectRoot, language: codemodel.LangCPP, extensions: []string{".C", ".H", ".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".h++"}},
@@ -218,6 +225,7 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 		{root: projectRoot, language: codemodel.LangSQL, extensions: []string{".sql"}},
 		{root: projectRoot, language: codemodel.LangBash, extensions: []string{".bash"}},
 	} {
+		parser.physicalRoot = physicalRoot
 		factory.Register(&parser)
 	}
 
