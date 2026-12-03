@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 	"unsafe"
 
@@ -145,7 +146,7 @@ func windowsProcessTable() ([]ProcessInfo, error) {
 	return processes, nil
 }
 
-func (q *windowsProcessQuerier) KillProcessTree(pid int) error {
+func (q *windowsProcessQuerier) KillProcessTree(pid int) (result error) {
 	if pid <= 1 || pid == os.Getpid() {
 		return fmt.Errorf("safety refusal: invalid process tree root %d", pid)
 	}
@@ -157,12 +158,16 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) error {
 	// Open every handle before termination so later PID reuse cannot redirect
 	// an individual kill. Stop new descendants by terminating the root first.
 	type heldProcess struct {
-		pid    int
-		handle windows.Handle
+		pid          int
+		handle       windows.Handle
+		terminateErr error
 	}
 	var held []heldProcess
 	defer func() {
 		for _, process := range held {
+			if process.terminateErr != nil {
+				result = errors.Join(result, fmt.Errorf("terminate Chrome process %d: %w", process.pid, process.terminateErr))
+			}
 			_ = windows.CloseHandle(process.handle)
 		}
 	}()
@@ -190,47 +195,47 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) error {
 			}
 		}
 	}
-	var result error
-	for _, process := range held {
+	for i := range held {
+		process := &held[i]
 		status, waitErr := windows.WaitForSingleObject(process.handle, 0)
 		if waitErr == nil && status == windows.WAIT_OBJECT_0 {
 			continue
 		}
-		if err := checkChromeTermination(process.handle, windows.TerminateProcess(process.handle, 1)); err != nil {
-			result = errors.Join(result, fmt.Errorf("terminate Chrome process %d: %w", process.pid, err))
-		}
+		process.terminateErr = windows.TerminateProcess(process.handle, 1)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), q.policy.Timeout())
 	defer cancel()
-	for _, process := range held {
-		for {
-			status, err := windows.WaitForSingleObject(process.handle, 0)
-			if err != nil {
-				result = errors.Join(result, fmt.Errorf("wait for Chrome process %d: %w", process.pid, err))
-				break
-			}
-			if status == windows.WAIT_OBJECT_0 {
-				break
-			}
-			if err := waitProcessPoll(ctx, q.policy.PollInterval()); err != nil {
-				return errors.Join(result, fmt.Errorf("Chrome tree did not exit: %w", err))
-			}
+	for i := range held {
+		process := &held[i]
+		var waitErr error
+		process.terminateErr, waitErr = waitForChromeProcessExit(ctx, process.handle, q.policy.PollInterval(), process.terminateErr)
+		if errors.Is(waitErr, context.DeadlineExceeded) {
+			return errors.Join(result, fmt.Errorf("Chrome tree did not exit: %w", waitErr))
+		}
+		if waitErr != nil {
+			result = errors.Join(result, fmt.Errorf("wait for Chrome process %d: %w", process.pid, waitErr))
 		}
 	}
 	return result
 }
 
-// TerminateProcess reports access denied even on a valid handle after the
-// process has exited. A descendant can exit after the pre-termination probe
-// when its parent is stopped first. Only a signal on the same retained
-// handle proves that the refusal no longer needs a termination.
-func checkChromeTermination(handle windows.Handle, err error) error {
-	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		return err
+// TerminateProcess can report access denied during process exit. Ignore
+// that error only when the final wait proves the same retained handle has
+// signaled. Preserve other termination errors and every failed wait.
+func waitForChromeProcessExit(ctx context.Context, handle windows.Handle, interval time.Duration, terminateErr error) (error, error) {
+	for {
+		status, waitErr := windows.WaitForSingleObject(handle, 0)
+		if waitErr != nil {
+			return terminateErr, waitErr
+		}
+		if status == windows.WAIT_OBJECT_0 {
+			if errors.Is(terminateErr, windows.ERROR_ACCESS_DENIED) {
+				terminateErr = nil
+			}
+			return terminateErr, nil
+		}
+		if err := waitProcessPoll(ctx, interval); err != nil {
+			return terminateErr, err
+		}
 	}
-	status, waitErr := windows.WaitForSingleObject(handle, 0)
-	if waitErr == nil && status == windows.WAIT_OBJECT_0 {
-		return nil
-	}
-	return err
 }

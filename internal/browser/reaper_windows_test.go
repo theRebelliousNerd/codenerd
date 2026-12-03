@@ -78,11 +78,14 @@ func TestWindowsChromeTerminationAcceptsAlreadyExitedOwnedProcess(t *testing.T) 
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		t.Fatalf("terminate already exited process: %v, want ERROR_ACCESS_DENIED", err)
 	}
-	if err := checkChromeTermination(handle, err); err != nil {
-		t.Fatalf("reporting an error for exited process: %v", err)
+	if terminateErr, waitErr := waitForChromeProcessExit(t.Context(), handle, time.Millisecond, err); terminateErr != nil || waitErr != nil {
+		t.Fatalf("reporting an error for exited process: terminate %v, wait %v", terminateErr, waitErr)
 	}
-	if err := checkChromeTermination(handle, windows.ERROR_INVALID_HANDLE); !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
-		t.Fatalf("ignored unexpected termination error: %v", err)
+	if terminateErr, waitErr := waitForChromeProcessExit(t.Context(), handle, time.Millisecond, windows.ERROR_INVALID_HANDLE); !errors.Is(terminateErr, windows.ERROR_INVALID_HANDLE) || waitErr != nil {
+		t.Fatalf("ignored unexpected termination error: terminate %v, wait %v", terminateErr, waitErr)
+	}
+	if terminateErr, waitErr := waitForChromeProcessExit(t.Context(), 0, time.Millisecond, windows.ERROR_ACCESS_DENIED); !errors.Is(terminateErr, windows.ERROR_ACCESS_DENIED) || !errors.Is(waitErr, windows.ERROR_INVALID_HANDLE) {
+		t.Fatalf("invalid wait handle lost proof failure: terminate %v, wait %v", terminateErr, waitErr)
 	}
 }
 
@@ -100,11 +103,52 @@ func TestWindowsChromeTerminationRejectsAccessDeniedForLiveProcess(t *testing.T)
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		t.Fatalf("terminate without access: %v, want ERROR_ACCESS_DENIED", err)
 	}
-	if err := checkChromeTermination(handle, err); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		t.Fatalf("lost access denial for a live process: %v", err)
+	expired, cancel := context.WithDeadline(t.Context(), time.Now())
+	defer cancel()
+	if terminateErr, waitErr := waitForChromeProcessExit(expired, handle, time.Millisecond, err); !errors.Is(terminateErr, windows.ERROR_ACCESS_DENIED) || !errors.Is(waitErr, context.DeadlineExceeded) {
+		t.Fatalf("lost live process denial or timeout: terminate %v, wait %v", terminateErr, waitErr)
 	}
 	requireWindowsTerminationFixtureAlive(t, handle)
 	exit()
+}
+
+func TestWindowsChromeTerminationAcceptsCooperativeExitAfterDenial(t *testing.T) {
+	pid, exit := startWindowsChromeTerminationFixture(t)
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		t.Fatalf("open owned process for synchronization only: %v", err)
+	}
+	defer windows.CloseHandle(handle)
+
+	err = windows.TerminateProcess(handle, 1)
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Fatalf("terminate without access: %v, want ERROR_ACCESS_DENIED", err)
+	}
+	requireWindowsTerminationFixtureAlive(t, handle)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	// The child receives EOF only after the final wait first observes it
+	// alive and reaches the poll. No timing assumption about child startup
+	// or about the Windows scheduler is needed.
+	waitContext := &windowsChromeExitOnPollContext{Context: ctx, exit: exit}
+	terminateErr, waitErr := waitForChromeProcessExit(waitContext, handle, time.Millisecond, err)
+	if terminateErr != nil || waitErr != nil || waitContext.exit != nil {
+		t.Fatalf("cooperative exit after denial: terminate %v, wait %v, polled %t", terminateErr, waitErr, waitContext.exit == nil)
+	}
+}
+
+type windowsChromeExitOnPollContext struct {
+	context.Context
+	exit func()
+}
+
+func (ctx *windowsChromeExitOnPollContext) Done() <-chan struct{} {
+	if ctx.exit != nil {
+		ctx.exit()
+		ctx.exit = nil
+	}
+	return ctx.Context.Done()
 }
 
 func requireWindowsTerminationFixtureAlive(t *testing.T, handle windows.Handle) {
