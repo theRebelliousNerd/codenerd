@@ -47,8 +47,12 @@ try {
     # without an alias for the checkout. Go splits CGO_CFLAGS into fields.
     $env:CGO_CFLAGS = '-I "{0}"' -f $headerBuffer.ToString().Replace('\', '/')
     $packages = @('./internal/browser/security', './internal/browser/specs', './internal/session', './internal/system', './internal/tools/...', './internal/world')
+    $timeoutArgs = @()
     if ($Full) {
         $packages = @('./...')
+        # The Go timer covers the entire package. On Windows the campaign
+        # suite reached the ten-minute default during its 100-cycle soak.
+        $timeoutArgs = @('-timeout=20m')
         # A nonempty blank overrides even a GOFLAGS set with go env -w.
         # An inherited -run, -skip or -short can hide unexecuted tests.
         $env:GOFLAGS = ' '
@@ -58,7 +62,7 @@ try {
     try {
         Write-Host "Testing through short-path TEMP and GOTMPDIR: $shortRoot"
         $testTimer = [Diagnostics.Stopwatch]::StartNew()
-        & go test -p 2 -count=1 -tags sqlite_vec @packages
+        & go test -p 2 -count=1 -tags sqlite_vec @timeoutArgs @packages
         $testExit = $LASTEXITCODE
         $testTimer.Stop()
         Write-Host ('Go test exited {0} after {1:F1}s.' -f $testExit, $testTimer.Elapsed.TotalSeconds)
