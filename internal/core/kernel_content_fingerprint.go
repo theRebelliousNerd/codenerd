@@ -12,6 +12,9 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
+
+	"codenerd/internal/types"
 )
 
 // digestBufPool reuses the per-fact digest scratch buffer. edbDigest runs
@@ -48,13 +51,9 @@ var digestHashPool = sync.Pool{
 // equal fingerprints whatever order or route their facts arrived by; any
 // added or removed fact changes the sum.
 //
-// The digest reads the typed value, not the deduplication key. That key is
-// type-erasing (int64(1) and float64(1) both spell "1"), but admission is
-// not: under an /any bound the first is a Number and the second a Float64,
-// and a rule premise fp(1) matches only the Number. A digest of the key gave
-// those two EDBs one fingerprint while they answered differently (audit
-// mangle-content-fingerprint-typed-identity). Admission is a function of the
-// held host value and the program, so equal typed values under one program
+// The digest reads the typed value, not the deduplication key, which can
+// collapse host aliases by design. Admission is a function of the held host
+// value and the program, so equal typed values under one program
 // admit equal atoms; host values that differ but admit alike (int and int64
 // under a /number bound) only cost a cache miss, never a false hit.
 //
@@ -91,10 +90,8 @@ func edbDigest(f Fact) [2]uint64 {
 	return result
 }
 
-// appendTypedValue appends a lossless, deterministic encoding of a host
-// value: its Go type and its value, recursively through containers, so two
-// values share an encoding only when they are the same value of the same
-// type. Strings are quoted, so every element is self-delimiting.
+// appendTypedValue encodes native values by type and JSON-backed values by
+// the text they can admit. Strings are quoted so they are self-delimiting.
 func appendTypedValue(buf []byte, v any) []byte {
 	switch t := v.(type) {
 	case nil:
@@ -103,6 +100,8 @@ func appendTypedValue(buf []byte, v any) []byte {
 		return strconv.AppendQuote(append(buf, 's'), t)
 	case MangleAtom:
 		return strconv.AppendQuote(append(buf, 'a'), string(t))
+	case types.MangleString:
+		return strconv.AppendQuote(append(buf, "text:"...), string(t))
 	case bool:
 		if t {
 			return append(buf, "b1"...)
@@ -112,19 +111,36 @@ func appendTypedValue(buf []byte, v any) []byte {
 		return strconv.AppendInt(append(buf, "i64:"...), t, 10)
 	case int:
 		return strconv.AppendInt(append(buf, "int:"...), int64(t), 10)
+	case float32:
+		return appendFloatIdentity(append(buf, "f32:"...), float64(t))
 	case float64:
-		return strconv.AppendFloat(append(buf, "f64:"...), t, 'g', -1, 64)
+		return appendFloatIdentity(append(buf, "f64:"...), t)
+	case time.Time:
+		return strconv.AppendInt(append(buf, "time:"...), t.UnixNano(), 10)
+	case time.Duration:
+		return strconv.AppendInt(append(buf, "duration:"...), int64(t), 10)
 	case json.Number:
-		// Its canonical key parses the number; its admitted form keeps the
-		// spelling ("1" and "1.0" are different strings to Mangle).
+		// Inside a JSON container the original numeric spelling is visible.
 		return strconv.AppendQuote(append(buf, "jn"...), string(t))
 	case []any:
+		if t == nil {
+			return append(buf, "[]any:nil"...)
+		}
+		if data, ok := admittedFactJSON(t, true); ok {
+			buf = strconv.AppendQuote(append(buf, "json:"...), string(data))
+		}
 		buf = append(buf, "[]any["...)
 		for _, e := range t {
 			buf = append(appendTypedValue(buf, e), ',')
 		}
 		return append(buf, ']')
 	case map[string]any:
+		if t == nil {
+			return append(buf, "map[string]any:nil"...)
+		}
+		if data, ok := admittedFactJSON(t, true); ok {
+			buf = strconv.AppendQuote(append(buf, "json:"...), string(data))
+		}
 		keys := make([]string, 0, len(t))
 		for k := range t {
 			keys = append(keys, k)
@@ -136,7 +152,17 @@ func appendTypedValue(buf []byte, v any) []byte {
 			buf = append(appendTypedValue(buf, t[k]), ',')
 		}
 		return append(buf, '}')
+	case []string, []int, []int64, []float64:
+		if data, ok := admittedFactJSON(t, true); ok {
+			return strconv.AppendQuote(append(buf, "container-json:"...), string(data))
+		}
+		return appendTypedReflect(buf, reflect.ValueOf(v))
 	default:
+		// Hash what Fact.ToAtom exposes, even when a marshaler's output
+		// differs from the reflected fields (or has no exported fields).
+		if data, ok := admittedFactJSON(v, true); ok {
+			return strconv.AppendQuote(appendJSONHostType(buf, reflect.TypeOf(v)), string(data))
+		}
 		return appendTypedReflect(buf, reflect.ValueOf(v))
 	}
 }
@@ -151,6 +177,9 @@ func appendTypedReflect(buf []byte, rv reflect.Value) []byte {
 	}
 	typ := rv.Type()
 	buf = strconv.AppendQuote(buf, typ.PkgPath()+" "+typ.String())
+	if (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map) && rv.IsNil() {
+		return append(buf, ":nil"...)
+	}
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array:
 		buf = append(buf, '[')

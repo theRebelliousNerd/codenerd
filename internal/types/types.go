@@ -6,7 +6,6 @@ package types
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -247,7 +246,7 @@ func appendMangleFloat(buf []byte, v float64) []byte {
 // ToAtom stores. A nil container encodes as "null", exactly as ToAtom does, so
 // the two renderings cannot disagree about an empty-vs-absent value.
 func quoteJSON(v any) string {
-	b, err := json.Marshal(v)
+	b, err := MarshalFactJSON(v)
 	if err != nil {
 		return fmt.Sprintf("%q", fmt.Sprintf("%v", v))
 	}
@@ -260,7 +259,7 @@ func quoteJSON(v any) string {
 // their %v form — still quoted, because the one thing that must not happen is a
 // bare token that makes the whole fact unparseable.
 func quoteJSONOrValue(v any) string {
-	if b, err := json.Marshal(v); err == nil && len(b) > 0 && string(b) != "null" && string(b) != "{}" {
+	if b, err := MarshalFactJSON(v); err == nil && len(b) > 0 && string(b) != "null" && string(b) != "{}" {
 		return fmt.Sprintf("%q", string(b))
 	}
 	return fmt.Sprintf("%q", fmt.Sprintf("%v", v))
@@ -325,7 +324,7 @@ func (f Fact) ToAtom() (ast.Atom, error) {
 			// opaque /string-shaped blobs; rejecting them here would break
 			// production assert paths. JSON keeps the content reproducible
 			// for downstream consumers without leaking pointer-shaped data.
-			b, err := json.Marshal(v)
+			b, err := MarshalFactJSON(v)
 			if err != nil {
 				return ast.Atom{}, fmt.Errorf(
 					"Fact(%s): container arg at index %d failed JSON-encode: %w",
@@ -356,7 +355,7 @@ func (f Fact) ToAtom() (ast.Atom, error) {
 			// produce "null" or empty objects — bounce those with a
 			// structured error naming the predicate and arg index so the
 			// offending caller is identifiable at assert time.
-			b, jerr := json.Marshal(v)
+			b, jerr := MarshalFactJSON(v)
 			if jerr == nil && len(b) > 0 && string(b) != "null" && string(b) != "{}" {
 				terms = append(terms, ast.String(string(b)))
 				break

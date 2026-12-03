@@ -4,7 +4,11 @@ import (
 	"strings"
 	"testing"
 
+	"codenerd/internal/mangle"
 	"codenerd/internal/types"
+
+	"codeberg.org/TauCeti/mangle-go/ast"
+	"codeberg.org/TauCeti/mangle-go/factstore"
 )
 
 // A nil *RealKernel stored in an interface is a non-nil interface, so a
@@ -88,9 +92,8 @@ func TestNilKernel_VoidAndGetterMethodsSafe(t *testing.T) {
 	}
 }
 
-// Fractional patterns must not match their integer neighbors: 3.14 is not 3.
-// The normalizer used to truncate every float, so Query("p(3.14)") matched
-// stored p(3) and vice versa.
+// The unbounded declaration keeps integer and float literals distinct.
+// Exact queries and retractions must preserve the distinction.
 func TestQueryPattern_FloatPrecision(t *testing.T) {
 	t.Parallel()
 	k, err := NewRealKernel()
@@ -102,33 +105,76 @@ func TestQueryPattern_FloatPrecision(t *testing.T) {
 	if err := k.Evaluate(); err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
-	for _, v := range []any{3.14, int64(3), 3.0} {
-		if err := k.Assert(Fact{Predicate: pred, Args: []any{v}}); err != nil {
-			t.Fatalf("Assert %v: %v", v, err)
+
+	// Independent reference: parse literals and match them in the pinned
+	// Mangle fact store, without going through Go EDB admission or keying.
+	reference := factstore.NewSimpleInMemoryStore()
+	inputs := []struct {
+		literal string
+		value   any
+	}{{"3.14", 3.14}, {"3", int64(3)}, {"3.0", 3.0}}
+	for _, input := range inputs {
+		atom, err := mangle.ParseAtom(pred + "(" + input.literal + ")")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reference.Add(atom) {
+			t.Fatalf("Mangle did not distinguish %s", input.literal)
+		}
+		if err := k.Assert(Fact{Predicate: pred, Args: []any{input.value}}); err != nil {
+			t.Fatalf("Assert %s: %v", input.literal, err)
 		}
 	}
-	// 3.0 folds to 3 (dedup), so exactly two distinct rows exist.
 	rows, err := k.Query(pred)
+	if err != nil || len(rows) != len(inputs) {
+		t.Fatalf("bare query returned %v, %v; want %d typed rows", rows, err, len(inputs))
+	}
+
+	check := func(literal string, want any) {
+		t.Helper()
+		query := pred + "(" + literal + ")"
+		atom, err := mangle.ParseAtom(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantCount := 0
+		if want != nil {
+			wantCount = 1
+		}
+		count := 0
+		refErr := reference.GetFacts(atom, func(_ ast.Atom) error {
+			count++
+			return nil
+		})
+		if refErr != nil || count != wantCount {
+			t.Fatalf("Mangle reference for %s = %d, %v; want %d", query, count, refErr, wantCount)
+		}
+		rows, queryErr := k.Query(query)
+		if queryErr != nil || len(rows) != count {
+			t.Fatalf("Query(%s) = %v, %v; want %d matches", query, rows, queryErr, count)
+		}
+		if want != nil && (len(rows[0].Args) != 1 || rows[0].Args[0] != want) {
+			t.Fatalf("Query(%s) = %v; want %v (%T)", query, rows, want, want)
+		}
+	}
+	for _, input := range inputs {
+		check(input.literal, input.value)
+	}
+	check("3.140001", nil)
+
+	wholeFloat, err := mangle.ParseAtom(pred + "(3.0)")
 	if err != nil {
-		t.Fatalf("Query: %v", err)
+		t.Fatal(err)
 	}
-	if len(rows) != 2 {
-		t.Fatalf("want 2 distinct rows (3.14 and 3), got %d", len(rows))
+	if !reference.Remove(wholeFloat) {
+		t.Fatal("Mangle reference could not retract 3.0")
 	}
-	frac, err := k.Query(pred + "(3.14)")
-	if err != nil {
-		t.Fatalf("Query 3.14: %v", err)
+	if err := k.RetractExactFact(Fact{Predicate: pred, Args: []any{3.0}}); err != nil {
+		t.Fatal(err)
 	}
-	if len(frac) != 1 {
-		t.Fatalf("Query(3.14) matched %d rows, want exactly 1", len(frac))
-	}
-	whole, err := k.Query(pred + "(3)")
-	if err != nil {
-		t.Fatalf("Query 3: %v", err)
-	}
-	if len(whole) != 1 {
-		t.Fatalf("Query(3) matched %d rows, want exactly 1", len(whole))
-	}
+	check("3.0", nil)
+	check("3", int64(3))
+	check("3.14", 3.14)
 }
 
 // In a directory that is not a git checkout, UpdateSystemFacts must assert

@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"os"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/types"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
 	"codeberg.org/TauCeti/mangle-go/factstore"
@@ -183,25 +186,78 @@ func (k *RealKernel) canonFact(f Fact) string {
 	return string(buf)
 }
 
-// appendCanonValue appends canonValue(v) to buf: scalars directly, containers
-// through canonValue. Both share appendCanonScalar, so a fact's key cannot
-// depend on which of them built it.
+// appendCanonValue encodes a host argument for EDB identity. Similar display
+// spellings can admit different Mangle constants, so preserve their type.
 func appendCanonValue(buf []byte, v any) []byte {
-	if out, ok := appendCanonScalar(buf, v); ok {
+	switch value := v.(type) {
+	case int:
+		return strconv.AppendInt(buf, int64(value), 10)
+	case int64:
+		return strconv.AppendInt(buf, value, 10)
+	case bool, string, MangleAtom:
+		out, _ := appendCanonScalar(buf, value)
 		return out
+	case types.MangleString:
+		return strconv.AppendQuote(buf, string(value))
+	case float32:
+		return appendFloatIdentity(buf, float64(value))
+	case float64:
+		return appendFloatIdentity(buf, value)
+	case time.Time:
+		return strconv.AppendInt(append(buf, "time:"...), value.UnixNano(), 10)
+	case time.Duration:
+		return strconv.AppendInt(append(buf, "duration:"...), int64(value), 10)
+	case map[string]any, []any, []string, []int, []int64, []float64:
+		return appendEDBJSONIdentity(buf, value, true)
+	default:
+		return appendEDBJSONIdentity(buf, v, false)
 	}
-	return append(buf, canonValue(v)...)
+}
+
+// Fact.ToAtom admits explicit containers as JSON text, including null and
+// empty objects. Its fallback also admits usable JSON text from other host
+// values (such as wrapped scalars, structs and custom marshalers).
+func admittedFactJSON(value any, container bool) ([]byte, bool) {
+	data, err := types.MarshalFactJSON(value)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+	return data, container || (string(data) != "null" && string(data) != "{}")
+}
+
+func appendEDBJSONIdentity(buf []byte, value any, container bool) []byte {
+	if data, ok := admittedFactJSON(value, container); ok {
+		if container {
+			return strconv.AppendQuote(append(buf, "json:"...), string(data))
+		}
+		return strconv.AppendQuote(appendJSONHostType(buf, reflect.TypeOf(value)), string(data))
+	}
+	// Invalid inputs cannot find a valid JSON key and bypass admission.
+	return append(buf, "invalid-json"...)
+}
+
+func appendJSONHostType(buf []byte, typ reflect.Type) []byte {
+	buf = append(buf, "host-json:"...)
+	for typ.Kind() == reflect.Pointer && typ.Name() == "" {
+		buf = append(buf, '*')
+		typ = typ.Elem()
+	}
+	return strconv.AppendQuote(strconv.AppendQuote(buf, typ.PkgPath()), typ.String())
+}
+
+func appendFloatIdentity(buf []byte, value float64) []byte {
+	return strconv.AppendUint(append(buf, "float:"...), math.Float64bits(value), 16)
 }
 
 // appendCanonScalar appends the canonical form of a scalar value and reports
-// whether v was one. It is the one definition of a scalar's key form.
+// whether v was one. Containers and diagnostic formatting use this form.
 func appendCanonScalar(buf []byte, v any) ([]byte, bool) {
 	switch t := v.(type) {
 	case nil:
 		return append(buf, "null"...), true
 	case MangleAtom:
 		symbol := string(t)
-		if isValidMangleNameConstant(symbol) {
+		if isValidMangleNameConstant(symbol) && !strings.ContainsAny(symbol, ",()") {
 			return append(buf, symbol...), true
 		}
 		// An explicit name can be deeper than the plain-string heuristic
@@ -259,7 +315,12 @@ func appendCanonScalar(buf []byte, v any) ([]byte, bool) {
 // appendCanonString appends canonString(v).
 func appendCanonString(buf []byte, v string) []byte {
 	if isValidMangleNameConstant(v) {
-		return append(buf, v...)
+		// The AST permits punctuation that can also mark an argument
+		// boundary in a key. Quote that name without erasing its type.
+		if !strings.ContainsAny(v, ",()") {
+			return append(buf, v...)
+		}
+		buf = append(buf, "name:"...)
 	}
 	return strconv.AppendQuote(buf, v)
 }
@@ -297,12 +358,8 @@ func canonValue(v any) string {
 	}
 }
 
-// hostAliasCapable reports whether a fact carries a host value that has no
-// canonical key form of its own: one canonValue renders through its fallback,
-// such as types.MangleString. Such a value is a quoted key for text a plain
-// string spells unquoted when it is name-shaped, and a declaration can admit the
-// two to one store atom, so a predicate holding one can hold two rows on one
-// atom. Facts of plain strings, numbers, booleans and atoms cannot.
+// hostAliasCapable reports whether a different EDB key can admit the same
+// atom through declaration-directed normalization or JSON string encoding.
 func hostAliasCapable(f Fact) bool {
 	for _, a := range f.Args {
 		if valueAliasCapable(a) {
@@ -314,32 +371,19 @@ func hostAliasCapable(f Fact) bool {
 
 func valueAliasCapable(v any) bool {
 	switch t := v.(type) {
-	case nil, MangleAtom, string, bool,
-		int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64,
-		float32, float64, json.Number, []byte,
-		[]string, []int, []int64, []float64, map[string]string:
+	case MangleAtom, string, bool, int, int64:
 		return false
-	case []any:
-		for _, e := range t {
-			if valueAliasCapable(e) {
-				return true
-			}
-		}
-		return false
-	case map[string]any:
-		for _, e := range t {
-			if valueAliasCapable(e) {
-				return true
-			}
-		}
-		return false
+	case float32:
+		return canAdaptToNumber(float64(t))
+	case float64:
+		return canAdaptToNumber(t)
 	default:
-		rv := reflect.ValueOf(v)
-		if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array || rv.Kind() == reflect.Map) {
-			return true
-		}
 		return true
 	}
+}
+
+func canAdaptToNumber(value float64) bool {
+	return value >= -(1<<63) && value < 1<<63 && value == math.Trunc(value)
 }
 
 func canonString(v string) string {
@@ -564,7 +608,8 @@ func (k *RealKernel) checkFactLimitLocked(pred string) error {
 // new. The fact index must exist (ensureFactIndexLocked).
 func (k *RealKernel) insertPreparedFactLocked(p *preparedFact) (bool, error) {
 	f, key := p.fact, p.key
-	if k.factIndex.has(f.Predicate, key) {
+	held, duplicate := k.factIndex.row(f.Predicate, key)
+	if duplicate && !p.converted && sameAdmissionArgTypes(held, f) {
 		return false, nil
 	}
 
@@ -583,6 +628,10 @@ func (k *RealKernel) insertPreparedFactLocked(p *preparedFact) (bool, error) {
 		return false, fmt.Errorf("fact %s rejected by the kernel: %w", f.Predicate, err)
 	}
 
+	if duplicate {
+		return false, nil
+	}
+
 	cacheInSync := !k.atomCacheStale && k.cachedAtoms != nil && len(k.cachedAtoms) == k.facts.len()
 	k.storeFactLocked(key, f)
 	// cachedAtoms == nil means "invalid, evaluate must rebuild". Appending onto
@@ -598,6 +647,21 @@ func (k *RealKernel) insertPreparedFactLocked(p *preparedFact) (bool, error) {
 	k.factIndex.rememberAtom(f.Predicate, key, atom, k.programInfo)
 	k.warnIfUndeclaredLocked(f)
 	return true, nil
+}
+
+// Some host aliases intentionally share a key. Admission may accept one but
+// reject another, such as a plain slash-prefixed string versus an explicit
+// name in a /string slot. Only a same-type duplicate can skip admission.
+func sameAdmissionArgTypes(a, b Fact) bool {
+	if len(a.Args) != len(b.Args) {
+		return false
+	}
+	for i, arg := range a.Args {
+		if reflect.TypeOf(arg) != reflect.TypeOf(b.Args[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // noteMutationFailure reports a kernel write that did not land.

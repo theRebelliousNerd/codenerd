@@ -40,7 +40,8 @@ func (k *RealKernel) prepareFactsLocked(facts []Fact) []preparedFact {
 		// Interning does not affect the key. A row already held will still
 		// be held at insertion, which checks the key before needing an atom.
 		// Before program analysis, preserve conversion's cache-staleness signal.
-		if k.programInfo == nil || !k.factIndex.has(f.Predicate, p.key) {
+		held, duplicate := k.factIndex.row(f.Predicate, p.key)
+		if k.programInfo == nil || !duplicate || !sameAdmissionArgTypes(held, f) {
 			p.fact = internFact(f)
 			p.atom, p.err = k.factToAtomLocked(p.fact)
 			p.converted = true
