@@ -9,6 +9,7 @@ import (
 	"codenerd/internal/core"
 	"codenerd/internal/store"
 	"codenerd/internal/types"
+	"codenerd/internal/world/codemodel"
 
 	"github.com/stretchr/testify/require"
 )
@@ -114,7 +115,8 @@ func TestScriptFastProjectionRefreshValidatesDeepFingerprint(t *testing.T) {
 
 			rows, fp, err := database.LoadWorldFactsForFile(path, "deep")
 			require.NoError(t, err)
-			raw, ok := strings.CutPrefix(fp, typeScriptDeepProjectionStamp)
+			projection := deepProjectionStamp(codemodel.LangTypeScript)
+			raw, ok := strings.CutPrefix(fp, projection)
 			require.True(t, ok)
 			switch scenario.name {
 			case "same-content-obsolete-projection":
@@ -123,7 +125,7 @@ func TestScriptFastProjectionRefreshValidatesDeepFingerprint(t *testing.T) {
 				stamp, ok := parseContentFingerprint(raw)
 				require.True(t, ok)
 				stale := formatContentFingerprint(stamp, hashObservedBytes([]byte("different revision")))
-				require.NoError(t, database.ReplaceWorldFactsForFile(path, "deep", typeScriptDeepProjectionStamp+stale, rows))
+				require.NoError(t, database.ReplaceWorldFactsForFile(path, "deep", projection+stale, rows))
 			case "corrupt-evidence":
 				_, err := database.GetDB().Exec("UPDATE world_facts SET args = X'FF' WHERE path = ? AND depth = 'deep'", path)
 				require.NoError(t, err)

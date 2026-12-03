@@ -34,18 +34,23 @@ func (m *MultiLangDataFlowExtractor) extractJavaScript(path string) ([]core.Fact
 	}
 	defer tree.Close()
 
+	facts := extractJavaScriptDataFlow(path, content, tree.RootNode())
+	logging.WorldDebug("MultiLangDataFlowExtractor: JavaScript %s - %d facts in %v",
+		filepath.Base(path), len(facts), time.Since(start))
+
+	return facts, nil
+}
+
+func extractJavaScriptDataFlow(path string, content []byte, root *sitter.Node) []core.Fact {
 	ctx := &jsExtractionCtx{
 		path:    path,
 		content: string(content),
 		facts:   []core.Fact{},
 	}
 
-	ctx.walk(tree.RootNode())
+	ctx.walk(root)
 
-	logging.WorldDebug("MultiLangDataFlowExtractor: JavaScript %s - %d facts in %v",
-		filepath.Base(path), len(ctx.facts), time.Since(start))
-
-	return ctx.facts, nil
+	return ctx.facts
 }
 
 // extractTypeScript extracts data flow facts from TypeScript code.
@@ -64,18 +69,11 @@ func (m *MultiLangDataFlowExtractor) extractTypeScript(path string) ([]core.Fact
 	}
 	defer tree.Close()
 
-	ctx := &jsExtractionCtx{
-		path:    path,
-		content: string(content),
-		facts:   []core.Fact{},
-	}
-
-	ctx.walk(tree.RootNode())
-
+	facts := extractJavaScriptDataFlow(path, content, tree.RootNode())
 	logging.WorldDebug("MultiLangDataFlowExtractor: TypeScript %s - %d facts in %v",
-		filepath.Base(path), len(ctx.facts), time.Since(start))
+		filepath.Base(path), len(facts), time.Since(start))
 
-	return ctx.facts, nil
+	return facts, nil
 }
 
 type jsExtractionCtx struct {

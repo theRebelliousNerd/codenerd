@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,6 +35,10 @@ type DeepResult struct {
 // paths may be absolute or already canonical; both produce the same facts and
 // the same deep-cache keys.
 func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db *store.LocalStore, workers int) (*DeepResult, error) {
+	return ensureDeepFactsInRoot(ctx, root, paths, db, workers, readDeepSource)
+}
+
+func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db *store.LocalStore, workers int, readSource deepSourceReader) (*DeepResult, error) {
 	start := time.Now()
 	root = workspaceRootOrCwd(root)
 	canonical, canonicalErr := tools.CanonicalWorkspaceRoot(root)
@@ -108,27 +113,33 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 
 			lang := codemodel.LanguageOf(canonical)
 			compiled := codemodel.IsDeclarationOnlyLang(lang)
-			_, projectionStamp := versionedSymbolProjection(lang)
+			projectionStamp := deepProjectionStamp(lang)
 			stampText, currentProjection := strings.CutPrefix(cachedFp, projectionStamp)
 			if !currentProjection {
 				stampText = ""
 			}
 			stored, _ := parseContentFingerprint(stampText)
-			hash, changed, hashErr := resolveContent(fsPath, cur, stored, time.Now().UnixNano())
-			if hashErr != nil {
-				// Could not read the bytes. Put the previous rows back so the
-				// retract above is not a deletion.
-				if len(cachedFacts) > 0 {
-					mu.Lock()
-					loadFacts = append(loadFacts, cachedFacts...)
-					mu.Unlock()
-				}
+			reloadPrior := func() {
+				mu.Lock()
+				loadFacts = append(loadFacts, cachedFacts...)
+				mu.Unlock()
+			}
+			if stored.trusts(cur, time.Now().UnixNano()) {
+				reloadPrior()
 				return
 			}
-			fp := projectionStamp + formatContentFingerprint(cur, hash)
-			if len(cachedFacts) > 0 && !changed {
-				// Bytes match. A moved mtime still reuses the parse; write the
-				// new stamp so the next call can trust it without hashing.
+
+			source, observed, err := readSource(fsPath, info, cur)
+			if err != nil {
+				// A failed observation cannot retract the last known rows.
+				reloadPrior()
+				return
+			}
+			hash := hashObservedBytes(source)
+			fp := projectionStamp + formatContentFingerprint(observed, hash)
+			if len(cachedFacts) > 0 && hash == stored.hash {
+				// An equal hash reuses the parse; refresh trusted metadata if the
+				// observation still describes the bytes we just read.
 				if db != nil && fp != cachedFp {
 					inputs := make([]store.WorldFactInput, 0, len(cachedFacts))
 					for _, f := range cachedFacts {
@@ -136,41 +147,18 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 					}
 					_ = db.ReplaceWorldFactsForFile(canonical, "deep", fp, inputs)
 				}
-				mu.Lock()
-				loadFacts = append(loadFacts, cachedFacts...)
-				mu.Unlock()
+				reloadPrior()
 				return
 			}
 
-			// Parse deep facts. The Cartographer reads fsPath but labels every
-			// fact with the canonical identity.
 			c := NewCartographer()
 			defer c.Close()
-			var deepFacts []core.Fact
-			var parseErr error
-			if compiled {
-				var content []byte
-				content, parseErr = os.ReadFile(fsPath)
-				if parseErr == nil {
-					fp = projectionStamp + formatContentFingerprint(cur, hashObservedBytes(content))
-					if strings.EqualFold(filepath.Ext(fsPath), ".rs") {
-						deepFacts, parseErr = c.mapNonGoSnapshot(fsPath, canonical, "rust", content)
-					} else {
-						deepFacts = compiledDeepFacts(canonical, content)
-					}
-				}
-			} else {
-				deepFacts, parseErr = c.MapFileAs(fsPath, canonical)
-			}
+			deepFacts, parseErr := c.mapFileSnapshot(fsPath, canonical, source)
 			if parseErr != nil {
-				if compiled && len(cachedFacts) > 0 {
-					mu.Lock()
-					loadFacts = append(loadFacts, cachedFacts...)
-					mu.Unlock()
-				}
+				reloadPrior()
 				return
 			}
-			if !compiled && len(deepFacts) == 0 && (projectionStamp == "" || len(cachedFacts) == 0) {
+			if !compiled && len(deepFacts) == 0 && len(cachedFacts) == 0 {
 				return
 			}
 
@@ -201,6 +189,57 @@ func EnsureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 		Duration:     time.Since(start),
 		corruptPrior: corruptPrior,
 	}, nil
+}
+
+type deepSourceReader func(string, os.FileInfo, contentStamp) ([]byte, contentStamp, error)
+
+// readDeepSource reads a single open handle. If the handle and pathname
+// observations disagree, its hash still identifies the parser input, but
+// that fingerprint cannot take a metadata-only cache hit on the next scan.
+func readDeepSource(path string, initial os.FileInfo, stamp contentStamp) ([]byte, contentStamp, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, stamp, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, stamp, err
+	}
+	source, err := readDeepBytes(f, opened.Size())
+	if err != nil {
+		return nil, stamp, err
+	}
+	return source, deepSourceStamp(path, initial, opened, len(source), stamp), nil
+}
+
+// readDeepBytes reserves one extra byte so a stable regular file fits in
+// one allocation and growth or shrinkage still reads through EOF.
+func readDeepBytes(r io.Reader, size int64) ([]byte, error) {
+	if size < 0 || size >= int64(^uint(0)>>1) {
+		return io.ReadAll(r)
+	}
+	buf := make([]byte, int(size)+1)
+	n, err := io.ReadFull(r, buf)
+	switch err {
+	case io.EOF, io.ErrUnexpectedEOF:
+		return buf[:n], nil
+	case nil:
+		tail, err := io.ReadAll(r)
+		return append(buf, tail...), err
+	default:
+		return nil, err
+	}
+}
+
+func deepSourceStamp(path string, initial, opened os.FileInfo, size int, stamp contentStamp) contentStamp {
+	final, err := os.Stat(path)
+	if err != nil || !os.SameFile(initial, opened) || !os.SameFile(opened, final) ||
+		opened.Size() != initial.Size() || !opened.ModTime().Equal(initial.ModTime()) ||
+		int64(size) != initial.Size() || stamp != stampFromInfo(path, final, nil) {
+		stamp.genOK = false
+	}
+	return stamp
 }
 
 // ApplyDeepResult publishes retractions and measurements as one kernel change

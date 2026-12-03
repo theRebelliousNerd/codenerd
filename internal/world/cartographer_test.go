@@ -15,9 +15,6 @@ func TestNewCartographer(t *testing.T) {
 	if c == nil {
 		t.Fatal("NewCartographer() returned nil")
 	}
-	if c.dataFlowExtractor == nil {
-		t.Error("NewCartographer() did not initialize dataFlowExtractor")
-	}
 }
 
 func TestCartographer_MapFile_Unsupported(t *testing.T) {

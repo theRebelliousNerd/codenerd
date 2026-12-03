@@ -3,7 +3,6 @@ package world
 import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
-	"codenerd/internal/types"
 	"crypto/sha256"
 	"fmt"
 	"go/ast"
@@ -35,16 +34,12 @@ import (
 //
 // Supports: Go, Python, TypeScript, JavaScript, Rust
 type Cartographer struct {
-	dataFlowExtractor *MultiLangDataFlowExtractor
-	parsers           tsParserSet
+	parsers tsParserSet
 }
 
 // NewCartographer creates a new Cartographer for holographic code graph projection.
 func NewCartographer() *Cartographer {
-	logging.WorldDebug("Creating new Cartographer with MultiLangDataFlowExtractor")
-	return &Cartographer{
-		dataFlowExtractor: NewMultiLangDataFlowExtractor(),
-	}
+	return &Cartographer{}
 }
 
 // MapFile parses a single file and returns holographic facts.
@@ -62,29 +57,35 @@ func (c *Cartographer) MapFile(path string) ([]core.Fact, error) {
 func (c *Cartographer) MapFileAs(fsPath, factPath string) ([]core.Fact, error) {
 	logging.WorldDebug("Cartographer mapping file: %s", filepath.Base(fsPath))
 	ext := strings.ToLower(filepath.Ext(fsPath))
-	if ext == ".go" {
-		return c.mapGoFile(fsPath, factPath)
+	if !deepMappableExt(ext) && !compiledWorldLanguage(factPath) {
+		logging.WorldDebug("Cartographer: unsupported file type %s for %s", ext, filepath.Base(fsPath))
+		return nil, nil
 	}
-	if compiledWorldLanguage(factPath) && ext != ".rs" {
-		content, err := os.ReadFile(fsPath)
-		if err != nil {
-			return nil, err
-		}
-		return compiledDeepFacts(factPath, content), nil
+	content, err := os.ReadFile(fsPath)
+	if err != nil {
+		return nil, err
 	}
-	if lang := DetectLanguage(fsPath); lang != "" && deepMappableExt(ext) {
-		return c.mapNonGoFile(fsPath, factPath, lang)
-	}
-	logging.WorldDebug("Cartographer: unsupported file type %s for %s", ext, filepath.Base(fsPath))
-	return nil, nil
+	return c.mapFileSnapshot(fsPath, factPath, content)
 }
 
-func (c *Cartographer) mapGoFile(fsPath, path string) ([]core.Fact, error) {
+func (c *Cartographer) mapFileSnapshot(fsPath, factPath string, content []byte) ([]core.Fact, error) {
+	ext := strings.ToLower(filepath.Ext(fsPath))
+	switch {
+	case ext == ".go":
+		return c.mapGoSnapshot(fsPath, factPath, content)
+	case compiledWorldLanguage(factPath) && ext != ".rs":
+		return compiledDeepFacts(factPath, content), nil
+	default:
+		return c.mapNonGoSnapshot(fsPath, factPath, DetectLanguage(fsPath), content)
+	}
+}
+
+func (c *Cartographer) mapGoSnapshot(fsPath, path string, content []byte) ([]core.Fact, error) {
 	start := time.Now()
 	logging.WorldDebug("Cartographer: mapping Go file: %s", filepath.Base(fsPath))
 
 	fset := token.NewFileSet()
-	node, err := parser.ParseFile(fset, fsPath, nil, parser.ParseComments)
+	node, err := parser.ParseFile(fset, fsPath, content, parser.ParseComments)
 	if err != nil {
 		logging.Get(logging.CategoryWorld).Error("Cartographer: Go parse failed: %s - %v", fsPath, err)
 		return nil, err
@@ -98,16 +99,11 @@ func (c *Cartographer) mapGoFile(fsPath, path string) ([]core.Fact, error) {
 	symbolFactCount := len(facts)
 	logging.WorldDebug("Cartographer: extracted %d symbol facts from %s", symbolFactCount, filepath.Base(path))
 
-	// Extract data flow facts (enhancement, not critical - errors don't break symbol extraction)
-	if c.dataFlowExtractor != nil {
-		dataFlowFacts, err := c.dataFlowExtractor.ExtractDataFlow(fsPath)
-		if err != nil {
-			logging.WorldDebug("Cartographer: data flow extraction failed for %s: %v (continuing with symbol facts only)", filepath.Base(path), err)
-			// Continue - data flow is an enhancement, not critical
-		} else {
-			facts = append(facts, types.RelabelPathArgs(dataFlowFacts, fsPath, path)...)
-			logging.WorldDebug("Cartographer: extracted %d data flow facts from %s", len(dataFlowFacts), filepath.Base(fsPath))
-		}
+	// Retain the Go data-flow size cap and use the same AST as symbols.
+	if strings.HasSuffix(fsPath, ".go") && len(content) <= maxGoDataFlowBytes {
+		dataFlowFacts := extractGoDataFlow(path, fset, node)
+		facts = append(facts, dataFlowFacts...)
+		logging.WorldDebug("Cartographer: extracted %d data flow facts from %s", len(dataFlowFacts), filepath.Base(fsPath))
 	}
 
 	logging.WorldDebug("Cartographer: mapped %s - %d total facts (%d symbol, %d data flow) in %v",
@@ -1312,9 +1308,6 @@ func aliasTargetIdent(expr ast.Expr) (string, bool) {
 
 // Close releases resources held by the Cartographer.
 func (c *Cartographer) Close() {
-	if c.dataFlowExtractor != nil {
-		c.dataFlowExtractor.Close()
-	}
 	c.parsers.close()
 }
 

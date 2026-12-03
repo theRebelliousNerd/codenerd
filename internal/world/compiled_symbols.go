@@ -36,6 +36,22 @@ func versionedSymbolProjection(lang string) (int, string) {
 	return 0, ""
 }
 
+const deepSourceProjectionStamp = "snapshot1|"
+
+// deepProjectionStamp also versions the source observation behind deep rows.
+// Producer and fast-refresh retirement must interpret the same fingerprint.
+func deepProjectionStamp(lang string) string {
+	_, stamp := versionedSymbolProjection(lang)
+	switch lang {
+	case codemodel.LangGo, codemodel.LangRust, codemodel.LangPython,
+		codemodel.LangJavaScript, codemodel.LangTypeScript, codemodel.LangTSX:
+		// Older cache rows may pair the hash of one open with facts from
+		// another, even when their stored digest matches the latest bytes.
+		stamp += deepSourceProjectionStamp
+	}
+	return stamp
+}
+
 // compiledWorldLanguage is the fast and structure declaration projection.
 func compiledWorldLanguage(path string) bool {
 	return codemodel.IsDeclarationOnlyLang(codemodel.LanguageOf(path))
@@ -134,8 +150,7 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 			// The previous fast manifest is not evidence of what the deep
 			// mapper saw. Only a matching, current deep fingerprint proves
 			// these rows describe the observed bytes.
-			_, projection := versionedSymbolProjection(lang)
-			stamp, current := strings.CutPrefix(fingerprint, projection)
+			stamp, current := strings.CutPrefix(fingerprint, deepProjectionStamp(lang))
 			if current {
 				if deep, ok := parseContentFingerprint(stamp); ok && deep.hash == hashes[canonical] {
 					continue

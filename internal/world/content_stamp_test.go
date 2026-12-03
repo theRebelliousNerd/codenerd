@@ -553,7 +553,7 @@ func requireTrustedDeep(t *testing.T, db *store.LocalStore, root, abs string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, ok := parseContentFingerprint(fp)
+	stored, ok := parseContentFingerprint(strings.TrimPrefix(fp, deepSourceProjectionStamp))
 	if !ok {
 		t.Fatalf("deep fingerprint %q is not content-addressed", fp)
 	}

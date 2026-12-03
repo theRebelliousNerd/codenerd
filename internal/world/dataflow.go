@@ -28,6 +28,8 @@ import (
 type DataFlowExtractor struct {
 }
 
+const maxGoDataFlowBytes = 5 * 1024 * 1024
+
 func NewDataFlowExtractor() *DataFlowExtractor {
 	logging.WorldDebug("Creating new DataFlowExtractor")
 	return &DataFlowExtractor{}
@@ -48,7 +50,7 @@ func (d *DataFlowExtractor) ExtractDataFlow(path string) ([]core.Fact, error) {
 	if statErr != nil {
 		return nil, fmt.Errorf("failed to stat file %s: %w", path, statErr)
 	}
-	if info.Size() > 5*1024*1024 { // 5MB limit
+	if info.Size() > maxGoDataFlowBytes {
 		logging.Get(logging.CategoryWorld).Warn("DataFlowExtractor: skipping huge file: %s (%d bytes)", path, info.Size())
 		return nil, nil
 	}
@@ -67,6 +69,13 @@ func (d *DataFlowExtractor) ExtractDataFlow(path string) ([]core.Fact, error) {
 		return nil, fmt.Errorf("failed to parse file %s: %w", path, err)
 	}
 
+	facts := extractGoDataFlow(path, fset, node)
+	logging.WorldDebug("DataFlowExtractor: analyzed %s - %d facts in %v",
+		filepath.Base(path), len(facts), time.Since(start))
+	return facts, nil
+}
+
+func extractGoDataFlow(path string, fset *token.FileSet, node *ast.File) []core.Fact {
 	var facts []core.Fact
 	ctx := &extractionContext{
 		fset:  fset,
@@ -84,9 +93,7 @@ func (d *DataFlowExtractor) ExtractDataFlow(path string) ([]core.Fact, error) {
 		return true
 	})
 
-	logging.WorldDebug("DataFlowExtractor: analyzed %s - %d facts in %v",
-		filepath.Base(path), len(facts), time.Since(start))
-	return facts, nil
+	return facts
 }
 
 // extractionContext holds state during extraction within a single file.

@@ -35,18 +35,23 @@ func (m *MultiLangDataFlowExtractor) extractRust(path string) ([]core.Fact, erro
 	}
 	defer tree.Close()
 
+	facts := extractRustDataFlow(path, content, tree.RootNode())
+	logging.WorldDebug("MultiLangDataFlowExtractor: Rust %s - %d facts in %v",
+		filepath.Base(path), len(facts), time.Since(start))
+
+	return facts, nil
+}
+
+func extractRustDataFlow(path string, content []byte, root *sitter.Node) []core.Fact {
 	ctx := &rustExtractionCtx{
 		path:    path,
 		content: string(content),
 		facts:   []core.Fact{},
 	}
 
-	ctx.walk(tree.RootNode())
+	ctx.walk(root)
 
-	logging.WorldDebug("MultiLangDataFlowExtractor: Rust %s - %d facts in %v",
-		filepath.Base(path), len(ctx.facts), time.Since(start))
-
-	return ctx.facts, nil
+	return ctx.facts
 }
 
 type rustExtractionCtx struct {

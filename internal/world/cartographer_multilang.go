@@ -3,7 +3,6 @@ package world
 import (
 	"context"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -91,16 +90,6 @@ func (s *tsParserSet) close() {
 	s.parsers = nil
 }
 
-// mapNonGoFile emits code_defines/code_calls for a supported non-Go language.
-// fsPath is read from disk; factPath is the identity written into the facts.
-func (c *Cartographer) mapNonGoFile(fsPath, factPath, lang string) ([]core.Fact, error) {
-	content, err := os.ReadFile(fsPath)
-	if err != nil {
-		return nil, err
-	}
-	return c.mapNonGoSnapshot(fsPath, factPath, lang, content)
-}
-
 func (c *Cartographer) mapNonGoSnapshot(fsPath, factPath, lang string, content []byte) ([]core.Fact, error) {
 	parser := c.parsers.get(lang, fsPath)
 	if parser == nil {
@@ -132,18 +121,15 @@ func (c *Cartographer) mapNonGoSnapshot(fsPath, factPath, lang string, content [
 	if lang == "rust" && compiledWorldLanguage(factPath) {
 		facts = append(facts, compiledDeepFacts(factPath, content)...)
 	}
-	// Data flow is an enhancement: a failure there must not lose the symbols.
-	if c.dataFlowExtractor != nil {
-		if dataFlow, dfErr := c.dataFlowExtractor.ExtractDataFlowForLanguage(fsPath, lang); dfErr == nil {
-			// The extractor stamps the path it opened; relabel to the
-			// canonical identity like the Go mapper does, or deep scans
-			// run outside the workspace store absolute paths here while
-			// every sibling fact carries the canonical label.
-			facts = append(facts, types.RelabelPathArgs(dataFlow, fsPath, factPath)...)
-		} else {
-			logging.WorldDebug("Cartographer: data flow extraction failed for %s: %v (continuing with symbol facts only)", fsPath, dfErr)
-		}
+	switch lang {
+	case "python":
+		facts = append(facts, extractPythonDataFlow(factPath, content, tree.RootNode())...)
+	case "javascript", "typescript":
+		facts = append(facts, extractJavaScriptDataFlow(factPath, content, tree.RootNode())...)
+	case "rust":
+		facts = append(facts, extractRustDataFlow(factPath, content, tree.RootNode())...)
 	}
+
 	logging.WorldDebug("Cartographer: deep-mapped %s file %s - %d facts", lang, factPath, len(facts))
 	return facts, nil
 }

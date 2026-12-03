@@ -38,18 +38,23 @@ func (m *MultiLangDataFlowExtractor) extractPython(path string) ([]core.Fact, er
 	}
 	defer tree.Close()
 
+	facts := extractPythonDataFlow(path, content, tree.RootNode())
+	logging.WorldDebug("MultiLangDataFlowExtractor: Python %s - %d facts in %v",
+		filepath.Base(path), len(facts), time.Since(start))
+
+	return facts, nil
+}
+
+func extractPythonDataFlow(path string, content []byte, root *sitter.Node) []core.Fact {
 	ctx := &pythonExtractionCtx{
 		path:    path,
 		content: string(content),
 		facts:   []core.Fact{},
 	}
 
-	ctx.walk(tree.RootNode())
+	ctx.walk(root)
 
-	logging.WorldDebug("MultiLangDataFlowExtractor: Python %s - %d facts in %v",
-		filepath.Base(path), len(ctx.facts), time.Since(start))
-
-	return ctx.facts, nil
+	return ctx.facts
 }
 
 type pythonExtractionCtx struct {

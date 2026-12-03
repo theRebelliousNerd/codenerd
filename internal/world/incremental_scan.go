@@ -8,6 +8,7 @@ import (
 	"codenerd/internal/store"
 	"codenerd/internal/tools"
 	"codenerd/internal/types"
+	"codenerd/internal/world/codemodel"
 	"context"
 	"errors"
 	"fmt"
@@ -1119,7 +1120,9 @@ func storedDeclKeys(db *store.LocalStore, root string, files []string, requireCo
 		}
 		if requireCommittedContent {
 			_, fastFingerprint, loadErr := db.LoadWorldFactsForFile(canonical, "fast")
-			deepStamp, deepOK := parseContentFingerprint(deepFingerprint)
+			// Old rows can still name the previous declarations during
+			// migration. New rows carry the snapshot projection marker.
+			deepStamp, deepOK := parseContentFingerprint(strings.TrimPrefix(deepFingerprint, deepProjectionStamp(codemodel.LangGo)))
 			fastStamp, fastOK := parseContentFingerprint(fastFingerprint)
 			if loadErr != nil || !deepOK || !fastOK || deepStamp.hash != fastStamp.hash {
 				return nil, false
@@ -1208,7 +1211,11 @@ func prepareSiblingCallRows(ctx context.Context, root string, database *store.Lo
 				prior[index] = core.Fact{Predicate: input.Predicate, Args: input.Args}
 			}
 		}
-		mapped, err := cartographer.MapFileAs(path, canonical)
+		source, observed, err := readDeepSource(path, info, stampFromInfo(path, info, nil))
+		if err != nil {
+			return nil, fmt.Errorf("sibling call rows %s: %w", canonical, err)
+		}
+		mapped, err := cartographer.mapFileSnapshot(path, canonical, source)
 		if err != nil {
 			var pathErr *os.PathError
 			if errors.As(err, &pathErr) {
@@ -1222,11 +1229,8 @@ func prepareSiblingCallRows(ctx context.Context, root string, database *store.Lo
 			for index, fact := range mapped {
 				inputs[index] = store.WorldFactInput{Predicate: fact.Predicate, Args: fact.Args}
 			}
-			sum, sumErr := calculateHash(path)
-			if sumErr != nil {
-				return nil, fmt.Errorf("sibling call rows %s: %w", canonical, sumErr)
-			}
-			fingerprint := formatContentFingerprint(stampFromInfo(path, info, nil), sum)
+			fingerprint := deepProjectionStamp(codemodel.LangGo) +
+				formatContentFingerprint(observed, hashObservedBytes(source))
 			staged.updates = append(staged.updates, store.FileUpdates{
 				Meta: store.WorldFileMeta{Path: canonical, Fingerprint: fingerprint}, Facts: inputs,
 			})
