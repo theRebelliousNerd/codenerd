@@ -236,7 +236,13 @@ func migrationTableNames(db *sql.DB) (tables map[string]bool, resultErr error) {
 	return tables, nil
 }
 
-func migrationTableColumns(db *sql.DB, table string) (columns map[string]bool, resultErr error) {
+type migrationDatabase interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func migrationTableColumns(db migrationDatabase, table string) (columns map[string]bool, resultErr error) {
 	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
 		return nil, err
@@ -304,7 +310,7 @@ func tableExists(db *sql.DB, table string) bool {
 	return exists
 }
 
-func tableExistsStrict(db *sql.DB, table string) (bool, error) {
+func tableExistsStrict(db migrationDatabase, table string) (bool, error) {
 	var count int
 	query := "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?"
 	if err := db.QueryRow(query, table).Scan(&count); err != nil {
@@ -313,7 +319,7 @@ func tableExistsStrict(db *sql.DB, table string) (bool, error) {
 	return count > 0, nil
 }
 
-func columnExistsStrict(db *sql.DB, table, column string) (bool, error) {
+func columnExistsStrict(db migrationDatabase, table, column string) (bool, error) {
 	columns, err := migrationTableColumns(db, table)
 	if err != nil {
 		return false, fmt.Errorf("inspect table %s: %w", table, err)
@@ -338,6 +344,10 @@ func getSchemaVersion(db *sql.DB) (int, error) {
 	if db == nil {
 		return 0, fmt.Errorf("nil database")
 	}
+	return inspectSchemaVersion(db)
+}
+
+func inspectSchemaVersion(db migrationDatabase) (int, error) {
 	exists, err := tableExistsStrict(db, "schema_versions")
 	if err != nil {
 		return 0, err
@@ -357,7 +367,7 @@ func getSchemaVersion(db *sql.DB) (int, error) {
 	return inferSchemaVersion(db)
 }
 
-func readRecordedSchemaVersion(db *sql.DB) (int, error) {
+func readRecordedSchemaVersion(db migrationDatabase) (int, error) {
 	// SQLite's default timestamp is only precise to the second. Migration
 	// versions increase, so use the version to order records with tied times.
 	const query = "SELECT version FROM schema_versions ORDER BY applied_at DESC, version DESC LIMIT 1"
@@ -367,7 +377,7 @@ func readRecordedSchemaVersion(db *sql.DB) (int, error) {
 }
 
 // inferSchemaVersion determines schema version by examining table structure.
-func inferSchemaVersion(db *sql.DB) (int, error) {
+func inferSchemaVersion(db migrationDatabase) (int, error) {
 	logging.StoreDebug("Inferring schema version from table structure")
 
 	// Check if knowledge_atoms table exists
@@ -417,6 +427,10 @@ func inferSchemaVersion(db *sql.DB) (int, error) {
 
 // SetSchemaVersion records a new schema version in the database.
 func SetSchemaVersion(db *sql.DB, version int) error {
+	return setSchemaVersion(db, version)
+}
+
+func setSchemaVersion(db migrationDatabase, version int) error {
 	logging.StoreDebug("Setting schema version to %d", version)
 
 	createTable := `
@@ -449,6 +463,10 @@ func SetSchemaVersion(db *sql.DB, version int) error {
 
 // MigrateV1ToV2 adds the embedding column for vector search.
 func MigrateV1ToV2(db *sql.DB) error {
+	return migrateV1ToV2(db)
+}
+
+func migrateV1ToV2(db migrationDatabase) error {
 	timer := logging.StartTimer(logging.CategoryStore, "MigrateV1ToV2")
 	defer timer.Stop()
 
@@ -474,6 +492,10 @@ func MigrateV1ToV2(db *sql.DB) error {
 
 // MigrateV2ToV3 creates the vec_index virtual table for sqlite-vec ANN search.
 func MigrateV2ToV3(db *sql.DB) error {
+	return migrateV2ToV3(db)
+}
+
+func migrateV2ToV3(db migrationDatabase) error {
 	timer := logging.StartTimer(logging.CategoryStore, "MigrateV2ToV3")
 	defer timer.Stop()
 
@@ -495,6 +517,10 @@ func MigrateV2ToV3(db *sql.DB) error {
 
 // MigrateV3ToV4 adds the content_hash column for deduplication.
 func MigrateV3ToV4(db *sql.DB) error {
+	return migrateV3ToV4(db)
+}
+
+func migrateV3ToV4(db migrationDatabase) error {
 	timer := logging.StartTimer(logging.CategoryStore, "MigrateV3ToV4")
 	defer timer.Stop()
 
@@ -558,7 +584,7 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 
 	logging.Store("Starting migration process for database: %s", dbPath)
 
-	dsn, err := sqlitepath.LiveURI(dbPath, "", true)
+	dsn, err := sqlitepath.LiveURI(dbPath, "_txlock=immediate", true)
 	if err != nil {
 		return nil, fmt.Errorf("prepare database path for migration: %w", err)
 	}
@@ -567,17 +593,7 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 		logging.Get(logging.CategoryStore).Error("Failed to open database for migration: %v", err)
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
-	// closeDB is idempotent: a failed migration closes the handle before the
-	// restore overwrites the file under it (see the restore below).
-	dbClosed := false
-	closeDB := func() error {
-		if dbClosed {
-			return nil
-		}
-		dbClosed = true
-		return db.Close()
-	}
-	defer func() { _ = closeDB() }()
+	defer db.Close()
 	ApplyDefaultPragmas(db, ProfileBulkBuild)
 
 	currentVersion, err := getSchemaVersion(db)
@@ -602,29 +618,34 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 		logging.Get(logging.CategoryStore).Error("Failed to create backup before migration: %v", err)
 		return nil, fmt.Errorf("failed to create backup: %w", err)
 	}
-	result.BackupPath = backupPath
-
-	migrationSuccess := false
+	// Once SQLite admits this writer, concurrent writers cannot change the
+	// schema until the transaction commits or rolls back.
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("begin migration transaction: %w", err)
+	}
 	defer func() {
-		if !migrationSuccess {
-			logging.Get(logging.CategoryStore).Warn("Migration failed, restoring from backup")
-			// Release the migration connection and its WAL locks before
-			// rollback, including before any invalid-file replacement.
-			if closeErr := closeDB(); closeErr != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("close migrating database before rollback: %w", closeErr))
-			}
-			if restoreErr := RestoreBackup(dbPath, backupPath); restoreErr != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("restore pre-migration database from %s: %w", backupPath, restoreErr))
-				return
-			}
-			logging.Store("Database restored from backup after migration failure")
+		if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			resultErr = errors.Join(resultErr, fmt.Errorf("rollback migration transaction: %w", err))
 		}
 	}()
+
+	currentVersion, err = inspectSchemaVersion(tx)
+	if err != nil {
+		return nil, fmt.Errorf("recheck schema version in migration transaction: %w", err)
+	}
+	result.FromVersion = currentVersion
+	result.ToVersion = currentVersion
+	if currentVersion >= targetVersion {
+		result.Duration = time.Since(startTime)
+		return result, nil
+	}
+	result.BackupPath = backupPath
 
 	// Non-knowledge DBs (e.g. *_learnings.db) have no knowledge_atoms table.
 	// They use LearningStore.initializeSchema, not knowledge migrations.
 	// Stamping current version avoids "unknown migration: v0 -> v1" + backup thrash.
-	knowledgeAtomsExists, err := tableExistsStrict(db, "knowledge_atoms")
+	knowledgeAtomsExists, err := tableExistsStrict(tx, "knowledge_atoms")
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect knowledge_atoms table: %w", err)
 	}
@@ -645,11 +666,11 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 			// No structural change required — just allow version to advance.
 			migrationErr = nil
 		case 2:
-			migrationErr = MigrateV1ToV2(db)
+			migrationErr = migrateV1ToV2(tx)
 		case 3:
-			migrationErr = MigrateV2ToV3(db)
+			migrationErr = migrateV2ToV3(tx)
 		case 4:
-			migrationErr = MigrateV3ToV4(db)
+			migrationErr = migrateV3ToV4(tx)
 		default:
 			migrationErr = fmt.Errorf("unknown migration: v%d -> v%d", v, nextVersion)
 		}
@@ -663,18 +684,20 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 		result.MigrationsRun++
 	}
 
-	if err := SetSchemaVersion(db, targetVersion); err != nil {
+	if err := setSchemaVersion(tx, targetVersion); err != nil {
 		return nil, fmt.Errorf("stamp schema version v%d: %w", targetVersion, err)
 	}
-	recordedVersion, err := readRecordedSchemaVersion(db)
+	recordedVersion, err := readRecordedSchemaVersion(tx)
 	if err != nil {
 		return nil, fmt.Errorf("verify schema version v%d: %w", targetVersion, err)
 	}
 	if recordedVersion != targetVersion {
 		return nil, fmt.Errorf("verify schema version v%d: read v%d from schema_versions", targetVersion, recordedVersion)
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit migration transaction: %w", err)
+	}
 	result.ToVersion = recordedVersion
-	migrationSuccess = true
 
 	// Backfill content hashes if we migrated to v4
 	if !skipKnowledgeMigrations && targetVersion >= 4 && currentVersion < 4 {
