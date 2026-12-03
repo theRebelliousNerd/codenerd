@@ -4,127 +4,125 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"codenerd/internal/articulation"
+	"codenerd/internal/core"
+	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
+	"codenerd/internal/system"
 	"codenerd/internal/types"
+
+	"github.com/stretchr/testify/require"
 )
 
-// mockPromptCompilerLLMClient is an adversarial mock of the LLM Client designed to
-// inject failures, block indefinitely, or return malformed JSON.
-type mockPromptCompilerLLMClient struct {
-	mu             sync.Mutex
-	failComplete   bool
-	failStream     bool
-	blockStream    bool
-	blockChan      chan struct{}
-	cannedResponse string
-	callCount      int
+const catalogueInstructions = "Use this local catalogue:\n"
+
+func newCataloguePromptCompiler(t *testing.T) *prompt.JITPromptCompiler {
+	t.Helper()
+	workspace := t.TempDir()
+	kernel, err := core.NewRealKernelWithWorkspace(workspace)
+	require.NoError(t, err)
+	atom := prompt.NewPromptAtom("identity/llm_boundary", prompt.CategoryIdentity, catalogueInstructions+"{{available_specialists}}")
+	atom.IsMandatory = true
+	compiler, err := prompt.NewJITPromptCompiler(
+		prompt.WithKernel(system.NewKernelAdapter(kernel)),
+		prompt.WithEmbeddedCorpus(prompt.NewEmbeddedCorpus([]*prompt.PromptAtom{atom})),
+		prompt.WithWorkspace(workspace),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, compiler.Close()) })
+	return compiler
 }
 
-func newMockPromptCompilerLLMClient() *mockPromptCompilerLLMClient {
-	return &mockPromptCompilerLLMClient{
-		blockChan: make(chan struct{}),
-	}
+func compileCataloguePrompt(t *testing.T, compiler *prompt.JITPromptCompiler, catalogue string) string {
+	t.Helper()
+	cc := prompt.NewCompilationContext().WithIntent("/explain", "local catalogue").WithTokenBudget(4000, 100)
+	cc.AvailableSpecialists = catalogue
+	result, err := compiler.Compile(t.Context(), cc)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, catalogueInstructions+catalogue, result.Prompt)
+	require.Equal(t, 1, result.AtomsIncluded)
+	return result.Prompt
 }
 
-func (m *mockPromptCompilerLLMClient) Complete(ctx context.Context, p string) (string, error) {
-	return m.CompleteWithSystem(ctx, "", p)
+func newLoopbackResponsesClient(t *testing.T, window int, handler http.HandlerFunc) *perception.OpenAIClient {
+	t.Helper()
+	peer := httptest.NewServer(handler)
+	t.Cleanup(peer.Close)
+	client, err := perception.NewOpenAIClient(perception.OpenAIConfig{
+		APIKey: "catalogue-fixture", BaseURL: peer.URL, Model: "gpt-4.1",
+		Timeout: 5 * time.Second, MaxInputTokens: window,
+	})
+	require.NoError(t, err)
+	return client
 }
 
-func (m *mockPromptCompilerLLMClient) CompleteWithSystem(ctx context.Context, sys, usr string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.callCount++
-
-	if m.failComplete {
-		return "", fmt.Errorf("mock Complete error")
-	}
-
-	if m.cannedResponse != "" {
-		return m.cannedResponse, nil
-	}
-
-	return "mock response", nil
+type catalogueResponsesRequest struct {
+	Stream bool `json:"stream"`
+	Input  []struct {
+		Role    string `json:"role"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"input"`
 }
 
-func (m *mockPromptCompilerLLMClient) CompleteWithTools(ctx context.Context, sys, usr string, tools []types.ToolDefinition) (*types.LLMToolResponse, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.callCount++
-
-	if m.failComplete {
-		return nil, fmt.Errorf("mock CompleteWithTools error")
+func checkCatalogueRequest(t *testing.T, w http.ResponseWriter, r *http.Request, system, user string, stream bool) bool {
+	t.Helper()
+	var request catalogueResponsesRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		t.Errorf("decode Responses request: %v", err)
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return false
 	}
-
-	if m.cannedResponse != "" {
-		return &types.LLMToolResponse{Text: m.cannedResponse}, nil
+	if r.Method != http.MethodPost || r.URL.Path != "/responses" || request.Stream != stream || len(request.Input) != 2 {
+		t.Errorf("unexpected Responses request %s %s: stream=%t messages=%d", r.Method, r.URL.Path, request.Stream, len(request.Input))
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+		return false
 	}
-
-	return &types.LLMToolResponse{Text: "mock tool response"}, nil
-}
-
-func (m *mockPromptCompilerLLMClient) Stream(ctx context.Context, sys, usr string) (<-chan string, <-chan error) {
-	out := make(chan string)
-	errs := make(chan error, 1)
-
-	m.mu.Lock()
-	shouldFail := m.failStream
-	shouldBlock := m.blockStream
-	m.callCount++
-	m.mu.Unlock()
-
-	go func() {
-		defer close(out)
-		defer close(errs)
-
-		if shouldFail {
-			errs <- fmt.Errorf("mock stream error")
-			return
+	for i, want := range []struct{ role, text string }{{"developer", system}, {"user", user}} {
+		msg := request.Input[i]
+		if msg.Role != want.role || len(msg.Content) != 1 || msg.Content[0].Type != "input_text" || msg.Content[0].Text != want.text {
+			t.Errorf("unexpected input message %d: %+v, want role=%q text=%q", i, msg, want.role, want.text)
+			http.Error(w, "unexpected input", http.StatusBadRequest)
+			return false
 		}
+	}
+	return true
+}
 
-		if shouldBlock {
-			select {
-			case <-m.blockChan: // block until released or canceled
-			case <-ctx.Done():
-				errs <- ctx.Err()
-				return
-			}
-		}
+const catalogueReply = `{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The catalogue is ready."}]}]}`
 
-		select {
-		case out <- "mock ":
-		case <-ctx.Done():
-			errs <- ctx.Err()
-			return
-		}
-
-		select {
-		case out <- "stream":
-		case <-ctx.Done():
-			errs <- ctx.Err()
-			return
-		}
-	}()
-
-	return out, errs
+func receiveCatalogueValue[T any](t *testing.T, ch <-chan T, description string) (T, bool) {
+	t.Helper()
+	select {
+	case value, ok := <-ch:
+		return value, ok
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", description)
+		var zero T
+		return zero, false
+	}
 }
 
 // TestE2E_PromptCompiler_Smoke_BasicCompilation verifies the happy path works.
 func TestE2E_PromptCompiler_Smoke_BasicCompilation(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
 	// Production-faithful wiring: embedded corpus plus a real policy kernel
 	// for Mangle selection. A bare compiler has no selection executive.
 	compiler := newE2EPromptCompiler(t)
-
-	mockLLM := newMockPromptCompilerLLMClient()
 
 	cc := &prompt.CompilationContext{
 		UserIntent: "test intent",
@@ -136,132 +134,77 @@ func TestE2E_PromptCompiler_Smoke_BasicCompilation(t *testing.T) {
 		TokenBudget: 8000,
 	}
 
-	result, err := compiler.Compile(ctx, cc)
-	if err != nil {
-		t.Fatalf("Compile failed: %v", err)
-	}
-
-	if result.Prompt == "" {
-		t.Fatalf("Compiled prompt was empty")
-	}
-
-	resp, err := mockLLM.Complete(ctx, result.Prompt)
-	if err != nil {
-		t.Fatalf("LLM Complete failed: %v", err)
-	}
-
-	if resp != "mock response" {
-		t.Errorf("Expected 'mock response', got '%s'", resp)
-	}
+	result, err := compiler.Compile(t.Context(), cc)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.NotEmpty(t, result.Prompt)
+	require.Positive(t, result.AtomsIncluded)
 }
 
-// TestE2E_PromptCompiler_ContractViolation_UTF8Truncation verifies that truncating a massive string containing multi-byte characters doesn't produce invalid UTF-8 that crashes the LLM.
+// The budget fitter chooses a whole concise rendering when the standard one
+// is too large. The assembler must emit the chosen rendering unchanged.
 func TestE2E_PromptCompiler_ContractViolation_UTF8Truncation(t *testing.T) {
 	t.Parallel()
 
-	// 1. Contract Violated: UTF-8 Integrity.
-	// We want to force the final string truncation to land exactly in the middle of a 4-byte rune.
+	const concise = "Résumé du catalogue 🍄"
+	atom := prompt.NewPromptAtom("utf8_test", prompt.CategoryCapability, strings.Repeat("🍄", 1000))
+	atom.ContentConcise = concise
+	atoms := []*prompt.OrderedAtom{{Atom: atom, RenderMode: "standard"}}
+	cc := &prompt.CompilationContext{UserIntent: "test", TokenBudget: 100}
+	assembly := prompt.NewFinalAssembler().NewRenderSession(cc)
+	require.Greater(t, assembly.Tokens(atom, "standard"), cc.TokenBudget)
+	fitted, err := prompt.NewTokenBudgetManager().Fit(atoms, cc.TokenBudget, assembly.Tokens)
+	require.NoError(t, err)
+	require.Len(t, fitted, 1)
+	require.Equal(t, "concise", fitted[0].RenderMode)
 
-	// Emojis are typically 4 bytes.
-	emoji := "🍄"
-
-	// Create an atom filled with these emojis.
-	longString := strings.Repeat(emoji, 50000)
-
-	atoms := []*prompt.OrderedAtom{
-		{
-			Atom: &prompt.PromptAtom{
-				ID:       "utf8_test",
-				Category: prompt.CategoryCapability,
-
-				Content: longString,
-			},
-			RenderMode: "standard",
-		},
-	}
-
-	mgr := prompt.NewTokenBudgetManager()
-
-	// We set a budget that will guarantee the atom is partially included, and
-	// possibly truncated by a naive byte slicer.  Since each emoji is 4 bytes,
-	// setting a budget that isn't a multiple might cause issues if not careful,
-	// though TokenBudgetManager operates on a token level, string truncation
-	// might happen elsewhere if token counts are imprecise. Let's force fit.
-
-	fitted, err := mgr.Fit(atoms, 100, pcbRenderCounter()) // Small budget to force truncation
-	if err != nil {
-		t.Fatalf("Fit failed: %v", err)
-	}
-
-	// In the real system, final assembly happens next.
-	assembler := prompt.NewFinalAssembler()
-	cc := &prompt.CompilationContext{
-		UserIntent:  "test",
-		TokenBudget: 100, // Matching budget
-	}
-
-	promptStr, err := assembler.Assemble(fitted, cc)
-	if err != nil {
-		t.Fatalf("Assemble failed: %v", err)
-	}
-
-	// The core assertion: The resulting string MUST be valid UTF-8.
-	// If it was truncated in the middle of a byte sequence, this will fail.
-	// Go's range loop over a string yields the replacement character \uFFFD for invalid UTF-8.
-	for _, r := range promptStr {
-		if r == '\uFFFD' {
-			t.Errorf("CRITICAL: Resulting prompt contains invalid UTF-8 sequences (Replacement Character found)")
-			break
-		}
-	}
-
-	// Also use strings.ToValidUTF8 as a robust check.
-	cleaned := strings.ToValidUTF8(promptStr, "")
-	if len(cleaned) != len(promptStr) {
-		t.Errorf("CRITICAL: Resulting prompt contains invalid UTF-8 sequences. Length diff: %d vs %d", len(promptStr), len(cleaned))
-	}
-
-	t.Log("KNOWN: TokenBudgetManager currently operates at the token level, but downstream final assembly or string limits must ensure valid UTF-8 bounds.")
+	compiled, err := assembly.Assemble(fitted)
+	require.NoError(t, err)
+	require.True(t, utf8.ValidString(compiled), "assembled concise rendering must be valid UTF-8")
+	require.Equal(t, concise, compiled)
 }
 
-// TestE2E_PromptCompiler_ContractViolation_StreamingLeak verifies that if the LLM blocks and the context is canceled, the goroutine feeding the channel doesn't leak.
 func TestE2E_PromptCompiler_ContractViolation_StreamingLeak(t *testing.T) {
 	t.Parallel()
 
-	// 1. Contract Violated: Streaming Lifecycle.
+	compiled := compileCataloguePrompt(t, newCataloguePromptCompiler(t), "Colour swatches")
+	const user = "List the catalogue topics."
+	const prefix = "The catalogue contains "
+	peerCanceled := make(chan error, 1)
+	client := newLoopbackResponsesClient(t, 0, func(w http.ResponseWriter, r *http.Request) {
+		if !checkCatalogueRequest(t, w, r, compiled, user, true) {
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", prefix)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			peerCanceled <- r.Context().Err()
+		case <-t.Context().Done():
+		}
+	})
 
-	mockLLM := newMockPromptCompilerLLMClient()
-	mockLLM.blockStream = true // Force it to block indefinitely
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	outChan, errChan := mockLLM.Stream(ctx, "system", "user")
-
-	// Give the goroutine time to start and block
-	time.Sleep(10 * time.Millisecond)
-
-	// Cancel the context mid-stream. This should cause the goroutine to exit.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	content, terminal := client.CompleteWithStreaming(ctx, compiled, user, false)
+	chunk, ok := receiveCatalogueValue(t, content, "visible SSE prefix")
+	require.True(t, ok)
+	require.Equal(t, prefix, chunk)
 	cancel()
 
-	// Assert that the error channel returns the context canceled error quickly.
-	select {
-	case err := <-errChan:
-		if err != context.Canceled {
-			t.Errorf("Expected context.Canceled, got %v", err)
-		}
-	case <-time.After(1 * time.Second):
-		t.Fatalf("CRITICAL: Stream goroutine leaked! Did not exit on context cancellation.")
-	}
-
-	// Also ensure the output channel is closed (indicating the goroutine finished).
-	select {
-	case _, ok := <-outChan:
-		if ok {
-			t.Errorf("Expected output channel to be closed")
-		}
-	case <-time.After(1 * time.Second):
-		t.Fatalf("CRITICAL: Output channel not closed, goroutine likely leaked.")
-	}
+	_, ok = receiveCatalogueValue(t, content, "content channel closure")
+	require.False(t, ok)
+	result, ok := receiveCatalogueValue(t, terminal, "terminal cancellation")
+	require.True(t, ok)
+	require.ErrorIs(t, result.Err, context.Canceled)
+	require.Equal(t, types.StreamCanceled, result.Outcome())
+	require.True(t, result.Usage.Partial)
+	_, ok = receiveCatalogueValue(t, terminal, "terminal channel closure")
+	require.False(t, ok)
+	err, ok := receiveCatalogueValue(t, peerCanceled, "request cancellation at the peer")
+	require.True(t, ok)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // TestE2E_PromptCompiler_ContractViolation_PiggybackStarvation verifies the TokenBudgetManager reserves overhead for the protocol.
@@ -377,41 +320,17 @@ func TestE2E_PromptCompiler_ResourceExhaustion_MillionAtoms(t *testing.T) {
 	}
 }
 
-// TestE2E_PromptCompiler_StateCorruption_ConcurrentCompilation verifies JITPromptCompiler is thread-safe.
+// Parallel callers of the same production compiler each get their own context.
 func TestE2E_PromptCompiler_StateCorruption_ConcurrentCompilation(t *testing.T) {
 	t.Parallel()
 
-	// 1. Contract Violated: State Corruption (Data Race).
-
-	compiler, err := prompt.NewJITPromptCompiler()
-	if err != nil {
-		t.Fatalf("Failed to create compiler: %v", err)
+	compiler := newCataloguePromptCompiler(t)
+	for _, catalogue := range []string{"Botanical drawings", "Colour swatches", "Maps of local trails", "Ceramic figures"} {
+		t.Run(catalogue, func(t *testing.T) {
+			t.Parallel()
+			compileCataloguePrompt(t, compiler, catalogue)
+		})
 	}
-
-	var wg sync.WaitGroup
-	numRoutines := 100
-	wg.Add(numRoutines)
-
-	for i := 0; i < numRoutines; i++ {
-		go func(idx int) {
-			defer wg.Done()
-
-			cc := &prompt.CompilationContext{
-				UserIntent:  fmt.Sprintf("intent_%d", idx),
-				IntentVerb:  "test",
-				TokenBudget: 500,
-			}
-
-			_, err := compiler.Compile(context.Background(), cc)
-			if err != nil {
-				// We just want to ensure it doesn't panic/race. Errors are fine if it's missing dbs etc.
-				_ = err
-			}
-		}(i)
-	}
-
-	wg.Wait()
-	// If run with -race, the Go test runner will catch any data races.
 }
 
 // TestE2E_PromptCompiler_CascadingFailure_MalformedJSON verifies that malformed piggyback packets degrade gracefully.
@@ -442,34 +361,54 @@ func TestE2E_PromptCompiler_CascadingFailure_MalformedJSON(t *testing.T) {
 	}
 }
 
-// TestE2E_PromptCompiler_Recovery_LLMTimeout verifies the system recovers on the next turn after a failure.
 func TestE2E_PromptCompiler_Recovery_LLMTimeout(t *testing.T) {
 	t.Parallel()
 
-	// 1. Contract Violated: Temporal Failure.
+	compiler := newCataloguePromptCompiler(t)
+	first := compileCataloguePrompt(t, compiler, "Botanical drawings")
+	const slowUser = "List the drawings."
+	const nextUser = "List the maps."
+	const nextCatalogue = "Maps of local trails"
+	peerCanceled := make(chan error, 1)
+	var requests atomic.Int32
+	client := newLoopbackResponsesClient(t, 0, func(w http.ResponseWriter, r *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			if !checkCatalogueRequest(t, w, r, first, slowUser, false) {
+				return
+			}
+			// Stay before the response headers so the client's transport is
+			// interrupted by the actual caller deadline.
+			select {
+			case <-r.Context().Done():
+				peerCanceled <- r.Context().Err()
+			case <-t.Context().Done():
+			}
+		case 2:
+			if checkCatalogueRequest(t, w, r, catalogueInstructions+nextCatalogue, nextUser, false) {
+				fmt.Fprint(w, catalogueReply)
+			}
+		default:
+			t.Error("unexpected retry across the caller deadline")
+			http.Error(w, "unexpected retry", http.StatusBadRequest)
+		}
+	})
 
-	mockLLM := newMockPromptCompilerLLMClient()
-	mockLLM.failComplete = true // Force failure on first turn
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	text, err := client.CompleteWithSystem(ctx, first, slowUser)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, text)
+	peerErr, ok := receiveCatalogueValue(t, peerCanceled, "timed-out request cancellation at the peer")
+	require.True(t, ok)
+	require.ErrorIs(t, peerErr, context.Canceled)
+	require.EqualValues(t, 1, requests.Load())
 
-	ctx := context.Background()
-
-	_, err := mockLLM.Complete(ctx, "prompt 1")
-	if err == nil {
-		t.Fatalf("Expected error on first turn")
-	}
-
-	// Recover on next turn
-	mockLLM.failComplete = false
-	mockLLM.cannedResponse = "recovered"
-
-	resp, err := mockLLM.Complete(ctx, "prompt 2")
-	if err != nil {
-		t.Fatalf("Expected success on second turn, got: %v", err)
-	}
-
-	if resp != "recovered" {
-		t.Errorf("Expected 'recovered', got '%s'", resp)
-	}
+	second := compileCataloguePrompt(t, compiler, nextCatalogue)
+	text, err = client.CompleteWithSystem(t.Context(), second, nextUser)
+	require.NoError(t, err)
+	require.Equal(t, "The catalogue is ready.", text)
+	require.EqualValues(t, 2, requests.Load())
 }
 
 // TestE2E_PromptCompiler_ContractViolation_MandatoryAtomsExceedBudget verifies that Fit() returns an error if mandatory atoms exceed the budget, instead of silently dropping them.
@@ -485,7 +424,7 @@ func TestE2E_PromptCompiler_ContractViolation_MandatoryAtomsExceedBudget(t *test
 				ID:          "mandatory_1",
 				Category:    prompt.CategoryCapability,
 				IsMandatory: true,
-				Content:     strings.Repeat("token ", 1500),
+				Content:     strings.Repeat("token ", 800),
 			},
 			RenderMode: "standard",
 		},
@@ -494,7 +433,7 @@ func TestE2E_PromptCompiler_ContractViolation_MandatoryAtomsExceedBudget(t *test
 				ID:          "mandatory_2",
 				Category:    prompt.CategoryCapability,
 				IsMandatory: true,
-				Content:     strings.Repeat("token ", 1500),
+				Content:     strings.Repeat("token ", 800),
 			},
 			RenderMode: "standard",
 		},
@@ -503,17 +442,10 @@ func TestE2E_PromptCompiler_ContractViolation_MandatoryAtomsExceedBudget(t *test
 	// Ensure reserved headroom doesn't mess with this specific test
 	mgr.SetReservedHeadroom(0)
 
-	_, err := mgr.Fit(atoms, 2000, pcbRenderCounter())
-
-	// Note: in the current implementation, TokenBudgetManager might prioritize
-	// returning what it can rather than erroring out on mandatory atoms failing.
-	// But according to the contract design, if a MANDATORY atom doesn't fit,
-	// the compilation should arguably fail.
-	// We'll log a KNOWN failure if it silently drops it.
-
-	if err == nil {
-		t.Log("KNOWN: TokenBudgetManager does not currently return an error if PriorityMandatory atoms fail to fit within the budget. It silently drops them or truncates.")
-	}
+	fitted, err := mgr.Fit(atoms, 2000, pcbRenderCounter())
+	require.Empty(t, fitted)
+	require.ErrorContains(t, err, "prompt budget of 2000 tokens cannot hold the mandatory skeleton")
+	require.ErrorContains(t, err, "atom mandatory_2")
 }
 
 // TestE2E_PromptCompiler_StateCorruption_EmptyAtoms verifies that providing a nil or empty list of atoms to Fit() doesn't panic.
@@ -539,27 +471,33 @@ func TestE2E_PromptCompiler_StateCorruption_EmptyAtoms(t *testing.T) {
 	}
 }
 
-// TestE2E_PromptCompiler_CascadingFailure_TokenCounterDiscrepancy tests handling when LLM rejects the payload size.
-func TestE2E_PromptCompiler_CascadingFailure_TokenCounterDiscrepancy(t *testing.T) {
+// A compiled system prompt fits its own budget. The client also accounts
+// for the user turn against its input cap before sending a request.
+func TestE2E_PromptCompiler_ContractViolation_InputWindow(t *testing.T) {
 	t.Parallel()
 
-	// Setup mock to fail with a Payload Too Large error, simulating a budget miscalculation.
-	mockLLM := newMockPromptCompilerLLMClient()
-	mockLLM.failComplete = true
+	compiled := compileCataloguePrompt(t, newCataloguePromptCompiler(t), "Colour swatches")
+	const user = "List the catalogue topics."
+	shortTokens, err := prompt.EstimateRequestTokens(compiled, []types.Message{{Role: "user", Text: user}}, nil)
+	require.NoError(t, err)
+	require.Positive(t, shortTokens)
+	var requests atomic.Int32
+	client := newLoopbackResponsesClient(t, shortTokens, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if checkCatalogueRequest(t, w, r, compiled, user, false) {
+			fmt.Fprint(w, catalogueReply)
+		}
+	})
 
-	ctx := context.Background()
-	_, err := mockLLM.Complete(ctx, "a prompt that is supposedly small but is actually huge")
+	text, err := client.CompleteWithSystem(t.Context(), compiled, strings.Repeat(user+" ", 100))
+	require.ErrorIs(t, err, perception.ErrInputWindowExceeded)
+	require.Empty(t, text)
+	require.Zero(t, requests.Load())
 
-	if err == nil {
-		t.Fatalf("Expected error from Complete")
-	}
-
-	// The integration concern is that this error propagates cleanly back to the executor
-	// without crashing the session, and triggers a retry with a smaller budget if implemented,
-	// or gracefully aborts the turn.
-	if !strings.Contains(err.Error(), "mock Complete error") {
-		t.Errorf("Expected mock Complete error, got: %v", err)
-	}
+	text, err = client.CompleteWithSystem(t.Context(), compiled, user)
+	require.NoError(t, err)
+	require.Equal(t, "The catalogue is ready.", text)
+	require.EqualValues(t, 1, requests.Load())
 }
 
 // TestE2E_PromptCompiler_Boundary_NegativeHeadroom verifies that negative headroom is handled gracefully.
@@ -569,26 +507,18 @@ func TestE2E_PromptCompiler_Boundary_NegativeHeadroom(t *testing.T) {
 	mgr := prompt.NewTokenBudgetManager()
 	mgr.SetReservedHeadroom(-5000)
 
+	const budget = 1000
 	atoms := []*prompt.OrderedAtom{
-		{
-			Atom: &prompt.PromptAtom{
-				ID:       "test_atom",
-				Category: prompt.CategoryCapability,
-
-				Content: "tiny content",
-			},
-			RenderMode: "standard",
-		},
+		{Atom: prompt.NewPromptAtom("over_budget", prompt.CategoryCapability, strings.Repeat("reference ", 600)), RenderMode: "standard"},
+		{Atom: prompt.NewPromptAtom("fits_budget", prompt.CategoryCapability, "Catalogue note"), RenderMode: "standard"},
 	}
-
-	fitted, err := mgr.Fit(atoms, 1000, pcbRenderCounter())
-	if err != nil {
-		t.Fatalf("Fit failed after setting negative headroom: %v", err)
-	}
-
-	if len(fitted) != 1 {
-		t.Errorf("Expected atom to fit. Negative headroom should be clamped to 0.")
-	}
+	count := pcbRenderCounter()
+	require.Greater(t, count(atoms[0].Atom, "standard"), budget)
+	require.Less(t, count(atoms[0].Atom, "standard"), budget+5000)
+	fitted, err := mgr.Fit(atoms, budget, count)
+	require.NoError(t, err)
+	require.Len(t, fitted, 1)
+	require.Equal(t, "fits_budget", fitted[0].Atom.ID)
 }
 
 // TestE2E_PromptCompiler_ContractViolation_ZeroTokenBudget verifies that Fit() handles 0 budget correctly without panicking.
