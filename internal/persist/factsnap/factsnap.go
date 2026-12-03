@@ -146,7 +146,7 @@ func writeSnapshot(path string, facts []types.Fact, opts Options) (string, error
 
 	var raw bytes.Buffer
 	sc := factstore.SimpleColumn{Deterministic: true}
-	if err := sc.WriteTo(store, &raw); err != nil {
+	if err := sc.WriteTo(snapshotColumnStore{ReadOnlyFactStore: store}, &raw); err != nil {
 		return "", fmt.Errorf("factsnap: simplecolumn write: %w", err)
 	}
 

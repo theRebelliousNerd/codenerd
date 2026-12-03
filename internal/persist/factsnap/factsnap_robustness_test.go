@@ -2,6 +2,7 @@ package factsnap
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -342,13 +343,7 @@ func TestBool_WhenRoundTripped_ShouldBecomeNameConstantAndThenStayStable(t *test
 	}
 }
 
-// Float multi-hop. Fractional values survive intact; whole-valued floats do
-// not, because mangle-go renders Float64(2.0) as the text "2", which the
-// SimpleColumn reader parses back as a NumberType. Pinning it here so the
-// asymmetry is a known contract rather than a surprise at a call site: a
-// caller that must keep float identity for whole values has to carry its own
-// tag argument.
-func TestFloat_WhenRoundTrippedTwice_ShouldBeStableAfterFirstHop(t *testing.T) {
+func TestFloat_WhenRoundTrippedTwice_ShouldRetainFloatType(t *testing.T) {
 	dir := t.TempDir()
 	facts := []types.Fact{
 		{Predicate: "score", Args: []any{"a", 0.1}},
@@ -368,11 +363,11 @@ func TestFloat_WhenRoundTrippedTwice_ShouldBeStableAfterFirstHop(t *testing.T) {
 	if got := byKey["b"]; got != any(-1.5) {
 		t.Fatalf("-1.5 became %#v (%T)", got, got)
 	}
-	if got := byKey["c"]; got != any(int64(2)) {
-		t.Fatalf("whole float 2.0 expected to degrade to int64(2), got %#v (%T)", got, got)
+	if got := byKey["c"]; got != any(float64(2)) {
+		t.Fatalf("whole float 2.0 became %#v (%T)", got, got)
 	}
-	if got := byKey["d"]; got != any(int64(0)) {
-		t.Fatalf("whole float 0.0 expected to degrade to int64(0), got %#v (%T)", got, got)
+	if got := byKey["d"]; got != any(float64(0)) {
+		t.Fatalf("whole float 0.0 became %#v (%T)", got, got)
 	}
 
 	hop2 := roundTrip(t, dir, "float2", hop1, CodecGzip)
@@ -382,6 +377,30 @@ func TestFloat_WhenRoundTrippedTwice_ShouldBeStableAfterFirstHop(t *testing.T) {
 	hop3 := roundTrip(t, dir, "float3", hop2, CodecZstd)
 	if !equalishFacts(hop2, hop3) {
 		t.Fatalf("float encoding not stable across a codec change")
+	}
+}
+
+func TestLegacySimpleColumnReadsIntegerAndDecimalSpellings(t *testing.T) {
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	// Original SimpleColumn uses the literal spelling for type identity.
+	const legacy = "1\nlegacy_numeric 2 2\n\"integer\"\n\"decimal\"\n2\n2.0\n"
+	if _, err := io.WriteString(writer, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "legacy"+ExtGzip)
+	if err := os.WriteFile(path, compressed.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := Read(path)
+	if err != nil || len(facts) != 2 {
+		t.Fatalf("Read = %v, %v; want both legacy rows", facts, err)
+	}
+	if integer, decimal := facts[0].Args[1], facts[1].Args[1]; integer != int64(2) || decimal != float64(2) {
+		t.Errorf("decoded integer %v (%T) and decimal %v (%T)", integer, integer, decimal, decimal)
 	}
 }
 
