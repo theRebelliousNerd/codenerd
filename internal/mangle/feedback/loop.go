@@ -282,7 +282,7 @@ func (fl *FeedbackLoop) GenerateAndValidate(
 		}
 
 		// Phase 4: Schema validation (ensure all predicates are declared)
-		schemaErr := validator.ValidateLearnedRule(sanitizedRule)
+		schemaErr := validator.ValidateLearnedRule(trimLeadingRuleComments(sanitizedRule))
 		if schemaErr != nil {
 			// Rule uses undeclared predicates - add to errors for feedback
 			schemaError := ValidationError{
@@ -313,9 +313,7 @@ func (fl *FeedbackLoop) GenerateAndValidate(
 // Syntax repairs run only after sandbox rejection. Every candidate that reaches
 // the learned-rule gate has passed the sandbox.
 func (fl *FeedbackLoop) compileCandidate(rule string, validator RuleValidator) (candidate string, compileErr, sanitizeErr error) {
-	// Learned-rule validation treats a leading comment as a comment-only
-	// record. Remove comment lines before passing executable source to it.
-	candidate = trimLeadingRuleComments(rule)
+	candidate = rule
 	if fl.config.EnableAutoRepair {
 		if interned, err := fl.sanitizer.SanitizeAtoms(candidate); err == nil && interned != candidate {
 			candidate = strings.TrimSpace(interned)
@@ -365,7 +363,7 @@ func (fl *FeedbackLoop) ValidateOnly(rule string, validator RuleValidator) *Vali
 	}
 
 	// Schema validation (predicate declarations)
-	if schemaErr := validator.ValidateLearnedRule(sanitized); schemaErr != nil {
+	if schemaErr := validator.ValidateLearnedRule(trimLeadingRuleComments(sanitized)); schemaErr != nil {
 		schemaError := ValidationError{
 			Category:   CategoryUndeclaredPredicate,
 			Message:    schemaErr.Error(),

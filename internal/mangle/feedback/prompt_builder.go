@@ -425,19 +425,12 @@ func extractRuleFromText(response string) string {
 		}
 	}
 
-	// Try to find rule pattern (head :- body.)
-	if idx := strings.Index(response, ":-"); idx >= 0 {
-		// Find the start (predicate name before the :-)
-		start := idx
-		for start > 0 && response[start-1] != '\n' && response[start-1] != '`' {
-			start--
-		}
-
-		// Find the end (period)
-		end := strings.Index(response[idx:], ".")
-		if end > 0 {
-			rule := strings.TrimSpace(response[start : idx+end+1])
-			return cleanRuleCandidate(rule)
+	// Recover a rule on its own line after ordinary explanatory prose.
+	if strings.Contains(response, ":-") || strings.ContainsRune(response, '⟸') {
+		if rule, sawSeparator := mangle.ExtractRuleClause(response); sawSeparator {
+			// An ambiguous rule-shaped response must not become an
+			// independent fact by extracting one of its premises.
+			return rule
 		}
 	}
 
