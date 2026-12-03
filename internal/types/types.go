@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
 )
@@ -57,18 +56,22 @@ type Fact struct {
 	Args      []any
 }
 
-// isValidPredicateName reports whether s is a well-formed Mangle predicate
-// name: nonempty, starting with a lowercase letter, containing only
-// letters, digits, and underscore.
-func isValidPredicateName(s string) bool {
-	if len(s) == 0 {
+// IsFactPredicateName reports whether s is a non-reserved predicate in the
+// Fact API's bare identifier subset: an ASCII lowercase first letter followed
+// by ASCII letters, digits or underscores. Source Mangle also allows qualified
+// spellings, which this API has never admitted.
+func IsFactPredicateName(s string) bool {
+	if len(s) == 0 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}
-	if !unicode.IsLower(rune(s[0])) {
+	// These lowercase tokens are reserved in the pinned Mangle grammar.
+	switch s {
+	case "bound", "descr", "do", "inclusion", "let", "now", "opt", "temporal":
 		return false
 	}
-	for _, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+	for i := 1; i < len(s); i++ {
+		b := s[i]
+		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_') {
 			return false
 		}
 	}
@@ -242,8 +245,8 @@ func (f Fact) ToAtom() (ast.Atom, error) {
 	// rule or query can name would poison the EDB silently. Mirrors the
 	// grammar validator (internal/mangle/grammar.go); types cannot import
 	// mangle (import cycle), so the check lives here at the conversion choke.
-	if !isValidPredicateName(f.Predicate) {
-		return ast.Atom{}, fmt.Errorf("Fact: invalid predicate name %q \u2014 must start with a lowercase letter and contain only letters, digits, and underscore", f.Predicate)
+	if !IsFactPredicateName(f.Predicate) {
+		return ast.Atom{}, fmt.Errorf("Fact: invalid predicate name %q \u2014 want a non-reserved ASCII identifier beginning with a lowercase letter", f.Predicate)
 	}
 	var terms []ast.BaseTerm
 	if len(f.Args) > 0 {

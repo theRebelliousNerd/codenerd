@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 
+	"codenerd/internal/types"
+
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
 )
@@ -437,11 +439,11 @@ func (v *AtomValidator) ValidateAtom(atom string) ValidationResult {
 	}
 
 	predicate := atom[:parenIdx]
-	if !isValidPredicate(predicate) {
+	if !types.IsFactPredicateName(predicate) {
 		result.Valid = false
 		result.Errors = append(result.Errors, ValidationError{
 			Position: 0,
-			Message:  fmt.Sprintf("invalid predicate name '%s': must be lowercase identifier", predicate),
+			Message:  fmt.Sprintf("invalid predicate name '%s': want a non-reserved ASCII identifier beginning with a lowercase letter", predicate),
 			Severity: SeverityError,
 		})
 	}
@@ -587,24 +589,6 @@ func (v *AtomValidator) ValidateAtoms(atoms []string) []ValidationResult {
 // ============================================================================
 // Helper Functions
 // ============================================================================
-
-// isValidPredicate checks if a string is a valid Mangle predicate name.
-func isValidPredicate(s string) bool {
-	if len(s) == 0 {
-		return false
-	}
-	// Must start with lowercase letter
-	if !unicode.IsLower(rune(s[0])) {
-		return false
-	}
-	// Must contain only alphanumeric and underscore
-	for _, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
-			return false
-		}
-	}
-	return true
-}
 
 // parseAtomArgs splits argument string respecting quotes and parentheses.
 func parseAtomArgs(argsStr string) []string {
