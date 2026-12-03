@@ -102,3 +102,29 @@ func TestMangleLexerKeepsAcceptedTokensInsideStatements(t *testing.T) {
 		})
 	}
 }
+
+func TestMangleWorldAndCodeModelRecognizeCommentsBetweenTokens(t *testing.T) {
+	const src = "Package# after keyword\nexample!\n" +
+		"Decl# after keyword\np(X).\n" +
+		"p# after name\n('literal #',).\n" +
+		"zero(# before close\n).\n" +
+		"layer(X) :- p# after body name\n(X).\n"
+	if _, err := mangle.ParseUnit(strings.NewReader(src)); err != nil {
+		t.Fatalf("pinned parser rejected fixture: %v", err)
+	}
+	model := codemodel.ParseMangle("comment.mg", src)
+	world, err := NewMangleCodeParser(t.TempDir()).Parse("comment.mg", []byte(src))
+	if !model.Parsed || err != nil || len(model.Elements) != 4 || len(world) != 4 {
+		t.Fatalf("parsed=%t model=%+v world=%+v err=%v", model.Parsed, model.Elements, world, err)
+	}
+	wantRefs := []string{"decl:p/1", "fact:p/1#1", "fact:zero/0#1", "rule:layer/1#1"}
+	for i, ref := range wantRefs {
+		e := model.Elements[i]
+		if world[i].Ref != ref || model.Source[e.Start:e.End] != world[i].Body || !strings.HasPrefix(e.Key, strings.SplitN(ref, "#", 2)[0]) {
+			t.Fatalf("reference %d: model=%+v world=%+v want=%s", i, e, world[i], ref)
+		}
+	}
+	if got := codemodel.MangleBodyPredicates(world[3].Body); !slices.Equal(got, []string{"p"}) {
+		t.Fatalf("dependencies = %v", got)
+	}
+}

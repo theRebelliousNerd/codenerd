@@ -130,7 +130,25 @@ func isMangleWhitespace(b byte) bool {
 }
 
 func mangleKeyword(s, key string) bool {
-	return strings.HasPrefix(s, key) && (len(s) == len(key) || isMangleWhitespace(s[len(key)]))
+	return strings.HasPrefix(s, key) && (len(s) == len(key) || isMangleWhitespace(s[len(key)]) || s[len(key)] == '#')
+}
+
+func skipMangleTrivia(s string, i int) int {
+	for i < len(s) {
+		if isMangleWhitespace(s[i]) {
+			i++
+			continue
+		}
+		if s[i] == '#' {
+			if end := strings.IndexByte(s[i:], '\n'); end >= 0 {
+				i += end + 1
+				continue
+			}
+			return len(s)
+		}
+		break
+	}
+	return i
 }
 
 func isMangleDigit(b byte) bool { return b >= '0' && b <= '9' }
@@ -198,17 +216,17 @@ func ManglePredicate(head string) (pred string, arity int) {
 		return "", 0
 	}
 	if after, ok := strings.CutPrefix(h, "?"); ok {
-		h = strings.TrimSpace(after)
+		h = after[skipMangleTrivia(after, 0):]
 	}
 	if mangleKeyword(h, "Decl") {
-		h = strings.TrimSpace(h[len("Decl"):])
+		h = h[skipMangleTrivia(h, len("Decl")):]
 	}
 	nameEnd := 0
-	for nameEnd < len(h) && h[nameEnd] != '(' && !isMangleWhitespace(h[nameEnd]) {
+	for nameEnd < len(h) && h[nameEnd] != '(' && h[nameEnd] != '#' && !isMangleWhitespace(h[nameEnd]) {
 		nameEnd++
 	}
 	pred = strings.TrimSpace(h[:nameEnd])
-	rest := strings.TrimSpace(h[nameEnd:])
+	rest := h[skipMangleTrivia(h, nameEnd):]
 	if pred == "" {
 		return "", 0
 	}
@@ -243,11 +261,16 @@ func mangleArity(args string) int {
 	if args == "" {
 		return 0
 	}
-	arity := 1
+	arity := 0
+	nextArg := true
 	angle, paren, bracket, brace := 0, 0, 0, 0
 	var lex mangleLexState
 	for i := 0; i < len(args); i++ {
 		b := args[i]
+		if nextArg && !lex.comment && lex.quote == 0 && b != '#' && b != ',' && !isMangleWhitespace(b) {
+			arity++
+			nextArg = false
+		}
 		if lex.hidden(b) {
 			continue
 		}
@@ -278,7 +301,7 @@ func mangleArity(args string) int {
 			}
 		case ',':
 			if angle == 0 && paren == 0 && bracket == 0 && brace == 0 {
-				arity++
+				nextArg = true
 			}
 		}
 	}
@@ -312,9 +335,7 @@ func MangleBodyPredicates(statement string) []string {
 		}
 		name := body[i:end]
 		i = end - 1
-		for end < len(body) && isMangleWhitespace(body[end]) {
-			end++
-		}
+		end = skipMangleTrivia(body, end)
 		if end == len(body) || body[end] != '(' || !mangleLower(name[0]) || strings.Contains(name, ":") || seen[name] {
 			continue
 		}
