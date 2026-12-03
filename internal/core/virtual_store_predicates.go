@@ -993,7 +993,7 @@ func (v *VirtualStore) getQueryActivationsAtoms(query ast.Atom) ([]ast.Atom, err
 }
 
 func (v *VirtualStore) getQueryTracesAtoms(query ast.Atom) ([]ast.Atom, error) {
-	shardRaw, shardType, ok := boundNameArg(query.Args, 0)
+	shardArg, shardType, ok := traceShardArg(query.Args)
 	if !ok {
 		return nil, nil
 	}
@@ -1013,23 +1013,16 @@ func (v *VirtualStore) getQueryTracesAtoms(query ast.Atom) ([]ast.Atom, error) {
 		if len(f.Args) < 6 {
 			continue
 		}
-		traceID := f.Args[0]
-		shardOut := f.Args[1]
+		traceID := types.MangleString(toString(f.Args[0]))
 		success := f.Args[4]
 		duration := f.Args[5]
-		if shardRaw != "" {
-			shardOutStr := strings.TrimPrefix(toString(shardOut), "/")
-			if shardOutStr == shardType {
-				shardOut = shardRaw
-			}
-		}
-		atoms.add("query_traces", shardOut, limit, traceID, success, duration)
+		atoms.add("query_traces", shardArg, limit, traceID, success, duration)
 	}
 	return atoms.result()
 }
 
 func (v *VirtualStore) getQueryTraceStatsAtoms(query ast.Atom) ([]ast.Atom, error) {
-	shardRaw, shardType, ok := boundNameArg(query.Args, 0)
+	shardArg, shardType, ok := traceShardArg(query.Args)
 	if !ok {
 		return nil, nil
 	}
@@ -1044,13 +1037,22 @@ func (v *VirtualStore) getQueryTraceStatsAtoms(query ast.Atom) ([]ast.Atom, erro
 		if len(f.Args) < 4 {
 			continue
 		}
-		shardOut := f.Args[0]
-		if shardRaw != "" && strings.TrimPrefix(toString(shardOut), "/") == shardType {
-			shardOut = shardRaw
-		}
-		atoms.add("query_trace_stats", shardOut, f.Args[1], f.Args[2], f.Args[3])
+		atoms.add("query_trace_stats", shardArg, f.Args[1], f.Args[2], f.Args[3])
 	}
 	return atoms.result()
+}
+
+// Trace lookup normalizes the shard selector for storage, while its input
+// column retains the caller's exact name or string term.
+func traceShardArg(args []ast.BaseTerm) (any, string, bool) {
+	raw, shard, ok := boundNameArg(args, 0)
+	if !ok {
+		return nil, "", false
+	}
+	if literal, ok := queryArgText(args, 0); ok {
+		return types.MangleString(literal), shard, true
+	}
+	return MangleAtom(raw), shard, true
 }
 
 // getStringContainsAtoms is commented out as we transitioned to native :string:contains.
@@ -1251,7 +1253,7 @@ func (v *VirtualStore) getQueryStrategicAtoms(query ast.Atom) ([]ast.Atom, error
 	atoms := newObservationAtoms(len(facts))
 	for _, f := range facts {
 		if len(f.Args) >= 3 {
-			atoms.add("query_strategic", f.Args[0], f.Args[1], f.Args[2])
+			atoms.add("query_strategic", f.Args[0], types.MangleString(toString(f.Args[1])), f.Args[2])
 		}
 	}
 	return atoms.result()

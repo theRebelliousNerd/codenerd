@@ -5,10 +5,13 @@ import (
 	"strings"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/store"
+	"codenerd/internal/types"
 
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
 	"codeberg.org/TauCeti/mangle-go/parse"
+	"codeberg.org/TauCeti/mangle-go/symbols"
 )
 
 // =============================================================================
@@ -91,5 +94,65 @@ func (k *RealKernel) checkCandidateBoundsAgainstProgram(rule string) error {
 	if info == nil {
 		return nil
 	}
-	return checkCandidateBounds(rule, info.Decls)
+	err := checkCandidateBounds(rule, info.Decls)
+	if err == nil || !strings.Contains(rule, "query_graph") {
+		return err
+	}
+	graph := ast.PredicateSym{Symbol: "query_graph", Arity: 3}
+	decl := info.Decls[graph]
+	if decl == nil || !decl.IsExternal() {
+		return err
+	}
+
+	// Retry with the result domain known for the attached adapter. The
+	// LocalStore implementation returns string lists and boolean names.
+	// Untyped custom adapters retain the original string check.
+	var results []ast.Term
+	switch k.graphAdapter().(type) {
+	case nil:
+		return err
+	case *store.LocalStoreGraphAdapter:
+		results = []ast.Term{
+			symbols.NewListType(ast.StringBound),
+			symbols.NewSingletonType(ast.TrueConstant),
+			symbols.NewSingletonType(ast.FalseConstant),
+		}
+	default:
+		results = []ast.Term{ast.StringBound}
+	}
+	narrowed := *decl
+	narrowed.Bounds = make([]ast.BoundDecl, 0, len(results))
+	for _, result := range results {
+		before := len(narrowed.Bounds)
+		for _, bound := range decl.Bounds {
+			if len(bound.Bounds) == graph.Arity && result.Equals(bound.Bounds[2]) {
+				narrowed.Bounds = append(narrowed.Bounds, bound)
+			}
+		}
+		if len(narrowed.Bounds) == before {
+			return err
+		}
+	}
+	decls := make(map[ast.PredicateSym]*ast.Decl, len(info.Decls))
+	for pred, d := range info.Decls {
+		decls[pred] = d
+	}
+	decls[graph] = &narrowed
+	if checkCandidateBounds(rule, decls) == nil {
+		return nil
+	}
+	return err
+}
+
+func (k *RealKernel) graphAdapter() types.GraphQuery {
+	k.mu.RLock()
+	virtual := k.virtualStore
+	k.mu.RUnlock()
+	if virtual == nil {
+		return nil
+	}
+	virtual.mu.RLock()
+	adapter := virtual.graphQuery
+	virtual.mu.RUnlock()
+	return adapter
 }

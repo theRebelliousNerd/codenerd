@@ -245,12 +245,12 @@ Decl has_tool_usage(ToolName) bound [/string].
 # query_traces(ShardType, Limit, TraceID, Success, DurationMs)
 # Queries reasoning_traces table via VirtualStore FFI
 # External predicate: ShardType required as input
-Decl query_traces(ShardType, Limit, TraceID, Success, DurationMs) descr [external(), mode('+', '-', '-', '-', '-')] bound [/name, /number, /string, /name, /number].
+Decl query_traces(ShardType, Limit, TraceID, Success, DurationMs) descr [external(), mode('+', '-', '-', '-', '-')] bound [fn:Union(/name, /string), /number, /string, /name, /number].
 
 # query_trace_stats(ShardType, SuccessCount, FailCount, AvgDuration)
 # Retrieves aggregate stats for a shard type
 # External predicate: ShardType required as input
-Decl query_trace_stats(ShardType, SuccessCount, FailCount, AvgDuration) descr [external(), mode('+', '-', '-', '-')] bound [/name, /number, /number, /number].
+Decl query_trace_stats(ShardType, SuccessCount, FailCount, AvgDuration) descr [external(), mode('+', '-', '-', '-')] bound [fn:Union(/name, /string), /number, /number, /number].
 
 # -----------------------------------------------------------------------------
 # 41.12 Reviewer Feedback Loop Predicates (Self-Correction)
