@@ -3,6 +3,7 @@ package world
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -426,8 +427,8 @@ func TestNewPythonCodeParser(t *testing.T) {
 	}
 
 	exts := parser.SupportedExtensions()
-	if len(exts) != 2 || exts[0] != ".py" || exts[1] != ".pyw" {
-		t.Errorf("Expected SupportedExtensions() to return ['.py', '.pyw'], got %v", exts)
+	if want := []string{".py", ".pyw", ".pyi"}; !slices.Equal(exts, want) {
+		t.Errorf("SupportedExtensions() = %v, want %v", exts, want)
 	}
 }
 
@@ -462,12 +463,6 @@ def _private_helper():
 	}
 
 	parser := NewPythonCodeParser(tmpDir)
-
-	// Test SupportedExtensions
-	exts := parser.SupportedExtensions()
-	if len(exts) != 2 || exts[0] != ".py" {
-		t.Errorf("Expected [.py, .pyw], got %v", exts)
-	}
 
 	// Test Language
 	if parser.Language() != "py" {
@@ -634,9 +629,8 @@ export const UserCard = (props: { user: IUser }) => {
 
 	// Test SupportedExtensions
 	exts := parser.SupportedExtensions()
-	expectedExts := []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
-	if len(exts) != len(expectedExts) {
-		t.Errorf("Expected %d extensions, got %d", len(expectedExts), len(exts))
+	if want := []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}; !slices.Equal(exts, want) {
+		t.Errorf("SupportedExtensions() = %v, want %v", exts, want)
 	}
 
 	// Test Language
