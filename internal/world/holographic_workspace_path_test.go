@@ -342,4 +342,12 @@ func TestHolographicWorkspacePath_AdmittedRequestSpellingFindsLegacyFacts(t *tes
 	if hc.TargetPkg != "Wanted" || hc.CallGraphEdges != 1 || hc.CallerCount != 1 {
 		t.Fatalf("admitted request lost graph evidence: package=%q edges=%d callers=%d", hc.TargetPkg, hc.CallGraphEdges, hc.CallerCount)
 	}
+
+	section, measured := budgetedRender(t, h, requested, nil, 8192)
+	for _, dim := range []string{holoCallers, holoSignatures, holoOutline} {
+		dimensionMeasurement(t, measured, dim)
+	}
+	if !strings.Contains(section, "Holographic Context ("+requested+")") || !strings.Contains(section, "app.Caller") {
+		t.Fatalf("budgeted render lost the request label or its legacy graph:\n%s", section)
+	}
 }

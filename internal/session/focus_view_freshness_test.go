@@ -79,7 +79,7 @@ func TestFocusViewFreshness_NativeRequestsTrackRenderedDependencies(t *testing.T
 			setCaller := func(caller string) {
 				graph.mu.Lock()
 				graph.facts = []types.Fact{
-					{Predicate: "code_defines", Args: []any{focus, "target.Anchor", types.MangleAtom("/function"), int64(3), int64(3)}},
+					{Predicate: "code_defines", Args: []any{"target.go", "target.Anchor", types.MangleAtom("/function"), int64(3), int64(3)}},
 					{Predicate: "code_calls", Args: []any{caller, "target.Anchor"}},
 				}
 				graph.mu.Unlock()

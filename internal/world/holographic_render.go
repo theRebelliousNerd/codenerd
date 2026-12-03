@@ -24,7 +24,8 @@ const (
 // PromptSectionWithBudget renders holographic context for prompt injection
 // with every counted block sized by policy. The renderer measures each pool
 // (how many lines, their mean rendered bytes) and asks decide, passing the
-// dimension atom, how many to show. A decider failure withholds that block
+// dimension atom and admitted source path, how many to show. A decider failure
+// withholds that block
 // behind its honest remainder line rather than guessing a count. decide is
 // spelled as a func literal on the signature, not a named type: the session's
 // FileContextProvider cannot name a world type, and a named type on one side

@@ -412,6 +412,8 @@ func (h *HolographicProvider) promptSection(ctx context.Context, filePath string
 		return ""
 	}
 
+	policyTarget := hc.sourcePath
+
 	// substantive tracks whether any block said something the model could not
 	// have worked out from the filename. Architecture facets are inferred from
 	// path patterns, so they are present even for a file that does not exist;
@@ -490,7 +492,7 @@ func (h *HolographicProvider) promptSection(ctx context.Context, filePath string
 		for i, sig := range sigs {
 			lines[i] = signatureLine(sig, base)
 		}
-		shown := resolveRenderedLines(ctx, holoSignatures, filePath, lines, budgetBytes, decide)
+		shown := resolveRenderedLines(ctx, holoSignatures, policyTarget, lines, budgetBytes, decide)
 		for _, line := range shown {
 			b.WriteString(line)
 		}
@@ -509,7 +511,7 @@ func (h *HolographicProvider) promptSection(ctx context.Context, filePath string
 		for i, td := range types {
 			lines[i] = typeLine(td, base)
 		}
-		shown := resolveRenderedLines(ctx, holoTypes, filePath, lines, budgetBytes, decide)
+		shown := resolveRenderedLines(ctx, holoTypes, policyTarget, lines, budgetBytes, decide)
 		for _, line := range shown {
 			b.WriteString(line)
 		}
@@ -531,7 +533,7 @@ func (h *HolographicProvider) promptSection(ctx context.Context, filePath string
 		for i, importer := range hc.DirectImporters {
 			lines[i] = "- `" + importer + "`\n"
 		}
-		shown := resolveRenderedLines(ctx, holoImporters, filePath, lines, budgetBytes, decide)
+		shown := resolveRenderedLines(ctx, holoImporters, policyTarget, lines, budgetBytes, decide)
 		for _, line := range shown {
 			b.WriteString(line)
 		}
@@ -586,7 +588,7 @@ func (h *HolographicProvider) promptSection(ctx context.Context, filePath string
 			lb.WriteString("\n")
 			lines = append(lines, lb.String())
 		}
-		shown := resolveRenderedLines(ctx, holoCallers, filePath, lines, budgetBytes, decide)
+		shown := resolveRenderedLines(ctx, holoCallers, policyTarget, lines, budgetBytes, decide)
 		for _, line := range shown {
 			b.WriteString(line)
 		}
@@ -617,7 +619,7 @@ func (h *HolographicProvider) promptSection(ctx context.Context, filePath string
 		for _, caller := range callers {
 			lines = append(lines, "- `"+caller+"`\n")
 		}
-		shown := resolveRenderedLines(ctx, holoCallers, filePath, lines, budgetBytes, decide)
+		shown := resolveRenderedLines(ctx, holoCallers, policyTarget, lines, budgetBytes, decide)
 		for _, line := range shown {
 			b.WriteString(line)
 		}
@@ -637,14 +639,14 @@ func (h *HolographicProvider) promptSection(ctx context.Context, filePath string
 	// its way. It is read fresh on every call, so after an edit the ranges are
 	// the current ones. Observed 2026-09-18: a two-file change spent 40
 	// read_file and 13 grep calls around its 10 edits.
-	if outline := h.targetOutline(ctx, hc.sourcePath, budgetBytes, decide); outline != "" {
+	if outline := h.targetOutline(ctx, policyTarget, budgetBytes, decide); outline != "" {
 		substantive = true
 		b.WriteString(outline)
 	}
 
 	// The specs that name this file's elements (or, for a Markdown file, the
 	// code its sections name), with what the kernel derived about them.
-	if specBlock := h.specBlock(ctx, filePath, h.workspaceRel(hc.sourcePath), budgetBytes, decide); specBlock != "" {
+	if specBlock := h.specBlock(ctx, policyTarget, h.workspaceRel(hc.sourcePath), budgetBytes, decide); specBlock != "" {
 		substantive = true
 		b.WriteString(specBlock)
 	}
