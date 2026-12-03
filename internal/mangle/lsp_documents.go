@@ -63,15 +63,41 @@ func CanonicalFileURI(uri string) string {
 	return FileURI(uriToPath(uri))
 }
 
-// OpenDocument opens or updates a document.
-func (s *LSPServer) OpenDocument(uri, content string, version int) {
+type editorDocumentUpdate int
+
+const (
+	editorDidOpen editorDocumentUpdate = iota
+	editorDidChange
+	editorDidClose
+)
+
+// OpenDocument opens or updates a document. Editor notifications add their
+// admission rule to the same locked operation that applies the replacement.
+func (s *LSPServer) OpenDocument(uri, content string, version int, editorUpdate ...editorDocumentUpdate) bool {
 	uri = CanonicalFileURI(uri)
-	if uri == "" {
-		return
+	if uri == "" || len(editorUpdate) > 1 {
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(editorUpdate) != 0 {
+		current := s.documents[uri]
+		isOpen := current != nil && current.editorOpen
+		switch editorUpdate[0] {
+		case editorDidOpen:
+			if isOpen {
+				return false
+			}
+		case editorDidChange:
+			if !isOpen || version <= current.Version {
+				return false
+			}
+		default:
+			return false
+		}
+	}
 	s.setDocumentLocked(uri, content, version, true)
+	return true
 }
 
 func (s *LSPServer) indexWorkspaceDocument(uri, content string) {
@@ -100,20 +126,24 @@ func (s *LSPServer) setDocumentLocked(uri, content string, version int, editorOp
 	s.indexDocumentLocked(doc)
 }
 
-// CloseDocument removes a document from the server.
-func (s *LSPServer) CloseDocument(uri string) {
+// CloseDocument removes a document from the server. An editor close only
+// removes a document owned by the editor.
+func (s *LSPServer) CloseDocument(uri string, editorUpdate ...editorDocumentUpdate) bool {
 	uri = CanonicalFileURI(uri)
-	if uri == "" {
-		return
+	if uri == "" || len(editorUpdate) > 1 {
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.closeDocumentLocked(uri)
-}
-
-func (s *LSPServer) closeDocumentLocked(uri string) {
+	if len(editorUpdate) != 0 {
+		current := s.documents[uri]
+		if editorUpdate[0] != editorDidClose || current == nil || !current.editorOpen {
+			return false
+		}
+	}
 	delete(s.documents, uri)
 	s.clearFileEntriesLocked(uriToPath(uri))
+	return true
 }
 
 func isDocumentNotification(method string) bool {
@@ -141,23 +171,15 @@ func (s *LSPServer) handleDocumentNotification(req LSPRequest) bool {
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return false
 	}
-	uri := CanonicalFileURI(params.TextDocument.URI)
-	if uri == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	current := s.documents[uri]
-	isOpen := current != nil && current.editorOpen
+	uri := params.TextDocument.URI
 	switch req.Method {
 	case "textDocument/didOpen":
-		if isOpen || params.TextDocument.Text == nil || params.TextDocument.Version == nil {
+		if params.TextDocument.Text == nil || params.TextDocument.Version == nil {
 			return false
 		}
-		s.setDocumentLocked(uri, *params.TextDocument.Text, *params.TextDocument.Version, true)
+		return s.OpenDocument(uri, *params.TextDocument.Text, *params.TextDocument.Version, editorDidOpen)
 	case "textDocument/didChange":
-		if !isOpen || params.TextDocument.Version == nil || *params.TextDocument.Version <= current.Version ||
-			len(params.ContentChanges) == 0 {
+		if params.TextDocument.Version == nil || len(params.ContentChanges) == 0 {
 			return false
 		}
 		for _, change := range params.ContentChanges {
@@ -167,14 +189,9 @@ func (s *LSPServer) handleDocumentNotification(req LSPRequest) bool {
 			}
 		}
 		last := params.ContentChanges[len(params.ContentChanges)-1]
-		s.setDocumentLocked(uri, *last.Text, *params.TextDocument.Version, true)
+		return s.OpenDocument(uri, *last.Text, *params.TextDocument.Version, editorDidChange)
 	case "textDocument/didClose":
-		if !isOpen {
-			return false
-		}
-		s.closeDocumentLocked(uri)
-	default:
-		return false
+		return s.CloseDocument(uri, editorDidClose)
 	}
-	return true
+	return false
 }

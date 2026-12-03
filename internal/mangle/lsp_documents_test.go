@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -69,9 +70,12 @@ func TestLSPWorkspaceURIAndEditorSync(t *testing.T) {
 		fmt.Sprintf(`{"textDocument":{"uri":%q}}`, uri))}
 	var input, output bytes.Buffer
 	for _, req := range []LSPRequest{
+		closeDoc,         // A stray editor close cannot remove workspace-indexed text.
 		lookup(1, alias), // The alias must resolve the workspace-indexed text.
 		change(8, `[{"text":"premature(/a)."}]`),
 		open,
+		{JSONRPC: "2.0", Method: "textDocument/didOpen", Params: json.RawMessage(
+			fmt.Sprintf(`{"textDocument":{"uri":%q,"version":99,"text":"Decl duplicate(X)."}}`, uri))},
 		change(5, `[{"text":"Decl discarded(X).\ndiscarded(/a)."},{"text":"Decl latest(X).\nlatest(/a)."}]`),
 		change(4, `[{"text":"Decl stale(X).\nstale(/a)."}]`),
 		change(5, `[{"text":"Decl equal(X).\nequal(/a)."}]`),
@@ -89,7 +93,7 @@ func TestLSPWorkspaceURIAndEditorSync(t *testing.T) {
 	if len(s.GetDefinitions("latest")) == 0 {
 		t.Fatal("the final full replacement was discarded")
 	}
-	for _, name := range []string{"disk_symbol", "open_symbol", "premature", "discarded", "stale", "equal", "unsupported"} {
+	for _, name := range []string{"disk_symbol", "open_symbol", "premature", "duplicate", "discarded", "stale", "equal", "unsupported"} {
 		if len(s.GetDefinitions(name)) != 0 {
 			t.Errorf("%s survived a newer accepted editor revision", name)
 		}
@@ -144,5 +148,47 @@ func assertLSPDefinitions(t *testing.T, output *bytes.Buffer, uri string, wantDe
 	}
 	if definitions != wantDefinitions || diagnostics != wantDiagnostics {
 		t.Fatalf("got %d definition results and %d diagnostic notifications; want %d and %d", definitions, diagnostics, wantDefinitions, wantDiagnostics)
+	}
+}
+
+func TestLSPProgrammaticDocumentOperationsPreserveExplicitReplacement(t *testing.T) {
+	const uri = "file:///programmatic.mg"
+	s := NewLSPServer(nil)
+	s.indexWorkspaceDocument(uri, "Decl indexed(X).")
+	if !s.CloseDocument(uri) || len(s.GetDefinitions("indexed")) != 0 {
+		t.Fatal("a programmatic close did not remove the indexed document")
+	}
+	if !s.OpenDocument(uri, "Decl original(X).", 7) ||
+		!s.OpenDocument(uri, "Decl replacement(X).", 2) ||
+		len(s.GetDefinitions("original")) != 0 ||
+		len(s.GetDefinitions("replacement")) == 0 {
+		t.Fatal("a programmatic replacement was subjected to editor version ordering")
+	}
+}
+
+func TestLSPConcurrentEditorChangesKeepHighestVersion(t *testing.T) {
+	const uri = "file:///concurrent.mg"
+	s := NewLSPServer(nil)
+	if !s.OpenDocument(uri, "Decl initial(X).", 0, editorDidOpen) {
+		t.Fatal("initial open refused")
+	}
+	const count = 16
+	start := make(chan struct{})
+	var senders sync.WaitGroup
+	for version := 1; version <= count; version++ {
+		senders.Go(func() {
+			<-start
+			s.handleDocumentNotification(LSPRequest{
+				Method: "textDocument/didChange", Params: json.RawMessage(fmt.Sprintf(
+					`{"textDocument":{"uri":%q,"version":%d},"contentChanges":[{"text":"Decl revision_%d(X)."}]}`,
+					uri, version, version)),
+			})
+		})
+	}
+	close(start)
+	senders.Wait()
+	if result := s.documents[uri]; result.Version != count ||
+		len(s.GetDefinitions(fmt.Sprintf("revision_%d", count))) == 0 {
+		t.Fatalf("concurrent editor updates ended at version %d, want %d", result.Version, count)
 	}
 }
