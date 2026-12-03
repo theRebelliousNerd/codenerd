@@ -5,6 +5,7 @@ package browser
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"codenerd/internal/config"
 )
@@ -39,8 +40,11 @@ func TestChromeProcessQueryErrorDetailBoundsDiagnostic(t *testing.T) {
 }
 
 func TestWindowsChromeProcessQueryUsesNativeHelper(t *testing.T) {
-	q := newProcessQuerier(config.DefaultBrowserReaperConfig())
+	policy := config.DefaultBrowserReaperConfig()
+	q := newProcessQuerier(policy)
+	started := time.Now()
 	if _, err := q.QueryChromeProcesses(t.Context()); err != nil {
-		t.Fatalf("Windows PowerShell failed to report the Chrome process snapshot: %v", err)
+		t.Fatalf("Windows PowerShell failed to report the Chrome process snapshot after %s (budget %s): %v", time.Since(started), policy.Timeout(), err)
 	}
+	t.Logf("Windows Chrome process snapshot after %s (budget %s)", time.Since(started), policy.Timeout())
 }

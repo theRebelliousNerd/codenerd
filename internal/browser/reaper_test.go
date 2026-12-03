@@ -312,6 +312,35 @@ func TestCleanupBrowserProcess_RefusesReusedPID(t *testing.T) {
 	}
 }
 
+type deadlineProcessQuerier struct {
+	*fakeProcessQuerier
+}
+
+func (q *deadlineProcessQuerier) QueryChromeProcesses(ctx context.Context) ([]ProcessInfo, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestCleanupBrowserProcess_DeadlineRetainsUnverifiedProfile(t *testing.T) {
+	profile := reaperProfile(t, "rod")
+	cfg := DefaultConfig()
+	cfg.Reaper.TimeoutMs, cfg.Reaper.PollIntervalMs = 25, 1
+	pid := os.Getpid() + 1
+	inspector := &deadlineProcessQuerier{fakeProcessQuerier: &fakeProcessQuerier{alive: map[int]bool{pid: true}}}
+	m := NewSessionManagerWithSink(cfg, nil)
+	m.SetProcessQuerier(inspector)
+
+	if err := m.cleanupBrowserProcess(pid, profile, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("inspection deadline was not reported: %v", err)
+	}
+	if len(inspector.killed) != 0 {
+		t.Fatalf("terminated processes without a snapshot: %v", inspector.killed)
+	}
+	if _, err := os.Stat(profile); err != nil {
+		t.Fatalf("profile was not retained after inspection timed out: %v", err)
+	}
+}
+
 type attendedNavigationSink struct {
 	facts []mangle.Fact
 	err   error

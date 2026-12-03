@@ -1,6 +1,9 @@
 package config
 
-import "time"
+import (
+	"runtime"
+	"time"
+)
 
 // BrowserReaperConfig bounds individual process inspection and cleanup requests.
 type BrowserReaperConfig struct {
@@ -9,7 +12,14 @@ type BrowserReaperConfig struct {
 }
 
 func DefaultBrowserReaperConfig() BrowserReaperConfig {
-	return BrowserReaperConfig{TimeoutMs: 2000, PollIntervalMs: 50}
+	timeoutMs := 2000
+	if runtime.GOOS == "windows" {
+		// A cold Windows PowerShell/CIM query can exceed two seconds.
+		// The native process inspector still needs the snapshot before
+		// it can establish ownership, and cleanup remains bounded.
+		timeoutMs = 10000
+	}
+	return BrowserReaperConfig{TimeoutMs: timeoutMs, PollIntervalMs: 50}
 }
 
 func (c BrowserReaperConfig) WithDefaults() BrowserReaperConfig {

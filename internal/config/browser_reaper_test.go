@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+	"time"
+)
 
 func TestBrowserReaperConfigDefaultsAndCheck(t *testing.T) {
 	for _, tc := range []struct {
@@ -37,5 +41,18 @@ func TestBrowserReaperConfigDefaultsAndCheck(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("UserConfig.Check did not check browser.reaper")
+	}
+}
+
+func TestBrowserReaperConfigPlatformBudget(t *testing.T) {
+	want := 2 * time.Second
+	if runtime.GOOS == "windows" {
+		want = 10 * time.Second
+	}
+	if got := (BrowserReaperConfig{}).Timeout(); got != want {
+		t.Fatalf("default %s budget = %v, want %v", runtime.GOOS, got, want)
+	}
+	if got := (BrowserReaperConfig{TimeoutMs: 15, PollIntervalMs: 1}).Timeout(); got != 15*time.Millisecond {
+		t.Fatalf("explicit budget was replaced: %v", got)
 	}
 }
