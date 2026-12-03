@@ -1427,6 +1427,11 @@ func initKernel(bctx *bootContext) error {
 			return err
 		}
 		bctx.kernel = cortex
+		// Time-based rules need a boot clock even when optional resident
+		// shards are disabled and no turn has refreshed it yet.
+		if err := cortex.Assert(types.Fact{Predicate: "current_time", Args: []any{time.Now().Unix()}}); err != nil {
+			return fmt.Errorf("seed kernel clock: %w", err)
+		}
 		go refreshOrientationInBackground(bctx.workspace, cortex)
 	}
 	if err := loadCodeFamilies(bctx.ctx, bctx.workspace, bctx.kernel); err != nil {

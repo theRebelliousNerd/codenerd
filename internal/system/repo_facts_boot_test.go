@@ -22,6 +22,9 @@ func TestChestertonWarningsFireFromARealRepositoryOnTheShardedKernel(t *testing.
 	if testing.Short() {
 		t.Skip("skipping full Cortex boot in -short mode")
 	}
+	// A resident shard's tool routing also writes the clock. Exercise the
+	// production kernel without that incidental publisher.
+	t.Setenv("CODENERD_SYSTEM_SHARDS", "0")
 	ws := t.TempDir()
 	now := time.Now()
 	runGit(t, ws, nil, "init", "-q")
@@ -36,14 +39,18 @@ func TestChestertonWarningsFireFromARealRepositoryOnTheShardedKernel(t *testing.
 			t.Fatal(err)
 		}
 		runGit(t, ws, nil, "add", file)
-		date := fmt.Sprintf("%d +0000", at.Unix())
+		date := fmt.Sprintf("%d %s", at.Unix(), at.Format("-0700"))
 		runGit(t, ws, []string{
 			"GIT_AUTHOR_NAME=" + author, "GIT_AUTHOR_EMAIL=a@example.test",
 			"GIT_COMMITTER_NAME=" + author, "GIT_COMMITTER_EMAIL=a@example.test",
 			"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date,
 		}, "commit", "-q", "-m", "change "+file)
 	}
-	commit("theirs.go", "Bob Other", now.Add(-time.Hour))      // recent, by another author
+	recent := now.Add(-time.Hour)
+	acrossMidnight := now.UTC().Truncate(24 * time.Hour).Add(-time.Hour).
+		In(time.FixedZone("fixture-west", -7*60*60))
+	commit("theirs.go", "Bob Other", recent)
+	commit("across-midnight.go", "Bob Other", acrossMidnight)
 	commit("stale.go", "Bob Other", now.Add(-30*24*time.Hour)) // another author, long ago
 	commit("mine.go", "Me Tester", now.Add(-time.Hour))        // recent, by the user
 	for i := 0; i < 7; i++ {                                   // churn above the threshold of 5
@@ -52,16 +59,42 @@ func TestChestertonWarningsFireFromARealRepositoryOnTheShardedKernel(t *testing.
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	bootStarted := time.Now().Unix()
 	cortex, err := BootCortex(ctx, ws, "", nil)
 	if err != nil {
 		t.Fatalf("BootCortex: %v", err)
 	}
 	defer requireWorkspaceReleased(t, cortex, ws)
 
+	clock, err := cortex.Kernel.Query("current_time")
+	if err != nil || len(clock) != 1 || len(clock[0].Args) != 1 {
+		t.Fatalf("boot clock must have one time fact: %v, %v", clock, err)
+	}
+	observedClock, ok := clock[0].Args[0].(int64)
+	if !ok || observedClock < bootStarted || observedClock > time.Now().Unix() {
+		t.Fatalf("boot clock must be current Unix seconds: %v", clock)
+	}
+	history, err := cortex.Kernel.Query("git_history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, at := range map[string]time.Time{"theirs.go": recent, "across-midnight.go": acrossMidnight} {
+		found := false
+		for _, fact := range history {
+			if len(fact.Args) == 5 && fact.Args[0] == file && fact.Args[2] == "Bob Other" && fact.Args[3] == at.Unix() {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing typed epoch history for %s at %d: %v", file, at.Unix(), history)
+		}
+	}
+
 	del, refactor := types.MangleAtom("/delete"), types.MangleAtom("/refactor")
 	mutation, current := types.MangleAtom("/mutation"), types.MangleAtom("/current_intent")
 	var intents []types.Fact
-	for _, file := range []string{"theirs.go", "stale.go", "mine.go"} {
+	for _, file := range []string{"theirs.go", "across-midnight.go", "stale.go", "mine.go"} {
 		intents = append(intents, types.Fact{Predicate: "user_intent", Args: []any{current, mutation, del, file, ""}})
 	}
 	intents = append(intents,
@@ -86,6 +119,9 @@ func TestChestertonWarningsFireFromARealRepositoryOnTheShardedKernel(t *testing.
 	}
 	if !factWith(warnings, "theirs.go", "recent_change_by_other") {
 		t.Errorf("deleting a file another author changed an hour ago must warn: %v", warnings)
+	}
+	if !factWith(warnings, "across-midnight.go", "recent_change_by_other") {
+		t.Errorf("another author's recent change across midnight and time zones must warn: %v", warnings)
 	}
 	if !factWith(warnings, "hot.go", "high_churn_file") {
 		t.Errorf("refactoring a file touched by seven commits must warn: %v", warnings)
