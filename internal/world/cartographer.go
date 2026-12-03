@@ -85,7 +85,9 @@ func (c *Cartographer) mapGoSnapshot(fsPath, path string, content []byte) ([]cor
 	logging.WorldDebug("Cartographer: mapping Go file: %s", filepath.Base(fsPath))
 
 	fset := token.NewFileSet()
-	node, err := parser.ParseFile(fset, fsPath, content, parser.ParseComments)
+	// Structural and flow extraction use syntax, never parser-resolved
+	// objects. Match the former flow parser's options for deeply nested scope.
+	node, err := parser.ParseFile(fset, fsPath, content, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		logging.Get(logging.CategoryWorld).Error("Cartographer: Go parse failed: %s - %v", fsPath, err)
 		return nil, err
