@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type mockLLMClientWithControls struct {
 	activeCalls atomic.Int32
 	peakCalls   atomic.Int32
 	blockChan   chan struct{} // blocks generation until closed
+	started     chan<- struct{}
 	errToReturn error
 	simulateOOM bool
 	isPiggyback bool // If true, implements PiggybackToolProvider
@@ -46,6 +48,10 @@ func (m *mockLLMClientWithControls) startCall() {
 		if m.peakCalls.CompareAndSwap(peak, active) {
 			break
 		}
+	}
+	select {
+	case m.started <- struct{}{}:
+	default:
 	}
 }
 
@@ -173,12 +179,17 @@ func registerSchedMockTools() {
 
 func setupTestExecutorLLM(t *testing.T, llmClient core.LLMClient, maxConcurrent int) (*session.Executor, *core.APIScheduler) {
 	t.Helper()
+	return setupTestExecutorLLMWithAcquireTimeout(t, llmClient, maxConcurrent, 2*time.Second)
+}
+
+func setupTestExecutorLLMWithAcquireTimeout(t *testing.T, llmClient core.LLMClient, maxConcurrent int, acquireTimeout time.Duration) (*session.Executor, *core.APIScheduler) {
+	t.Helper()
 	registerSchedMockTools()
 
 	// Reset scheduler global state implicitly by creating a fresh one
 	cfg := core.DefaultAPISchedulerConfig()
 	cfg.MaxConcurrentAPICalls = maxConcurrent
-	cfg.SlotAcquireTimeout = 2 * time.Second
+	cfg.SlotAcquireTimeout = acquireTimeout
 	scheduler := core.NewAPIScheduler(cfg)
 	scheduler.RegisterShard("test-shard", "test")
 
@@ -482,57 +493,79 @@ func TestE2E_SchedulerSession_ResourceExhaustion_InfiniteToolLoop(t *testing.T) 
 // TestE2E_SchedulerSession_Temporal_AcquireTimeout
 // Verifies that a context timeout while waiting in queue propagates correctly and doesn't leak.
 func TestE2E_SchedulerSession_Temporal_AcquireTimeout(t *testing.T) {
-	// Not parallel: the assertion is a latency, and only latency tells a
-	// cancelled wait from a waited-out one (both end in DeadlineExceeded).
-	// Alone the queued turn returns in 0.16s; beside the suite's parallel
-	// tests its pre-model setup alone took 1.1-1.6s (2026-09-23), which
-	// measured the neighbours, not the executor.
-
+	holderStarted := make(chan struct{}, 1)
 	llm := &mockLLMClientWithControls{
-		blockChan: make(chan struct{}), // block all calls indefinitely
+		blockChan: make(chan struct{}),
+		started:   holderStarted,
 	}
-	// Max 1 slot
-	exec, scheduler := setupTestExecutorLLM(t, llm, 1)
-
-	// Task 1: Acquires the slot and blocks until the test ends. Its turn holds
-	// the workspace's working store open, so it is released and waited for
-	// before the temp workspace is removed (Windows cannot delete an open
-	// file). Cleanups run last-registered first, so this one precedes the
-	// TempDir removal the setup helper registered.
-	task1Done := make(chan struct{})
+	exec, scheduler := setupTestExecutorLLMWithAcquireTimeout(t, llm, 1, 100*time.Millisecond)
+	holderCtx, cancelHolder := context.WithCancel(t.Context())
+	holderDone := make(chan error, 1)
+	releaseHolder := sync.OnceFunc(func() { close(llm.blockChan) })
 	go func() {
-		defer close(task1Done)
-		_, _ = exec.ProcessWithIntent(context.Background(), "task1", &perception.Intent{Verb: "/general"})
+		defer close(holderDone)
+		_, err := exec.ProcessWithIntent(holderCtx, "task1", &perception.Intent{Verb: "/general"})
+		holderDone <- err
 	}()
 	t.Cleanup(func() {
-		close(llm.blockChan)
-		<-task1Done
+		releaseHolder()
+		cancelHolder()
+		<-holderDone // Join before TempDir removes the SQLite archive.
 	})
 
-	time.Sleep(50 * time.Millisecond) // let task 1 take the slot
-
-	// Task 2: Will queue up. We give it a short context timeout.
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// The model callback can start only after the holder opened its archive
+	// and acquired the scheduler's only slot.
+	startup := time.NewTimer(5 * time.Second)
+	defer startup.Stop()
+	select {
+	case <-holderStarted:
+	case err := <-holderDone:
+		t.Fatalf("holder finished before acquiring the scheduler slot: %v", err)
+	case <-startup.C:
+		t.Fatal("holder did not enter model generation")
+	}
+	if got := scheduler.GetMetrics().ActiveSlots; got != 1 {
+		t.Fatalf("holder owns %d active slots, want 1", got)
+	}
+	// The scheduler starts its shorter timeout after archive setup and queue
+	// admission. The outer deadline bounds the test if that timeout fails.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	start := time.Now()
-	_, err := exec.ProcessWithIntent(ctx, "task2", &perception.Intent{Verb: "/general"})
-	duration := time.Since(start)
+	waiterDone := make(chan error, 1)
+	go func() {
+		defer close(waiterDone)
+		_, err := exec.ProcessWithIntent(ctx, "task2", &perception.Intent{Verb: "/general"})
+		waiterDone <- err
+	}()
+	defer func() {
+		cancel()
+		releaseHolder()
+		<-waiterDone
+	}()
+	select {
+	case err := <-waiterDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("waiter returned %v, want context deadline exceeded", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("waiter exhausted the outer turn budget")
+	}
+	waited, ok := scheduler.GetShardState("test-shard")
+	if !ok || waited.Phase != core.PhaseFailed || !errors.Is(waited.Error, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Errorf("scheduler did not record its own queued deadline: state=%+v outer context=%v", waited, ctx.Err())
+	}
 
-	if err == nil {
-		t.Fatal("Task 2 expected to fail due to context timeout")
-	}
-	if !strings.Contains(err.Error(), "context deadline exceeded") && !strings.Contains(err.Error(), "context error") && !strings.Contains(err.Error(), "canceled") {
-		t.Errorf("Expected context error, got: %v", err)
-	}
-	if duration > 500*time.Millisecond {
-		t.Errorf("Executor didn't respect context cancellation quickly enough: took %v", duration)
-	}
-
-	// Verify Task 2 is removed from queue
 	metrics := scheduler.GetMetrics()
-	if metrics.WaitingForSlot > 0 {
-		t.Errorf("Scheduler leaked waiting task: %d still waiting", metrics.WaitingForSlot)
+	if metrics.WaitingForSlot != 0 || metrics.WaitingShards != 0 || metrics.ActiveSlots != 1 || llm.activeCalls.Load() != 1 || atomic.LoadInt32(&llm.callCount) != 1 {
+		t.Errorf("timed-out waiter changed slot ownership: %s; active model calls %d of %d", metrics, llm.activeCalls.Load(), atomic.LoadInt32(&llm.callCount))
+	}
+	releaseHolder()
+	if err := <-holderDone; err != nil {
+		t.Errorf("released holder did not finish normally: %v", err)
+	}
+	if metrics := scheduler.GetMetrics(); metrics.ActiveSlots != 0 || metrics.WaitingForSlot != 0 {
+		t.Errorf("scheduler retained a slot or waiter after both turns ended: %s", metrics)
 	}
 }
 
