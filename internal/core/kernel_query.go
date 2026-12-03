@@ -14,6 +14,8 @@ import (
 
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/ast"
+	"codeberg.org/TauCeti/mangle-go/functional"
+	"codeberg.org/TauCeti/mangle-go/symbols"
 )
 
 // bareDeclIndexCache groups an analyzed program's Decls by predicate symbol
@@ -72,7 +74,8 @@ func loadBareDeclIndex(key weak.Pointer[analysis.ProgramInfo]) (map[string][]ast
 // arguments (e.g., "selected_result(Atom, Priority, Source)" or "next_action(/generate_tool)").
 //
 // Pattern filtering follows Mangle term identity: variables are wildcards and
-// constants match only constants of the same Mangle type and value. A bare
+// constants match only constants of the same Mangle type and value. Ground
+// structured literals use the same typed values as evaluated facts. A bare
 // enumerable external predicate reads its registered provider when attached;
 // other bare queries read the materialized kernel store.
 func (k *RealKernel) Query(predicate string) ([]Fact, error) {
@@ -292,6 +295,7 @@ func parseQueryPatternDetailsContext(ctx context.Context, query string) (parsedQ
 		parsed.predicate = barePredicate(query)
 		atomText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "?"))
 		if atom, err := mangle.ParseAtomContext(ctx, atomText); err == nil {
+			normalizeGroundQueryLiterals(atom.Args)
 			parsed.predicate = atom.Predicate.Symbol
 			parsed.atom = atom
 			parsed.hasPattern = true
@@ -300,6 +304,41 @@ func parseQueryPatternDetailsContext(ctx context.Context, query string) (parsedQ
 		}
 	}
 	return parsed, nil
+}
+
+// The parser represents structured literals as constructor applications, but
+// evaluation stores them as constants. Convert them before the store hashes
+// the query arguments. Keep unsupported expressions as exact pattern terms.
+func normalizeGroundQueryLiterals(args []ast.BaseTerm) {
+	for i, arg := range args {
+		constructor, ok := arg.(ast.ApplyFn)
+		if !ok || !isGroundQueryConstructor(constructor) {
+			continue
+		}
+		if value, err := functional.EvalApplyFn(constructor, nil); err == nil {
+			args[i] = value
+		}
+	}
+}
+
+func isGroundQueryConstructor(constructor ast.ApplyFn) bool {
+	switch constructor.Function.Symbol {
+	case symbols.List.Symbol, symbols.Map.Symbol, symbols.Struct.Symbol, symbols.Pair.Symbol:
+	default:
+		return false
+	}
+	for _, arg := range constructor.Args {
+		switch term := arg.(type) {
+		case ast.Constant:
+		case ast.ApplyFn:
+			if !isGroundQueryConstructor(term) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // atomMatchesQueryPattern filters before converting to Fact. Public Fact
