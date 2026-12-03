@@ -206,3 +206,78 @@ func backupFixtureLinksSameFile(t *testing.T, alias, target string) bool {
 	require.NoError(t, err)
 	return link.Mode()&os.ModeSymlink != 0 && os.SameFile(actual, expected)
 }
+
+func TestBackupCopyThroughDirectoryAliasKeepsRequestedOutputPath(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "physical")
+	require.NoError(t, os.Mkdir(physical, 0o700))
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+	live := filepath.Join(physical, "live.db")
+	writer := openWALTestDB(t, live)
+	_, err := writer.Exec("INSERT INTO t (v) VALUES ('before')")
+	require.NoError(t, err)
+
+	aliasedLive := filepath.Join(alias, "live.db")
+	backup, err := CreateBackup(aliasedLive)
+	require.NoError(t, err)
+	require.Equal(t, alias, filepath.Dir(backup))
+	_, err = writer.Exec("INSERT INTO t (v) VALUES ('after')")
+	require.NoError(t, err)
+	require.NoError(t, RestoreBackup(aliasedLive, backup))
+	require.Equal(t, 1, countRows(t, writer, "t"))
+	require.True(t, backupFixtureLinksSameFile(t, alias, physical))
+}
+
+func TestBackupRefusesSeparateAliasSidecars(t *testing.T) {
+	root := t.TempDir()
+	live := filepath.Join(root, "live.db")
+	writer := openWALTestDB(t, live)
+	_, err := writer.Exec("INSERT INTO t (v) VALUES ('before')")
+	require.NoError(t, err)
+	backup, err := CreateBackup(live)
+	require.NoError(t, err)
+	_, err = writer.Exec("INSERT INTO t (v) VALUES ('after')")
+	require.NoError(t, err)
+
+	alias := filepath.Join(root, "alias.db")
+	if err := os.Symlink(live, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+	sidecar := alias + "-wal"
+	require.NoError(t, os.WriteFile(sidecar, []byte("separate alias sidecar"), 0o600))
+	got, err := CreateBackup(alias)
+	require.Empty(t, got)
+	require.ErrorContains(t, err, "separate sidecar")
+	require.ErrorContains(t, RestoreBackup(alias, backup), "separate sidecar")
+	require.Equal(t, 2, countRows(t, writer, "t"))
+	require.True(t, backupFixtureLinksSameFile(t, alias, live))
+	contents, err := os.ReadFile(sidecar)
+	require.NoError(t, err)
+	require.Equal(t, "separate alias sidecar", string(contents))
+}
+
+func TestBackupDoesNotCreateMissingOrDanglingSource(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing.db")
+	backup, err := CreateBackup(missing)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Empty(t, backup)
+	require.NoFileExists(t, missing)
+
+	alias := filepath.Join(root, "dangling.db")
+	if err := os.Symlink(missing, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+	live := filepath.Join(root, "live.db")
+	openWALTestDB(t, live)
+	backup, err = CreateBackup(live)
+	require.NoError(t, err)
+	require.ErrorIs(t, RestoreBackup(alias, backup), os.ErrNotExist)
+	require.NoFileExists(t, missing)
+	info, err := os.Lstat(alias)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink)
+}

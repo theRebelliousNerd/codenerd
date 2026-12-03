@@ -186,7 +186,26 @@ func restoreSQLiteTransaction(source, destination string) (invalid bool, resultE
 }
 
 func openBackupSQLite(path, mode string) (*sql.DB, error) {
-	dsn, err := sqlitepath.URI(path, "mode="+mode)
+	// SQLite's Windows VFS derives WAL/SHM names from the spelling passed
+	// to open. A file symlink or 8.3 name can otherwise attach a live copy
+	// or restore to different sidecars from the physical database writer.
+	physical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve SQLite database %s: %w", path, err)
+	}
+	info, err := os.Stat(physical)
+	if err != nil {
+		return nil, fmt.Errorf("inspect SQLite database %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("SQLite database is not a regular file: %s", path)
+	}
+	if path != physical {
+		if err := checkAliasSidecars(path, physical); err != nil {
+			return nil, err
+		}
+	}
+	dsn, err := sqlitepath.URI(physical, "mode="+mode)
 	if err != nil {
 		return nil, err
 	}
@@ -239,6 +258,34 @@ func copySQLiteSnapshot(source string, dst *sql.DB) (resultErr error) {
 	})
 	if err != nil {
 		return fmt.Errorf("copy SQLite snapshot: %w", err)
+	}
+	return nil
+}
+
+// A previously opened raw alias may already have independent journals. In
+// that case the physical filename alone cannot account for its committed data.
+func checkAliasSidecars(alias, physical string) error {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		sidecar := alias + suffix
+		aliased, err := os.Stat(sidecar)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect SQLite alias sidecar: %w", err)
+		}
+		resolved, err := os.Stat(physical + suffix)
+		if err == nil && os.SameFile(aliased, resolved) {
+			continue
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect physical SQLite sidecar: %w", err)
+		}
+		// Disappearing sidecars are normal when the last writer closes.
+		if _, err := os.Stat(sidecar); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		return fmt.Errorf("SQLite alias has a separate sidecar: %s", sidecar)
 	}
 	return nil
 }
