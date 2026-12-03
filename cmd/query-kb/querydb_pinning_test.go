@@ -6,9 +6,33 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
+
+func TestSampleRowsPreserveUTF8AtPreviewBoundary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kb.db")
+	db := pinOpenAndSeed(t, path)
+	prefix := strings.Repeat("a", 99)
+	text := prefix + "日本語"
+	if _, err := db.Exec("CREATE TABLE knowledge_atoms (id INTEGER PRIMARY KEY, content TEXT); CREATE TABLE vectors (id INTEGER PRIMARY KEY, content TEXT, metadata TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO knowledge_atoms VALUES (1, ?)", text); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO vectors VALUES (2, ?, '{}')", text); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if status := run([]string{path}, &out); status != 0 || !utf8.Valid(out.Bytes()) || strings.Count(out.String(), prefix+"...") != 2 {
+		t.Fatalf("status %d, sample output %q", status, out.String())
+	}
+}
 
 func pinOpenAndSeed(t *testing.T, path string) *sql.DB {
 	t.Helper()
@@ -105,8 +129,8 @@ func TestQueryDBPinsMissingVectorsBehavior(t *testing.T) {
 	if !strings.Contains(out, "Total knowledge_atoms: 1") {
 		t.Errorf("missing knowledge count\n%s", out)
 	}
-	if !strings.Contains(out, "Error counting vectors") {
-		t.Errorf("missing vectors-count error branch\n%s", out)
+	if !strings.Contains(out, "No vectors table") {
+		t.Errorf("missing explicit optional-vector notice\n%s", out)
 	}
 	if strings.Contains(out, "Vector samples:") {
 		t.Errorf("unexpected vector samples when vectors table missing\n%s", out)

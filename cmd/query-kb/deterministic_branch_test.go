@@ -40,7 +40,7 @@ func (f *deterministicFakeIter) Err() error { return f.errResult }
 
 func TestDeterministicPrintVectorSamplesSuccess(t *testing.T) {
 	var buf bytes.Buffer
-	printVectorSamples(&deterministicFakeIter{total: 2}, &buf)
+	printVectorSamples(&deterministicFakeIter{total: 2}, &queryReport{out: &buf})
 	if buf.Len() == 0 {
 		t.Fatalf("expected output for 2 vector rows, got empty")
 	}
@@ -48,7 +48,7 @@ func TestDeterministicPrintVectorSamplesSuccess(t *testing.T) {
 
 func TestDeterministicPrintVectorSamplesScanErr(t *testing.T) {
 	var buf bytes.Buffer
-	printVectorSamples(&deterministicFakeIter{total: 3, scanErrAt: map[int]bool{2: true}}, &buf)
+	printVectorSamples(&deterministicFakeIter{total: 3, scanErrAt: map[int]bool{2: true}}, &queryReport{out: &buf})
 	out := buf.String()
 	if !strings.Contains(out, "scan boom 2") {
 		t.Fatalf("expected scan error text in output, got %q", out)
@@ -57,7 +57,7 @@ func TestDeterministicPrintVectorSamplesScanErr(t *testing.T) {
 
 func TestDeterministicPrintVectorSamplesIterErr(t *testing.T) {
 	var buf bytes.Buffer
-	printVectorSamples(&deterministicFakeIter{total: 1, errResult: fmt.Errorf("iter boom vectors")}, &buf)
+	printVectorSamples(&deterministicFakeIter{total: 1, errResult: fmt.Errorf("iter boom vectors")}, &queryReport{out: &buf})
 	out := buf.String()
 	if !strings.Contains(out, "iter boom vectors") {
 		t.Fatalf("expected iter error text in output, got %q", out)
@@ -66,7 +66,7 @@ func TestDeterministicPrintVectorSamplesIterErr(t *testing.T) {
 
 func TestDeterministicPrintVectorSamplesEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	printVectorSamples(&deterministicFakeIter{total: 0}, &buf)
+	printVectorSamples(&deterministicFakeIter{total: 0}, &queryReport{out: &buf})
 	if buf.Len() != 0 {
 		t.Fatalf("expected empty output for no rows, got %q", buf.String())
 	}
@@ -74,7 +74,7 @@ func TestDeterministicPrintVectorSamplesEmpty(t *testing.T) {
 
 func TestDeterministicPrintDeepVectorsSuccess(t *testing.T) {
 	var buf bytes.Buffer
-	n := printDeepVectors(&deterministicFakeIter{total: 3}, &buf)
+	n := printDeepVectors(&deterministicFakeIter{total: 3}, &queryReport{out: &buf})
 	if n != 3 {
 		t.Fatalf("expected count 3, got %d", n)
 	}
@@ -85,7 +85,7 @@ func TestDeterministicPrintDeepVectorsSuccess(t *testing.T) {
 
 func TestDeterministicPrintDeepVectorsScanErrSkips(t *testing.T) {
 	var buf bytes.Buffer
-	n := printDeepVectors(&deterministicFakeIter{total: 3, scanErrAt: map[int]bool{2: true}}, &buf)
+	n := printDeepVectors(&deterministicFakeIter{total: 3, scanErrAt: map[int]bool{2: true}}, &queryReport{out: &buf})
 	if n != 2 {
 		t.Fatalf("expected count 2 with one scan failure, got %d", n)
 	}
@@ -96,7 +96,7 @@ func TestDeterministicPrintDeepVectorsScanErrSkips(t *testing.T) {
 
 func TestDeterministicPrintDeepVectorsIterErr(t *testing.T) {
 	var buf bytes.Buffer
-	n := printDeepVectors(&deterministicFakeIter{total: 2, errResult: fmt.Errorf("iter boom deep")}, &buf)
+	n := printDeepVectors(&deterministicFakeIter{total: 2, errResult: fmt.Errorf("iter boom deep")}, &queryReport{out: &buf})
 	if n != 2 {
 		t.Fatalf("expected count 2 despite iter err, got %d", n)
 	}
@@ -107,7 +107,7 @@ func TestDeterministicPrintDeepVectorsIterErr(t *testing.T) {
 
 func TestDeterministicPrintDeepVectorsEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	n := printDeepVectors(&deterministicFakeIter{total: 0}, &buf)
+	n := printDeepVectors(&deterministicFakeIter{total: 0}, &queryReport{out: &buf})
 	if n != 0 {
 		t.Fatalf("expected count 0, got %d", n)
 	}
@@ -115,17 +115,17 @@ func TestDeterministicPrintDeepVectorsEmpty(t *testing.T) {
 
 func TestDeterministicPrintDeepAtomsBranches(t *testing.T) {
 	var ok bytes.Buffer
-	printDeepAtoms(&deterministicFakeIter{total: 1}, &ok)
+	printDeepAtoms(&deterministicFakeIter{total: 1}, &queryReport{out: &ok})
 	if ok.Len() == 0 {
 		t.Fatalf("expected output for 1 atom row")
 	}
 	var scanBuf bytes.Buffer
-	printDeepAtoms(&deterministicFakeIter{total: 2, scanErrAt: map[int]bool{1: true}}, &scanBuf)
+	printDeepAtoms(&deterministicFakeIter{total: 2, scanErrAt: map[int]bool{1: true}}, &queryReport{out: &scanBuf})
 	if !strings.Contains(scanBuf.String(), "scan boom 1") {
 		t.Fatalf("expected scan error text for atoms, got %q", scanBuf.String())
 	}
 	var errBuf bytes.Buffer
-	printDeepAtoms(&deterministicFakeIter{total: 1, errResult: fmt.Errorf("iter boom atoms")}, &errBuf)
+	printDeepAtoms(&deterministicFakeIter{total: 1, errResult: fmt.Errorf("iter boom atoms")}, &queryReport{out: &errBuf})
 	if !strings.Contains(errBuf.String(), "iter boom atoms") {
 		t.Fatalf("expected iter error text for atoms, got %q", errBuf.String())
 	}

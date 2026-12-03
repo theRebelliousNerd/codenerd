@@ -92,7 +92,7 @@ func TestCollectTableNamesScanAndIterErrors(t *testing.T) {
 			}
 		},
 	}
-	tables := collectTableNames(rows, &buf)
+	tables := collectTableNames(rows, &queryReport{out: &buf})
 	out := buf.String()
 	if len(tables) != 2 {
 		t.Fatalf("expected 2 tables after 1 scan failure, got %d (%v)", len(tables), tables)
@@ -109,7 +109,7 @@ func TestCollectTableNamesScanAndIterErrors(t *testing.T) {
 
 	var clean bytes.Buffer
 	cleanRows := &fakeRowIter{remaining: 1}
-	if got := collectTableNames(cleanRows, &clean); len(got) != 1 {
+	if got := collectTableNames(cleanRows, &queryReport{out: &clean}); len(got) != 1 {
 		t.Fatalf("expected 1 table on clean path, got %v", got)
 	}
 	if strings.Contains(clean.String(), "Error scanning table row:") || strings.Contains(clean.String(), "Error iterating tables:") {
@@ -132,7 +132,7 @@ func TestPrintSchemaRowsScanAndIterErrors(t *testing.T) {
 			}
 		},
 	}
-	printSchemaRows(rows, &buf)
+	printSchemaRows(rows, &queryReport{out: &buf})
 	out := buf.String()
 	if !strings.Contains(out, "<scan error:") {
 		t.Fatalf("expected scan error, got %q", out)
@@ -145,7 +145,7 @@ func TestPrintSchemaRowsScanAndIterErrors(t *testing.T) {
 	}
 
 	var clean bytes.Buffer
-	printSchemaRows(&fakeRowIter{}, &clean)
+	printSchemaRows(&fakeRowIter{}, &queryReport{out: &clean})
 	if strings.Contains(clean.String(), "<scan error:") || strings.Contains(clean.String(), "<iteration error:") {
 		t.Fatalf("unexpected error on clean path: %q", clean.String())
 	}
@@ -166,7 +166,7 @@ func TestPrintKnowledgeSamplesScanAndIterErrors(t *testing.T) {
 			}
 		},
 	}
-	printKnowledgeSamples(rows, cols, &buf)
+	printKnowledgeSamples(rows, cols, &queryReport{out: &buf})
 	out := buf.String()
 	if !strings.Contains(out, "Scan error:") {
 		t.Fatalf("expected scan error, got %q", out)
@@ -179,7 +179,7 @@ func TestPrintKnowledgeSamplesScanAndIterErrors(t *testing.T) {
 	}
 
 	var clean bytes.Buffer
-	printKnowledgeSamples(&fakeRowIter{}, cols, &clean)
+	printKnowledgeSamples(&fakeRowIter{}, cols, &queryReport{out: &clean})
 	if strings.Contains(clean.String(), "Scan error:") || strings.Contains(clean.String(), "Error iterating knowledge:") {
 		t.Fatalf("unexpected error on clean path: %q", clean.String())
 	}
@@ -203,7 +203,7 @@ func TestPrintVectorSamplesScanAndIterErrors(t *testing.T) {
 			}
 		},
 	}
-	printVectorSamples(rows, &buf)
+	printVectorSamples(rows, &queryReport{out: &buf})
 	out := buf.String()
 	if !strings.Contains(out, "<scan error:") {
 		t.Fatalf("expected scan error, got %q", out)
@@ -216,7 +216,7 @@ func TestPrintVectorSamplesScanAndIterErrors(t *testing.T) {
 	}
 
 	var clean bytes.Buffer
-	printVectorSamples(&fakeRowIter{}, &clean)
+	printVectorSamples(&fakeRowIter{}, &queryReport{out: &clean})
 	if strings.Contains(clean.String(), "<scan error:") || strings.Contains(clean.String(), "<iteration error:") {
 		t.Fatalf("unexpected error on clean path: %q", clean.String())
 	}
@@ -243,7 +243,7 @@ func TestPrintDeepAtomsScanAndIterErrors(t *testing.T) {
 			}
 		},
 	}
-	printDeepAtoms(rows, &buf)
+	printDeepAtoms(rows, &queryReport{out: &buf})
 	out := buf.String()
 	if !strings.Contains(out, "Error scanning atom row:") {
 		t.Fatalf("expected scan error, got %q", out)
@@ -256,7 +256,7 @@ func TestPrintDeepAtomsScanAndIterErrors(t *testing.T) {
 	}
 
 	var clean bytes.Buffer
-	printDeepAtoms(&fakeRowIter{}, &clean)
+	printDeepAtoms(&fakeRowIter{}, &queryReport{out: &clean})
 	if strings.Contains(clean.String(), "Error scanning atom row:") || strings.Contains(clean.String(), "Error iterating atoms:") {
 		t.Fatalf("unexpected error on clean path: %q", clean.String())
 	}
@@ -280,7 +280,7 @@ func TestPrintDeepVectorsScanAndIterErrors(t *testing.T) {
 			}
 		},
 	}
-	count := printDeepVectors(rows, &buf)
+	count := printDeepVectors(rows, &queryReport{out: &buf})
 	out := buf.String()
 	if count != 1 {
 		t.Fatalf("expected 1 successful vector after 1 scan failure, got %d", count)
@@ -296,7 +296,7 @@ func TestPrintDeepVectorsScanAndIterErrors(t *testing.T) {
 	}
 
 	var clean bytes.Buffer
-	if got := printDeepVectors(&fakeRowIter{}, &clean); got != 0 {
+	if got := printDeepVectors(&fakeRowIter{}, &queryReport{out: &clean}); got != 0 {
 		t.Fatalf("expected 0 on clean empty path, got %d", got)
 	}
 	if strings.Contains(clean.String(), "Error scanning vector row:") || strings.Contains(clean.String(), "Error iterating vectors:") {

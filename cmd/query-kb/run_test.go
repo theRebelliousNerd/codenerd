@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -74,5 +75,151 @@ func TestSampleShardDBsReportsEachDatabaseWhole(t *testing.T) {
 	out.Reset()
 	if code := sampleShardDBs(filepath.Join(dir, "missing"), &out); code != 1 || !strings.Contains(out.String(), "Error reading shards dir") {
 		t.Fatalf("missing dir: code %d, %q", code, out.String())
+	}
+}
+
+func TestRunFailsOnMissingOrPartialInputAndPreservesOtherShards(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "never-created.db")
+	for _, args := range [][]string{{missing}, {missing, "--deep"}, {missing, "--atoms"}, {missing, "--vectors"}} {
+		var out bytes.Buffer
+		if run(args, &out) != 1 {
+			t.Fatalf("missing input accepted: %v: %s", args, out.String())
+		}
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Fatalf("diagnostic created %s: %v", missing, err)
+		}
+	}
+	bad := filepath.Join(dir, "a.db")
+	if err := os.WriteFile(bad, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	good := filepath.Join(dir, "b.db")
+	deterministicMakeKB(t, good, true, true)
+	if err := os.Mkdir(filepath.Join(dir, "skip.db"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := sampleShardDBs(dir, &out); code != 1 {
+		t.Fatalf("incomplete samples returned %d", code)
+	}
+	badHeader, goodHeader := strings.Index(out.String(), "=== a.db ==="), strings.Index(out.String(), "=== b.db ===")
+	if badHeader < 0 || goodHeader <= badHeader || !strings.Contains(out.String()[goodHeader:], "concept-alpha") || strings.Contains(out.String(), "skip.db") {
+		t.Fatalf("expected corrupt shard then complete healthy shard: %s", out.String())
+	}
+	db := pinOpenAndSeed(t, good)
+	if _, err := db.Exec("UPDATE knowledge_atoms SET confidence = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{good, "--deep"}, &out); code != 1 || !strings.Contains(out.String(), "Error scanning atom") || !strings.Contains(out.String(), "META: meta-alpha") {
+		t.Fatalf("partial report: code %d: %s", code, out.String())
+	}
+}
+
+func TestDeepVectorPreviewCountsAllOmittedRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kb.db")
+	db := pinOpenAndSeed(t, path)
+	if _, err := db.Exec("CREATE TABLE vectors (id INTEGER PRIMARY KEY,content TEXT,metadata TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<73) INSERT INTO vectors SELECT i,printf('vector-%d',i),'{}' FROM n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run([]string{path, "--vectors"}, &out); code != 0 || !strings.Contains(out.String(), "23 more vectors") || !strings.Contains(out.String(), "Total vectors: 73") || strings.Contains(out.String(), "vector-51") {
+		t.Fatalf("preview: code %d: %s", code, out.String())
+	}
+	db = deterministicOpenSQLite(t, path)
+	if _, err := db.Exec("UPDATE vectors SET content=NULL WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{path, "--vectors"}, &out); code != 1 || !strings.Contains(out.String(), "23 more vectors beyond the preview (displayed 49 of the first 50)") {
+		t.Fatalf("partial preview: code %d: %s", code, out.String())
+	}
+}
+
+func TestRunReadsLiteralDatabaseFilename(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "seed.db")
+	deterministicMakeKB(t, plain, true, true)
+	name := "café # %25 +.db"
+	if runtime.GOOS != "windows" {
+		name = "f?mode=rwc#" + name
+	}
+	target := filepath.Join(dir, name)
+	if err := os.Rename(plain, target); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, filename := range []string{target, name} {
+		for _, args := range [][]string{{filename}, {filename, "--deep"}} {
+			var out bytes.Buffer
+			if code := run(args, &out); code != 0 || !strings.Contains(out.String(), "concept-alpha") {
+				t.Fatalf("%v: exit %d, wrong database:\n%s", args, code, out.String())
+			}
+		}
+	}
+	db, err := openQueryDB(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DELETE FROM knowledge_atoms"); err == nil {
+		t.Error("diagnostic connection accepted a write")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name {
+		t.Fatalf("unexpected directory entries after diagnostics: %v", entries)
+	}
+}
+
+type updateAfterReportLine struct {
+	bytes.Buffer
+	after func()
+}
+
+func (w *updateAfterReportLine) Write(p []byte) (int, error) {
+	if w.after != nil && bytes.Contains(p, []byte("[1] alpha")) {
+		after := w.after
+		w.after = nil
+		after()
+	}
+	return w.Buffer.Write(p)
+}
+
+func TestDeepVectorPreviewAndCountUseOneSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kb.db")
+	deterministicMakeKB(t, path, true, true)
+	writer := deterministicOpenSQLite(t, path)
+	if _, err := writer.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		t.Fatal(err)
+	}
+	out := &updateAfterReportLine{after: func() {
+		if _, err := writer.Exec("WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<73) INSERT INTO vectors SELECT i, 'later', '{}' FROM n"); err != nil {
+			t.Fatalf("commit concurrent revision: %v", err)
+		}
+	}}
+	if code := run([]string{path, "--vectors"}, out); code != 0 || out.after != nil || strings.Contains(out.String(), "73") {
+		t.Fatalf("expected only the initial revision in preview and total: code %d, %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{path, "--vectors"}, out); code != 0 || !strings.Contains(out.String(), "Total vectors: 73") {
+		t.Fatalf("expected later read to observe new revision: code %d, %s", code, out.String())
 	}
 }

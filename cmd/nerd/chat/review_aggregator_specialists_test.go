@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,57 @@ func TestLoadAndQueryKnowledgeBase_ReturnsMatchingAtoms(t *testing.T) {
 	}
 	if !strings.Contains(knowledge, "handler conventions") {
 		t.Errorf("knowledge base was not consulted, got: %q", knowledge)
+	}
+}
+
+func TestLoadAndQueryKnowledgeBaseReadsLiteralPath(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	plain := filepath.Join(dir, "kb.db")
+	db, err := sql.Open("sqlite3", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := db.Exec(`CREATE TABLE knowledge_atoms (
+		id INTEGER PRIMARY KEY, concept TEXT, content TEXT, confidence REAL, created_at TIMESTAMP);
+		INSERT INTO knowledge_atoms (concept, content, confidence) VALUES ('handler rule', 'handler proof', 1)`)
+	closeErr := db.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("seed KB: exec %v, close %v", writeErr, closeErr)
+	}
+	name := "café # %25 +.db"
+	if runtime.GOOS != "windows" {
+		name = "f?mode=rwc#" + name
+	}
+	path := filepath.Join(dir, name)
+	if err := os.Rename(plain, path); err != nil {
+		t.Fatal(err)
+	}
+	knowledge, err := loadAndQueryKnowledgeBase(t.Context(), path, []string{"handler.go"})
+	if err != nil || !strings.Contains(knowledge, "handler proof") {
+		t.Fatalf("wrong knowledge for literal path: %q, %v", knowledge, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != name {
+		t.Fatalf("diagnostic changed source directory: %v, %v", entries, err)
+	}
+}
+
+func TestLoadAndQueryKnowledgeBaseReportsReadFailures(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, tc := range []struct{ path, text string }{
+		{filepath.Join(dir, "bad\x00.db"), "stat knowledge base"},
+		{filepath.Join(dir, "corrupt.db"), "query knowledge base"},
+	} {
+		if tc.text == "query knowledge base" {
+			if err := os.WriteFile(tc.path, []byte("not a database"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if knowledge, err := loadAndQueryKnowledgeBase(t.Context(), tc.path, []string{"handler.go"}); knowledge != "" || err == nil || !strings.Contains(err.Error(), tc.text) {
+			t.Errorf("read failure for %q: got knowledge %q, error %v, want %q", tc.path, knowledge, err, tc.text)
+		}
 	}
 }
 

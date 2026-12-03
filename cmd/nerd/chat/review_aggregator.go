@@ -4,7 +4,6 @@ package chat
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"codenerd/internal/config"
 	"codenerd/internal/experts"
 	"codenerd/internal/logging"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 	"codenerd/internal/store"
 	wscope "codenerd/internal/workspace"
@@ -147,10 +147,8 @@ const specialistKnowledgeAtomLimit = 5
 // reads a shared handle, tolerates a missing table and honours cancellation —
 // so this opens the agent DB and queries it with the review's file names.
 //
-// A missing or unreadable KB is not an error: the caller logs a warning and
-// spawns the specialist anyway, which is the right behaviour for an agent that
-// has never been fed documents. A query that fails IS returned, so a corrupt DB
-// is visible rather than indistinguishable from an empty one.
+// A specialist without an ingested database has no local knowledge yet.
+// Filesystem and query failures are returned so the caller can report them.
 func loadAndQueryKnowledgeBase(ctx context.Context, kbPath string, files []string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -159,25 +157,22 @@ func loadAndQueryKnowledgeBase(ctx context.Context, kbPath string, files []strin
 		return "", nil
 	}
 	if _, err := os.Stat(kbPath); err != nil {
-		// sql.Open would create an empty database here; a specialist with no
-		// ingested documents should leave no file behind.
-		logging.Shards("loadAndQueryKnowledgeBase: no knowledge base at %s", kbPath)
-		return "", nil
+		if os.IsNotExist(err) {
+			logging.Shards("loadAndQueryKnowledgeBase: no knowledge base at %s", kbPath)
+			return "", nil
+		}
+		return "", fmt.Errorf("stat knowledge base %s: %w", kbPath, err)
 	}
 
-	// Plain path, as every other sqlite3 caller in this repo uses: the driver
-	// strips a "?mode=ro" suffix for non-URI DSNs and opens READWRITE|CREATE
-	// anyway, and file: URI form does not survive a Windows path. The handle
-	// below only ever runs SELECTs.
-	db, err := sql.Open("sqlite3", kbPath)
+	dsn, err := sqlitepath.URI(kbPath, "mode=ro")
+	if err != nil {
+		return "", fmt.Errorf("resolve knowledge base %s: %w", kbPath, err)
+	}
+	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileReadOnly)
 	if err != nil {
 		return "", fmt.Errorf("open knowledge base %s: %w", kbPath, err)
 	}
 	defer db.Close()
-	// Short-lived, read-mostly open against an agent DB another process may be
-	// ingesting into; ProfileQuery keeps the WAL pragmas so a concurrent writer
-	// does not block this read.
-	sqlpragmas.ApplyDefaultPragmas(db, sqlpragmas.ProfileQuery)
 
 	atoms, err := store.SearchKnowledgeAtomsLexicalDB(ctx, db, knowledgeQueryForFiles(files), specialistKnowledgeAtomLimit)
 	if err != nil {

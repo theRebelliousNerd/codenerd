@@ -44,13 +44,11 @@ var unpragmaedOpens = map[string]string{}
 //
 // TODO.md P1 says new mid-layer packages should prefer the sqlpragmas import so
 // they do not pick up a dependency on internal/store (which is what forced this
-// leaf to exist). "Prefer" is unenforceable prose, so it is a pin: these four
-// predate the leaf, and a fifth entry fails until it either imports sqlpragmas
-// or justifies itself here.
+// leaf to exist). This list pins the remaining uses of the store facade. A
+// new caller must import sqlpragmas directly or justify itself here.
 // internal/store itself is absent by construction: its own opens call the
 // unqualified re-exported name, so they never read as a façade call.
 var storeFacadeCallers = map[string]string{
-	"cmd/query-kb":                       "CLI already imports store for the query helpers it exists to run",
 	"cmd/tools/prompt_builder":           "builder already imports store for schema constants",
 	"cmd/tools/predicate_corpus_builder": "builder already imports store for schema constants",
 }

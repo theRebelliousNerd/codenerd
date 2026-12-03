@@ -9,13 +9,13 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
-	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"codenerd/internal/kbfill"
 	"codenerd/internal/knowledge"
+	"codenerd/internal/sqlitepath"
 	"codenerd/internal/sqlpragmas"
 
 	"github.com/spf13/cobra"
@@ -66,17 +66,11 @@ func auditShardKBs(ctx context.Context, workspace string) (map[string]kbReport, 
 	}
 	out := make(map[string]kbReport, len(paths))
 	for _, path := range paths {
-		absolute, err := filepath.Abs(path)
+		dsn, err := sqlitepath.URI(path, "mode=ro")
 		if err != nil {
 			return nil, fmt.Errorf("resolve knowledge database %s: %w", path, err)
 		}
-		uriPath := filepath.ToSlash(absolute)
-		if !strings.HasPrefix(uriPath, "/") {
-			uriPath = "/" + uriPath // SQLite file URIs use /C:/... for drive paths.
-		}
-		// Keep literal path characters out of the URI's query options.
-		uri := url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}
-		db, err := sqlpragmas.OpenWithPragmas("sqlite3", uri.String(), sqlpragmas.ProfileReadOnly)
+		db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileReadOnly)
 		if err != nil {
 			return nil, fmt.Errorf("open %s: %w", path, err)
 		}
