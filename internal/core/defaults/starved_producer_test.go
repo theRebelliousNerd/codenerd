@@ -5,8 +5,7 @@ import "testing"
 // goProduces decides whether Go naming a predicate is evidence that anything
 // fills it. The interesting case is an external-predicate registration, which
 // reaches the engine only when the corpus Decl carries external():
-// kernel_eval.go builds the callback map and then keeps only the entries whose
-// decl.IsExternal() is true, discarding the rest silently.
+// the kernel builds callbacks for entries whose decl.IsExternal() is true.
 //
 // The case that forced this: a dogfood run registered four handlers
 // (target_is_large and friends) against plain Decls. The handlers could never
@@ -89,23 +88,14 @@ func TestGoProduces(t *testing.T) {
 func TestExternalDeclsExistInCorpus(t *testing.T) {
 	root := repoRootFrom(t, mustGetwd(t))
 	_, _, _, externalDecl := mangleCorpus(t, root+"/internal/core/defaults")
-	_, registered, _ := goStringLiterals(t, root)
-
-	if len(registered) == 0 {
-		t.Fatal("no mkPred registrations found — the registration regex broke and every external would read as inert")
-	}
+	registered := goExternalRegistrations(t, root)
 	if len(externalDecl) == 0 {
 		t.Fatal("no external() Decl found in the corpus — either the descriptor changed spelling or the external mechanism is gone")
 	}
 
-	var matched int
 	for pred := range registered {
-		if _, ok := externalDecl[pred]; ok {
-			matched++
+		if _, ok := externalDecl[pred]; !ok {
+			t.Errorf("registered predicate %q has no external() declaration in the corpus", pred)
 		}
-	}
-	if matched == 0 {
-		t.Errorf("none of the %d registered predicates has an external() Decl; "+
-			"every external handler in this build is unreachable", len(registered))
 	}
 }

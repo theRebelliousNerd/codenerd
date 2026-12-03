@@ -1,10 +1,14 @@
 package defaults
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -60,9 +64,6 @@ var (
 	// A gate that can be satisfied by a string literal teaches writing string
 	// literals.
 	starvedAssertStringRe = regexp.MustCompile(`"([a-z_][a-zA-Z0-9_]*)\(`)
-	// An external-predicate registration, which is production only when the
-	// corpus also declares the predicate external(). See goStringLiterals.
-	starvedRegRe = regexp.MustCompile(`mkPred\(\s*"([a-z_][a-zA-Z0-9_]*)"`)
 	// statementSplit ends a Mangle statement at a '.' that closes a line.
 	statementSplit = regexp.MustCompile(`\.\s*(?:\n|$)`)
 )
@@ -149,12 +150,10 @@ func mangleCorpus(t *testing.T, corpusDir string) (declared map[string]string, p
 // bug that is not there.
 //
 // There is one case where that is not over-approximation but a wrong answer, so
-// the pieces needed to judge it are returned too. `mkPred("p", ...)` in
-// BuildExternalPredicates registers a handler for p, and RealKernel keeps that
-// registration only when the corpus declares p with an external() descriptor --
-// kernel_eval.go filters the callback map by decl.IsExternal() and drops the
-// rest without a word. Against a plain Decl the handler never runs, yet the
-// registration and the handler body both put p's name in a Go string.
+// the pieces needed to judge it are returned too. The external predicate table
+// names providers that RealKernel binds only for declarations with external().
+// Against a plain Decl the handler never runs, yet the registration and the
+// handler body both put p's name in a Go string.
 //
 // Measured 2026-09-20: a dogfood run added four such registrations
 // (target_is_large, target_is_complex, target_word_count,
@@ -162,14 +161,14 @@ func mangleCorpus(t *testing.T, corpusDir string) (declared map[string]string, p
 // all four as "no longer starved". Nothing had changed -- the rules they feed
 // still derive nothing, and the run's own verdict was /unverified.
 //
-// So `registered` is every mkPred name and `asserts` is every real kernel
+// So `registered` is every provider name and `asserts` is every real kernel
 // assert (the same boundary-anchored literal the undeclared gate counts). A
 // predicate with a live production route -- a rule head, an Assert, or an
 // external() Decl -- is produced; an inert registration is not.
 func goStringLiterals(t *testing.T, root string) (all, registered, asserts map[string]struct{}) {
 	t.Helper()
 	out := make(map[string]struct{}, 4096)
-	registered = make(map[string]struct{})
+	registered = goExternalRegistrations(t, root)
 	asserts = make(map[string]struct{})
 	for _, sub := range []string{"internal", "cmd"} {
 		err := filepath.WalkDir(filepath.Join(root, sub), func(path string, d os.DirEntry, err error) error {
@@ -197,9 +196,6 @@ func goStringLiterals(t *testing.T, root string) (all, registered, asserts map[s
 				out[m[1]] = struct{}{}
 				asserts[m[1]] = struct{}{}
 			}
-			for _, m := range starvedRegRe.FindAllStringSubmatch(src, -1) {
-				registered[m[1]] = struct{}{}
-			}
 			// undeclaredAssertRe is the sibling gate's literal for a real
 			// kernel assert, shared so the two gates agree on what writing a
 			// fact looks like.
@@ -213,6 +209,46 @@ func goStringLiterals(t *testing.T, root string) (all, registered, asserts map[s
 		}
 	}
 	return out, registered, asserts
+}
+
+// Read the actual registration keys without importing core, which embeds this
+// package. Mentions elsewhere in the file are not provider registrations.
+func goExternalRegistrations(t *testing.T, root string) map[string]struct{} {
+	t.Helper()
+	path := filepath.Join(root, "internal", "core", "external_predicates.go")
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse external predicate registrations: %v", err)
+	}
+	var registrations *ast.CompositeLit
+	ast.Inspect(file, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if ok && len(spec.Names) == 1 && spec.Names[0].Name == "externalPredicateRegistrations" && len(spec.Values) == 1 {
+			registrations, _ = spec.Values[0].(*ast.CompositeLit)
+			return false
+		}
+		return true
+	})
+	if registrations == nil || len(registrations.Elts) == 0 {
+		t.Fatal("no external predicate registrations found in the production table")
+	}
+	names := make(map[string]struct{}, len(registrations.Elts))
+	for _, element := range registrations.Elts {
+		entry, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			t.Fatal("expected a keyed external predicate registration")
+		}
+		key, ok := entry.Key.(*ast.BasicLit)
+		if !ok || key.Kind != token.STRING {
+			t.Fatal("expected a literal external predicate name")
+		}
+		name, err := strconv.Unquote(key.Value)
+		if err != nil {
+			t.Fatalf("invalid external predicate name %s: %v", key.Value, err)
+		}
+		names[name] = struct{}{}
+	}
+	return names
 }
 
 // isShardManifest reports the shard predicate manifest: a routing table.

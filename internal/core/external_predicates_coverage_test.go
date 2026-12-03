@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
@@ -153,6 +154,34 @@ func TestVirtualStoreBuildsOnlyCurrentExternalDeclarations(t *testing.T) {
 	}
 	if got := vs.buildExternalPredicates(map[ast.PredicateSym]*ast.Decl{}); len(got) != 0 {
 		t.Fatalf("empty current program produced %+v", got)
+	}
+}
+
+func TestExternalPredicateModesMatchLoadedCorpus(t *testing.T) {
+	k := setupMockKernel(t)
+	callbacks := NewVirtualStore(nil).BuildExternalPredicates()
+	for pred, callback := range callbacks {
+		decl := k.programInfo.Decls[pred]
+		if decl == nil || !decl.IsExternal() {
+			t.Errorf("no loaded external declaration for %s", pred)
+			continue
+		}
+		mode := callback.(*virtualExternalPredicate).mode
+		want := make(ast.Mode, len(mode))
+		for i := range want {
+			switch mode[i : i+1] {
+			case ast.InputString:
+				want[i] = ast.ArgModeInput
+			case ast.OutputString:
+				want[i] = ast.ArgModeOutput
+			default:
+				t.Fatalf("unsupported registered mode %q for %s", mode, pred)
+			}
+		}
+		modes := decl.Modes()
+		if !slices.ContainsFunc(modes, func(got ast.Mode) bool { return slices.Equal(got, want) }) {
+			t.Errorf("registered mode %q for %s does not match loaded modes %v", mode, pred, modes)
+		}
 	}
 }
 
