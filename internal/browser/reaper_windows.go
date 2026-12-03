@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode"
 	"unsafe"
 
 	"codenerd/internal/config"
@@ -30,23 +31,65 @@ func newProcessQuerier(policy config.BrowserReaperConfig) ProcessQuerier {
 	return &windowsProcessQuerier{policy: policy}
 }
 
+// Send fixed code on stdin so Windows PowerShell does not have to interpret
+// nested script quotes from its native command line. Emit an explicit array
+// even when CIM found no Chrome processes, and no process data on failure.
+const chromeProcessQueryScript = `$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+try {
+    $filter = "Name = 'chrome.exe' or Name = 'chromium.exe' or Name = 'chrome-headless-shell.exe'"
+    $processes = @(Get-CimInstance -ClassName Win32_Process -Filter $filter | Select-Object ProcessId, ParentProcessId, CommandLine)
+    [Console]::WriteLine((ConvertTo-Json -InputObject $processes -Compress))
+    exit 0
+} catch {
+    [Console]::Error.WriteLine($_.FullyQualifiedErrorId)
+    exit 1
+}
+
+`
+
 func (q *windowsProcessQuerier) QueryChromeProcesses(ctx context.Context) ([]ProcessInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, q.policy.Timeout())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-		`$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); @(Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' or Name = 'chromium.exe' or Name = 'chrome-headless-shell.exe'" | Select-Object ProcessId,ParentProcessId,CommandLine) | ConvertTo-Json -Compress`)
+	systemDir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, fmt.Errorf("locate Windows PowerShell for Chrome process inspection: %w", err)
+	}
+	exe := filepath.Join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe")
+	cmd := exec.CommandContext(ctx, exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-Command", "-")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Stdin = strings.NewReader(chromeProcessQueryScript)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("inspect Chrome process command lines: %w", err)
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if detail := chromeProcessQueryErrorDetail(exitErr.Stderr); detail != "" {
+				err = fmt.Errorf("%w (%s)", err, detail)
+			}
+		}
+		return nil, fmt.Errorf("inspect Chrome process command lines: %w", errors.Join(err, ctx.Err()))
 	}
 	return decodeChromeProcesses(out)
+}
+
+func chromeProcessQueryErrorDetail(stderr []byte) string {
+	const maxBytes = 1024
+	if len(stderr) > maxBytes {
+		stderr = stderr[:maxBytes]
+	}
+	detail := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(string(stderr), ""))
+	return strings.Join(strings.Fields(detail), " ")
 }
 
 func decodeChromeProcesses(out []byte) ([]ProcessInfo, error) {
 	out = bytes.TrimSpace(bytes.TrimPrefix(out, []byte{0xef, 0xbb, 0xbf}))
 	if len(out) == 0 || bytes.Equal(out, []byte("null")) {
-		return nil, nil
+		return nil, fmt.Errorf("Windows PowerShell returned no Chrome process snapshot")
 	}
 	var processes []ProcessInfo
 	if out[0] == '[' {
