@@ -69,17 +69,21 @@ func TestWindowsChromeTreeOpenDenialRequiresFreshAbsence(t *testing.T) {
 	}
 	const deniedPID = 1 << 30 // Synthetic, intercepted before any Windows open.
 	snapshotErr := errors.New("injected incomplete process snapshot")
+	self := ProcessInfo{PID: os.Getpid()}
 	for _, tc := range []struct {
-		name         string
-		after        []ProcessInfo
-		snapshotErr  error
-		openErr      error
-		wantErr      error
-		wantSnapshot bool
+		name           string
+		after          []ProcessInfo
+		snapshotErr    error
+		openErr        error
+		wantErr        error
+		wantIncomplete bool
+		wantSnapshot   bool
 	}{
-		{name: "absent", openErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
-		{name: "present", after: []ProcessInfo{{PID: deniedPID}}, openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
-		{name: "reused under other parent", after: []ProcessInfo{{PID: deniedPID, PPID: 31337}}, openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
+		{name: "absent", after: []ProcessInfo{self}, openErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
+		{name: "present", after: []ProcessInfo{self, {PID: deniedPID}}, openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
+		{name: "reused under other parent", after: []ProcessInfo{self, {PID: deniedPID, PPID: 31337}}, openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
+		{name: "empty snapshot", openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantIncomplete: true, wantSnapshot: true},
+		{name: "snapshot without current PID", after: []ProcessInfo{{PID: 1}}, openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantIncomplete: true, wantSnapshot: true},
 		{name: "unreadable", snapshotErr: snapshotErr, openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
 		{name: "partial", after: []ProcessInfo{{PID: 31337}}, snapshotErr: snapshotErr, openErr: windows.ERROR_ACCESS_DENIED, wantErr: windows.ERROR_ACCESS_DENIED, wantSnapshot: true},
 		{name: "unrelated open error", openErr: windows.ERROR_INVALID_HANDLE, wantErr: windows.ERROR_INVALID_HANDLE},
@@ -124,6 +128,9 @@ func TestWindowsChromeTreeOpenDenialRequiresFreshAbsence(t *testing.T) {
 			err = q.KillProcessTree(root)
 			if !errors.Is(err, tc.wantErr) || tc.snapshotErr != nil && !errors.Is(err, tc.snapshotErr) {
 				t.Fatalf("kill result = %v, want %v and snapshot error %v", err, tc.wantErr, tc.snapshotErr)
+			}
+			if tc.wantIncomplete && (err == nil || !strings.Contains(err.Error(), "snapshot omits the current process")) {
+				t.Fatalf("incomplete snapshot lost its diagnostic: %v", err)
 			}
 			wantSnapshots := 1
 			if tc.wantSnapshot {

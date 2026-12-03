@@ -142,6 +142,9 @@ func windowsProcessTable() ([]ProcessInfo, error) {
 	var entry windows.ProcessEntry32
 	entry.Size = uint32(unsafe.Sizeof(entry))
 	err = windows.Process32First(snapshot, &entry)
+	if err != nil {
+		return nil, fmt.Errorf("read first Windows process: %w", err)
+	}
 	var processes []ProcessInfo
 	for err == nil {
 		processes = append(processes, ProcessInfo{PID: int(entry.ProcessID), PPID: int(entry.ParentProcessID)})
@@ -154,7 +157,8 @@ func windowsProcessTable() ([]ProcessInfo, error) {
 }
 
 func (q *windowsProcessQuerier) KillProcessTree(pid int) (result error) {
-	if pid <= 1 || pid == os.Getpid() {
+	self := os.Getpid()
+	if pid <= 1 || pid == self {
 		return fmt.Errorf("safety refusal: invalid process tree root %d", pid)
 	}
 	processes, err := q.processTable()
@@ -179,7 +183,7 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) (result error) {
 		}
 	}()
 	for _, child := range pids {
-		if child <= 1 || child == os.Getpid() {
+		if child <= 1 || child == self {
 			return fmt.Errorf("safety refusal: protected PID in Chrome tree")
 		}
 		handle, openErr := q.openProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(child))
@@ -190,9 +194,12 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) (result error) {
 			// Without a retained process handle, only absence from a complete,
 			// fresh snapshot proves there is no process left at this PID.
 			current, snapshotErr := q.processTable()
-			if snapshotErr != nil {
+			switch {
+			case snapshotErr != nil:
 				openErr = errors.Join(openErr, fmt.Errorf("verify process absence after access denial: %w", snapshotErr))
-			} else if !slices.ContainsFunc(current, func(process ProcessInfo) bool { return process.PID == child }) {
+			case !slices.ContainsFunc(current, func(process ProcessInfo) bool { return process.PID == self }):
+				openErr = errors.Join(openErr, errors.New("fresh Windows process snapshot omits the current process"))
+			case !slices.ContainsFunc(current, func(process ProcessInfo) bool { return process.PID == child }):
 				continue
 			}
 		}
