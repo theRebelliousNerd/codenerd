@@ -28,7 +28,7 @@ import (
 //
 // Cleanup unregisters, so tests are isolated from each other and repeatable
 // within a process.
-func registerTestTool(t *testing.T, tool *tools.Tool) {
+func registerTestTool(t testing.TB, tool *tools.Tool) {
 	t.Helper()
 
 	if tool == nil {

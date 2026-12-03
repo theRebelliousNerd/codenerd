@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"codenerd/internal/jit/config"
@@ -135,10 +136,13 @@ func TestToolExplorationCutoff_ShortTurnKeepsHalfForFinal(t *testing.T) {
 // a verdict immediately. This reproduces the live `nerd review` failure without
 // making a test wait 12 or 25 minutes.
 type deadlineToolLoopClient struct {
-	toolName              string
-	ordinaryFollowups     atomic.Int32
-	finalFollowups        atomic.Int32
-	remainingAtFinalNanos atomic.Int64
+	toolName            string
+	ordinaryFollowups   atomic.Int32
+	finalFollowups      atomic.Int32
+	explorationDeadline time.Time
+	explorationErr      error
+	finalDeadline       time.Time
+	finalStarted        time.Time
 }
 
 func (c *deadlineToolLoopClient) Complete(context.Context, string) (string, error) {
@@ -183,52 +187,55 @@ func (c *deadlineToolLoopClient) CompleteWithToolResults(
 	}
 	if len(availableTools) > 0 {
 		c.ordinaryFollowups.Add(1)
+		c.explorationDeadline, _ = ctx.Deadline()
 		<-ctx.Done()
-		return nil, ctx.Err()
+		c.explorationErr = ctx.Err()
+		return nil, c.explorationErr
 	}
 	c.finalFollowups.Add(1)
-	if deadline, ok := ctx.Deadline(); ok {
-		c.remainingAtFinalNanos.Store(int64(time.Until(deadline)))
+	c.finalDeadline, _ = ctx.Deadline()
+	c.finalStarted = time.Now()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return &types.LLMToolResponse{Text: "deadline-safe verdict", StopReason: "end_turn"}, nil
 }
 
-func TestRunToolLoop_ReservesTimeForFinalVerdict(t *testing.T) {
-	const toolName = "deadline_reserve_probe"
-	var executions atomic.Int32
+const (
+	deadlineProbeTool    = "deadline_reserve_probe"
+	deadlineProbeReserve = time.Second
+)
+
+func registerDeadlineProbeTool(t testing.TB) *atomic.Int32 {
+	t.Helper()
+	executions := new(atomic.Int32)
 	registerTestTool(t, &tools.Tool{
 		Effect:   tools.EffectRead,
-		Name:     toolName,
+		Name:     deadlineProbeTool,
 		Category: tools.CategoryGeneral,
 		Execute: func(context.Context, map[string]any) (string, error) {
 			executions.Add(1)
 			return "probe evidence", nil
 		},
 	})
+	return executions
+}
 
-	client := &deadlineToolLoopClient{toolName: toolName}
+func runDeadlineToolLoopProbe(t testing.TB, workspace string) (*deadlineToolLoopClient, time.Time) {
+	t.Helper()
+	client := &deadlineToolLoopClient{toolName: deadlineProbeTool}
 	executor := NewExecutor(
 		nil, &MockVirtualStore{}, client, &MockJITCompiler{}, &MockConfigFactory{}, &MockTransducer{})
 	executor.config.EnableSafetyGate = false
-	// No count bounds the loop; the wall clock is the user's constraint and
-	// is the only reason this turn ends. The loop still runs under the working
-	// policy, which needs a declared workspace to build its working set in.
-	executor.config.WorkspaceRoot = t.TempDir()
+	executor.config.WorkspaceRoot = workspace
 	executor.config.ToolTimeout = time.Second
-	// The reserve pays for the harness's own work on the final request as
-	// well as the model's call: compiling the working context is a Mangle
-	// evaluation, about 20ms on a quiet machine and up to about 300ms with
-	// every hardware thread busy. At a 350ms turn and a 120ms reserve that
-	// work alone could spend the reserve -- the test failed 40 of 40 runs
-	// beside 32 busy loops (2026-09-19) while production reserves five
-	// minutes. The numbers here are large beside that work, so what the test
-	// measures is the reservation, not the machine.
-	executor.config.FinalAnswerReserve = time.Second
+	executor.config.FinalAnswerReserve = deadlineProbeReserve
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
+	turnDeadline, _ := ctx.Deadline()
 	result := &ExecutionResult{Intent: perception.Intent{Verb: "/review", Category: "/query"}}
-	cfg := &config.EffectiveAgentRuntimeConfig{AllowedTools: []string{toolName}}
+	cfg := &config.EffectiveAgentRuntimeConfig{AllowedTools: []string{deadlineProbeTool}}
 
 	response, _, err := executor.runToolLoop(ctx, "system", "review this", cfg, nil, result)
 	if err != nil {
@@ -237,18 +244,55 @@ func TestRunToolLoop_ReservesTimeForFinalVerdict(t *testing.T) {
 	if response == nil || response.Text != "deadline-safe verdict" {
 		t.Fatalf("response = %#v, want deadline-safe verdict", response)
 	}
-	if got := executions.Load(); got != 1 {
-		t.Fatalf("tool executions = %d, want 1; deadline finalization must not replay side effects", got)
-	}
 	if got := client.ordinaryFollowups.Load(); got != 1 {
 		t.Fatalf("ordinary follow-ups = %d, want 1", got)
 	}
 	if got := client.finalFollowups.Load(); got != 1 {
 		t.Fatalf("final follow-ups = %d, want 1", got)
 	}
-	remaining := time.Duration(client.remainingAtFinalNanos.Load())
-	t.Logf("final call started with %v of the %v reserve remaining", remaining.Round(time.Millisecond), executor.config.FinalAnswerReserve)
-	if remaining < 500*time.Millisecond {
-		t.Fatalf("final call started with only %v remaining; reserve was consumed by exploration", remaining)
+	return client, turnDeadline
+}
+
+func TestRunToolLoop_ReservesTimeForFinalVerdict(t *testing.T) {
+	executions := registerDeadlineProbeTool(t)
+
+	// The provider waits for the real exploration context timer. A virtual
+	// clock makes the handoff independent of time spent preparing requests.
+	synctest.Test(t, func(t *testing.T) {
+		client, turnDeadline := runDeadlineToolLoopProbe(t, t.TempDir())
+		explorationDeadline := turnDeadline.Add(-deadlineProbeReserve)
+		if got := executions.Load(); got != 1 {
+			t.Fatalf("tool executions = %d, want 1; deadline finalization must not replay side effects", got)
+		}
+		if !client.explorationDeadline.Equal(explorationDeadline) || !errors.Is(client.explorationErr, context.DeadlineExceeded) {
+			t.Fatalf("exploration deadline/error = %v / %v, want %v / deadline exceeded", client.explorationDeadline, client.explorationErr, explorationDeadline)
+		}
+		if !client.finalDeadline.Equal(turnDeadline) {
+			t.Fatalf("final deadline = %v, want original turn deadline %v", client.finalDeadline, turnDeadline)
+		}
+		if got := turnDeadline.Sub(client.finalStarted); got != deadlineProbeReserve {
+			t.Fatalf("final call started with %v remaining on the test clock, want %v", got, deadlineProbeReserve)
+		}
+	})
+}
+
+// BenchmarkRunToolLoop_FinalVerdictHandoff measures the real time from the
+// exploration deadline to provider entry, including timer wake-up and final
+// request preparation. Use -benchtime=1x to sample one turn per run.
+func BenchmarkRunToolLoop_FinalVerdictHandoff(b *testing.B) {
+	executions := registerDeadlineProbeTool(b)
+	workspace := b.TempDir()
+	var handoff time.Duration
+	for b.Loop() {
+		client, _ := runDeadlineToolLoopProbe(b, workspace)
+		if client.explorationDeadline.IsZero() || !errors.Is(client.explorationErr, context.DeadlineExceeded) {
+			b.Fatalf("exploration did not reach a deadline: %v / %v", client.explorationDeadline, client.explorationErr)
+		}
+		handoff += client.finalStarted.Sub(client.explorationDeadline)
 	}
+	if got := int(executions.Load()); got != b.N {
+		b.Fatalf("tool executions = %d, want %d", got, b.N)
+	}
+	b.ReportMetric(0, "ns/op")
+	b.ReportMetric(float64(handoff.Nanoseconds())/float64(b.N), "cutoff-to-provider-ns/op")
 }
