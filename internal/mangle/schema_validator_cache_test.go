@@ -1,7 +1,9 @@
 package mangle
 
 import (
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -106,4 +108,100 @@ func BenchmarkSchemaDeclCache_ColdVsWarm(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestSchemaDeclCache_PreconfiguredArityStaysOnItsValidator(t *testing.T) {
+	const source = "Decl cache_local_value(Value).\nDecl cache.qualified(Value).\nDecl cache.qualified(Value, Unit)."
+	first := NewSchemaValidator(source, "first_cache_note(1).")
+	first.SetPredicateArity("local_only_cache_arity", 3)
+	if err := first.LoadDeclaredPredicates(); err != nil {
+		t.Fatal(err)
+	}
+	if first.GetArity("local_only_cache_arity") != 3 {
+		t.Fatal("the first validator lost its own arity")
+	}
+	second := NewSchemaValidator(source, "second_cache_note(1).")
+	if err := second.LoadDeclaredPredicates(); err != nil {
+		t.Fatal(err)
+	}
+	if second.GetArity("local_only_cache_arity") != -1 || second.IsDeclared("first_cache_note") || !second.IsDeclared("second_cache_note") {
+		t.Fatalf("the second validator inherited local state: %+v", second)
+	}
+	for _, body := range []string{"cache.qualified(1)", "cache.qualified(1, 2)"} {
+		if err := second.ValidateRule("cache_result() :- " + body + "."); err != nil {
+			t.Fatalf("qualified cache inventory rejected %s: %v", body, err)
+		}
+	}
+}
+
+func TestSchemaDeclCache_DuplicateStoreKeepsFullInventory(t *testing.T) {
+	schemaDeclCache.Lock()
+	previous := schemaDeclCache.entries
+	schemaDeclCache.entries = make(map[string]schemaDeclCacheEntry)
+	schemaDeclCache.Unlock()
+	t.Cleanup(func() {
+		schemaDeclCache.Lock()
+		schemaDeclCache.entries = previous
+		schemaDeclCache.Unlock()
+	})
+
+	for index := range schemaDeclCacheMax {
+		key := fmt.Sprintf("Decl cache_bound_%d(Value).", index)
+		if err := NewSchemaValidator(key, "").LoadDeclaredPredicates(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := "Decl cache_bound_0(Value)."
+	storeSchemaDecls(key, map[string]bool{"cache_bound_0": true}, map[string]int{"cache_bound_0": 1}, nil)
+	if _, ok := cachedSchemaDecls("Decl cache_bound_1(Value)."); !ok {
+		t.Error("a duplicate store cleared unrelated entries at capacity")
+	}
+	const newKey = "Decl cache_bound_new(Value)."
+	if err := NewSchemaValidator(newKey, "").LoadDeclaredPredicates(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cachedSchemaDecls(newKey); !ok {
+		t.Error("a distinct insertion at capacity failed to install its inventory")
+	}
+	schemaDeclCache.Lock()
+	defer schemaDeclCache.Unlock()
+	if len(schemaDeclCache.entries) > schemaDeclCacheMax {
+		t.Errorf("cache bound exceeded: %d", len(schemaDeclCache.entries))
+	}
+}
+
+func TestSchemaDeclCache_ConcurrentValidatorsKeepDistinctInventories(t *testing.T) {
+	var workers sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 16 {
+		workers.Go(func() {
+			<-start
+			name := fmt.Sprintf("concurrent_schema_%d", i%2)
+			other := fmt.Sprintf("concurrent_schema_%d", 1-i%2)
+			local := fmt.Sprintf("concurrent_learned_%d", i)
+			v := NewSchemaValidator("Decl "+name+"(X).", local+"(1).")
+			v.SetPredicateArity("private_concurrent_arity", i+1)
+			if err := v.LoadDeclaredPredicates(); err != nil {
+				t.Errorf("worker %d: %v", i, err)
+				return
+			}
+			if !v.IsDeclared(name) || v.IsDeclared(other) || !v.IsDeclared(local) || v.GetArity("private_concurrent_arity") != i+1 {
+				t.Errorf("worker %d received another validator's inventory", i)
+			}
+			if got := len(v.GetDeclaredPredicates()); got != 2 {
+				t.Errorf("worker %d: %d declared heads, want 2", i, got)
+			}
+		})
+	}
+	close(start)
+	workers.Wait()
+	for i := range 2 {
+		v := NewSchemaValidator(fmt.Sprintf("Decl concurrent_schema_%d(X).", i), "")
+		if err := v.LoadDeclaredPredicates(); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(v.GetDeclaredPredicates()); got != 1 || v.GetArity("private_concurrent_arity") != -1 {
+			t.Fatalf("warm validator %d inherited local state: %+v", i, v)
+		}
+	}
 }

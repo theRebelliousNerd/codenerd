@@ -2,7 +2,6 @@ package mangle
 
 import (
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -14,6 +13,7 @@ import (
 	"codeberg.org/TauCeti/mangle-go/builtin"
 	"codeberg.org/TauCeti/mangle-go/parse"
 	"codeberg.org/TauCeti/mangle-go/symbols"
+	"golang.org/x/sync/singleflight"
 )
 
 // schemaDeclCache holds the schemas-derived portion of a validator inventory,
@@ -32,6 +32,10 @@ var schemaDeclCache = struct {
 
 const schemaDeclCacheMax = 16
 
+// A cold native parse is expensive and the parser already serializes its
+// work. Coalesce only in-flight misses for identical full schema text.
+var schemaDeclFlight singleflight.Group
+
 type schemaDeclCacheEntry struct {
 	preds     map[string]bool
 	arities   map[string]int
@@ -46,14 +50,40 @@ func cachedSchemaDecls(schemasText string) (schemaDeclCacheEntry, bool) {
 	return e, ok
 }
 
-// storeSchemaDecls records a copy of the inventory scanned from schemasText.
+// storeSchemaDecls takes ownership of an immutable, schema-only inventory.
 func storeSchemaDecls(schemasText string, preds map[string]bool, arities map[string]int, qualified map[string][]int) {
 	schemaDeclCache.Lock()
 	defer schemaDeclCache.Unlock()
+	if _, exists := schemaDeclCache.entries[schemasText]; exists {
+		return
+	}
 	if len(schemaDeclCache.entries) >= schemaDeclCacheMax {
 		clear(schemaDeclCache.entries)
 	}
-	schemaDeclCache.entries[schemasText] = schemaDeclCacheEntry{preds: maps.Clone(preds), arities: maps.Clone(arities), qualified: qualified}
+	schemaDeclCache.entries[schemasText] = schemaDeclCacheEntry{preds: preds, arities: arities, qualified: qualified}
+}
+
+func loadSchemaDecls(text string) (schemaDeclCacheEntry, error) {
+	if cached, ok := cachedSchemaDecls(text); ok {
+		return cached, nil
+	}
+	value, err, _ := schemaDeclFlight.Do(text, func() (any, error) {
+		if cached, ok := cachedSchemaDecls(text); ok {
+			return cached, nil
+		}
+		// Parse into a private inventory so a requesting validator's learned
+		// heads or manually supplied arities cannot enter the process cache.
+		inventory := NewSchemaValidator(text, "")
+		if err := inventory.extractSchemaDecls(text); err != nil {
+			return nil, err
+		}
+		storeSchemaDecls(text, inventory.declaredPredicates, inventory.predicateArities, inventory.qualifiedArities)
+		return schemaDeclCacheEntry{inventory.declaredPredicates, inventory.predicateArities, inventory.qualifiedArities}, nil
+	})
+	if err != nil {
+		return schemaDeclCacheEntry{}, err
+	}
+	return value.(schemaDeclCacheEntry), nil
 }
 
 // =============================================================================
@@ -140,23 +170,18 @@ func NewSchemaValidator(schemasText, learnedText string) *SchemaValidator {
 // workspace shares one inventory over the constitution. Learned heads are
 // still scanned per validator so healing stays exact.
 func (sv *SchemaValidator) LoadDeclaredPredicates() error {
-	// Parse schemas to extract declarations, reusing the process cache when the
-	// same constitution text was scanned before.
 	if sv.schemasText != "" {
-		if cached, ok := cachedSchemaDecls(sv.schemasText); ok {
-			for p := range cached.preds {
-				sv.declaredPredicates[p] = true
-			}
-			for p, a := range cached.arities {
-				sv.predicateArities[p] = a
-			}
-			sv.qualifiedArities = cached.qualified
-		} else {
-			if err := sv.extractSchemaDecls(sv.schemasText); err != nil {
-				return fmt.Errorf("failed to parse schemas: %w", err)
-			}
-			storeSchemaDecls(sv.schemasText, sv.declaredPredicates, sv.predicateArities, sv.qualifiedArities)
+		inventory, err := loadSchemaDecls(sv.schemasText)
+		if err != nil {
+			return fmt.Errorf("failed to parse schemas: %w", err)
 		}
+		for predicate := range inventory.preds {
+			sv.declaredPredicates[predicate] = true
+		}
+		for predicate, arity := range inventory.arities {
+			sv.predicateArities[predicate] = arity
+		}
+		sv.qualifiedArities = inventory.qualified
 	}
 
 	// Also extract any predicates defined as heads in learned.mg
