@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 
 	"codenerd/internal/mangle"
@@ -34,6 +35,60 @@ func fakeArchive(t *testing.T, dir, scope string, owner *workingOwner, wal bool)
 		}
 	}
 	return digest
+}
+
+func TestWorkingOwner_PreservesUnchangedGenerationAndReplacesChangedOwner(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), strings.Repeat("a", 120), strings.Repeat("b", 120))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	digest := workingDigest("owner-generation")
+	owner := workingOwner{PID: os.Getpid(), Host: thisHost()}
+	if err := recordWorkingOwner(dir, digest, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	name := digest + ownerSuffix
+	reader, err := root.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	original, err := reader.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordWorkingOwner(dir, digest, owner); err != nil {
+		t.Fatal(err)
+	}
+	same, err := root.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := same.Stat()
+	_ = same.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(original, info) {
+		t.Error("unchanged owner was replaced")
+	}
+
+	retired := owner
+	retired.Retired = true
+	if err := recordWorkingOwner(dir, digest, retired); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readWorkingOwner(dir, digest); !ok || got != retired {
+		t.Fatalf("owner = %+v, readable = %v; want %+v", got, ok, retired)
+	}
 }
 
 func archiveNames(r WorkingArchiveReport) []string {

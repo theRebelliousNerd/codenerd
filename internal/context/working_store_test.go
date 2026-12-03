@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,9 +25,16 @@ func TestWorkingStore_LegacyArchiveGainsShortHandles(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	const scope = "scope-a"
+	digest := workingDigest(scope)
+	// Keep the owner path above the native Windows MAX_PATH even when
+	// the test runner has a much shorter temporary directory than CI.
+	ownerPath := filepath.Join(root, ".nerd", "context", digest+ownerSuffix)
+	if padding := 270 - len(ownerPath); padding > 0 {
+		root = filepath.Join(root, strings.Repeat("x", padding))
+	}
 	dir := filepath.Join(root, ".nerd", "context")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	path := filepath.Join(dir, workingDigest(scope)+".db")
+	path := filepath.Join(dir, digest+".db")
 	dsn, err := sqlitepath.URI(path, "_busy_timeout=5000")
 	require.NoError(t, err)
 	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, sqlpragmas.ProfileHot)

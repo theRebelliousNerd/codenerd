@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"codenerd/internal/atomicfile"
 	"codenerd/internal/logging"
 	"codenerd/internal/mangle"
 	"codenerd/internal/tools"
@@ -123,6 +124,11 @@ func thisHost() string {
 // exists, so a survey never meets a database of this process without its
 // owner. The write is a rename, so a survey never reads half a record.
 func recordWorkingOwner(dir, digest string, o workingOwner) error {
+	// Reopening the same scope does not change its owner. An identical
+	// on-disk record already protects the archive before SQLite opens.
+	if current, ok := readWorkingOwner(dir, digest); ok && current == o {
+		return nil
+	}
 	data, err := json.Marshal(o)
 	if err != nil {
 		return err
@@ -143,7 +149,7 @@ func recordWorkingOwner(dir, digest string, o workingOwner) error {
 		os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, filepath.Join(dir, digest+ownerSuffix)); err != nil {
+	if err := atomicfile.Replace(name, filepath.Join(dir, digest+ownerSuffix)); err != nil {
 		os.Remove(name)
 		return err
 	}
@@ -151,7 +157,14 @@ func recordWorkingOwner(dir, digest string, o workingOwner) error {
 }
 
 func readWorkingOwner(dir, digest string) (workingOwner, bool) {
-	data, err := os.ReadFile(filepath.Join(dir, digest+ownerSuffix))
+	// Root-relative reads support long Windows paths and share delete
+	// access, allowing a concurrent publisher to replace the owner record.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return workingOwner{}, false
+	}
+	defer root.Close()
+	data, err := root.ReadFile(digest + ownerSuffix)
 	if err != nil {
 		return workingOwner{}, false
 	}
