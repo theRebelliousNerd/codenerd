@@ -255,12 +255,12 @@ func filterSnapshotForConcurrentWrites(snapshot taskExecutionSnapshot, inside []
 	type span struct{ before, after observation.FileState }
 	spans := make(map[string]*span, len(inside))
 	for _, w := range inside {
-		clean := filepath.Clean(w.Path)
-		if s, seen := spans[clean]; seen {
+		key := campaignPathKey(w.Path)
+		if s, seen := spans[key]; seen {
 			s.after = w.After
 			continue
 		}
-		spans[clean] = &span{before: w.Before, after: w.After}
+		spans[key] = &span{before: w.Before, after: w.After}
 	}
 
 	var left []string
@@ -282,7 +282,7 @@ func filterSnapshotForConcurrentWrites(snapshot taskExecutionSnapshot, inside []
 
 	for _, fm := range snapshot.fileMutations {
 		clean := filepath.Clean(fm.Path)
-		if s, written := spans[clean]; written {
+		if s, written := spans[campaignPathKey(clean)]; written {
 			if !s.after.Known || !holds(clean, s.after) {
 				left = append(left, fm.Path+" (changed since the attempt wrote it)")
 				protectPath(clean)

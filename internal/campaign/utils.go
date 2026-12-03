@@ -119,3 +119,13 @@ func isSupportedDocExt(path string) bool {
 		return false
 	}
 }
+
+// campaignPathKey compares paths that have already been scoped to the same
+// workspace. It preserves whitespace in filesystem observations.
+func campaignPathKey(path string) string {
+	path = filepath.Clean(path)
+	if filepath.Separator == '\\' {
+		path = strings.ToLower(path)
+	}
+	return path
+}

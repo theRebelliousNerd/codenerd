@@ -144,7 +144,8 @@ func TestRunPhase_AModificationWithAnAbsentTargetLandsInTheExistingCode(t *testi
 
 	calls := turns.calls()
 	if len(calls) != 2 {
-		t.Fatalf("the coder ran %d time(s), want 2 (the guess refused, then the fix)", len(calls))
+		t.Fatalf("the coder ran %d time(s), want 2 (the guess refused, then the fix); last task error: %s",
+			len(calls), orch.campaign.Phases[0].Tasks[0].LastError)
 	}
 	if !strings.Contains(calls[0], "PLANNED TARGET DOES NOT EXIST") || !strings.Contains(calls[0], planned) {
 		t.Errorf("the first attempt was not told its planned target is absent:\n%s", calls[0])

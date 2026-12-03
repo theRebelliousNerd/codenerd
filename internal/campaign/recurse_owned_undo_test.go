@@ -268,3 +268,27 @@ func TestUndoOwnedReportsAliasedPathWithSpacesOnce(t *testing.T) {
 		t.Fatalf("reporting changed the later edit: %q", got)
 	}
 }
+
+func TestFilterAttemptChangesRetainsProtectedFileReportedThroughWorkspaceAlias(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("directory alias unavailable: %v", err)
+	}
+	const protected = ".nerd/user-file.txt"
+	write(t, root, protected, "fixture change")
+	r := &recurseRun{root: root}
+	fileAlias := filepath.Join(root, "file alias.txt")
+	if err := os.Symlink(filepath.Join(root, filepath.FromSlash(protected)), fileAlias); err != nil {
+		t.Skipf("file alias unavailable: %v", err)
+	}
+	for _, path := range []string{filepath.Join(alias, filepath.FromSlash(protected)), fileAlias} {
+		got := r.filterAttemptChanges([]string{protected}, nil, []observation.FileWrite{{Path: path}}, false, "", nil)
+		if denied := r.forbidden(got); len(denied) != 1 || denied[0] != protected {
+			t.Fatalf("protected file escaped changed-path accounting for %q: observed=%v denied=%v", path, got, denied)
+		}
+	}
+}

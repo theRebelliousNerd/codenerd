@@ -1976,19 +1976,28 @@ func (r *recurseRun) filterAttemptChanges(changed []string, dirtyBefore map[stri
 	if len(changed) == 0 || (len(dirtyBefore) == 0 && (isMission || len(owned) == 0)) {
 		return changed
 	}
-	ownedRel := make(map[string]bool, len(owned))
+	ownedPaths := make(map[string]bool, len(owned))
 	for _, w := range owned {
-		p := w.Path
-		if filepath.IsAbs(p) {
-			if rel, err := filepath.Rel(r.root, p); err == nil && !strings.HasPrefix(rel, "..") {
-				p = rel
-			}
+		path := w.Path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(r.root, path)
 		}
-		ownedRel[filepath.ToSlash(filepath.Clean(p))] = true
+		// Retain the lexical name of an in-workspace entry, since Git
+		// tracks a symlink as an entry independently of its target.
+		if rel, err := filepath.Rel(r.root, path); err == nil && filepath.IsLocal(rel) {
+			ownedPaths[campaignPathKey(path)] = true
+		}
+		// The executor's observed absolute path can use an alias in the
+		// root or in the file's own name. Git reports the tracked name.
+		abs, err := tools.ResolveWorkspacePath(context.Background(), r.root, path)
+		if err != nil {
+			continue
+		}
+		ownedPaths[campaignPathKey(abs)] = true
 	}
 	out := make([]string, 0, len(changed))
 	for _, p := range changed {
-		if ownedRel[p] {
+		if ownedPaths[campaignPathKey(filepath.Join(r.root, filepath.FromSlash(p)))] {
 			out = append(out, p)
 			continue
 		}
@@ -2002,7 +2011,7 @@ func (r *recurseRun) filterAttemptChanges(changed []string, dirtyBefore map[stri
 				continue
 			}
 		}
-		if !isMission && len(ownedRel) > 0 {
+		if !isMission && len(owned) > 0 {
 			continue
 		}
 		out = append(out, p)

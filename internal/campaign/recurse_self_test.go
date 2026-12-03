@@ -129,8 +129,11 @@ func TestRecurseCycles_AKeptGoChangeRebuildsAndAsksToRestart(t *testing.T) {
 	if res.Restart.Commit != head {
 		t.Fatalf("restart commit = %s, want HEAD %s", res.Restart.Commit, head)
 	}
-	if want := filepath.Join(recurseBinDir(root), "nerd-"+head[:12]+exeSuffix()); res.Restart.Binary != want {
-		t.Fatalf("restart binary = %s, want %s in the run's state directory", res.Restart.Binary, want)
+	want := filepath.Join(recurseBinDir(root), "nerd-"+head[:12]+exeSuffix())
+	gotInfo, gotErr := os.Stat(res.Restart.Binary)
+	wantInfo, wantErr := os.Stat(want)
+	if gotErr != nil || wantErr != nil || !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("restart binary = %s (%v), want the same file as %s (%v)", res.Restart.Binary, gotErr, want, wantErr)
 	}
 	if data, err := os.ReadFile(res.Restart.Binary); err != nil || string(data) != "binary" {
 		t.Fatalf("the built binary is not at its path: %q, %v", data, err)
