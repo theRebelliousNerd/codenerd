@@ -618,41 +618,57 @@ func detectLanguage(ext, path string) string {
 	}
 	ext = strings.ToLower(ext)
 
-	langMap := map[string]string{
-		".scala": "scala",
-		".clj":   "clojure",
-		".ex":    "elixir",
-		".exs":   "elixir",
-		".erl":   "erlang",
-		".hs":    "haskell",
-		".ml":    "ocaml",
-		".lua":   "lua",
-		".r":     "r",
-		".sql":   "sql",
-		".sh":    "shell",
-		".bash":  "shell",
-		".zsh":   "shell",
-		".ps1":   "powershell",
-		".yaml":  "yaml",
-		".yml":   "yaml",
-		".json":  "json",
-		".xml":   "xml",
-		".html":  "html",
-		".css":   "css",
-		".scss":  "scss",
-		".sass":  "sass",
-		".less":  "less",
-		".md":    "markdown",
-		".rst":   "rst",
-		".txt":   "text",
-		".toml":  "toml",
-		".ini":   "ini",
-		".cfg":   "config",
-		".conf":  "config",
-	}
-
-	if lang, ok := langMap[ext]; ok {
-		return lang
+	switch ext {
+	case ".scala":
+		return "scala"
+	case ".clj":
+		return "clojure"
+	case ".ex", ".exs":
+		return "elixir"
+	case ".erl":
+		return "erlang"
+	case ".hs":
+		return "haskell"
+	case ".ml":
+		return "ocaml"
+	case ".lua":
+		return "lua"
+	case ".r":
+		return "r"
+	case ".sql":
+		return "sql"
+	case ".sh", ".bash", ".zsh":
+		return "shell"
+	case ".ps1":
+		return "powershell"
+	case ".yaml", ".yml":
+		return "yaml"
+	case ".json":
+		return "json"
+	case ".xml":
+		return "xml"
+	case ".html":
+		return "html"
+	case ".css":
+		return "css"
+	case ".scss":
+		return "scss"
+	case ".sass":
+		return "sass"
+	case ".less":
+		return "less"
+	case ".md":
+		return "markdown"
+	case ".rst":
+		return "rst"
+	case ".txt":
+		return "text"
+	case ".toml":
+		return "toml"
+	case ".ini":
+		return "ini"
+	case ".cfg", ".conf":
+		return "config"
 	}
 
 	// Check for special files
