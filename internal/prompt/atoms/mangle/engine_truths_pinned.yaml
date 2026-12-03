@@ -92,9 +92,9 @@
 
     ### Registering a Go handler does nothing without an external() Decl
 
-    `mkPred("p", ...)` in `BuildExternalPredicates` (internal/core/external_predicates.go) only offers a handler. The kernel builds the callback map and keeps the entries whose `decl.IsExternal()` is true, dropping the rest with no error and no log. Against a plain `Decl p(X).` the handler never runs, the rules that read p derive nothing, and the build and the tests are green.
+    `internal/core/external_predicates.go` lists the VirtualStore handlers and their argument modes. During evaluation the kernel binds a handler when the loaded program declares the same name and arity with `external()`. A plain `Decl p(X).` declares a relation. Its answers then depend on facts supplied by another source, such as a rule or an assertion.
 
-    So there are exactly three ways to fill a predicate: a rule head, a Go `Assert`, or a handler behind `descr [external(), mode(...)]`. The handler needs a Decl whose modes match its Go argument order, and every rule that calls it must bind its `'+'` arguments first.
+    To read a Go-backed predicate from a rule, declare `descr [external(), mode(...)]` with inputs and outputs in the handler's argument order. Bind each `'+'` argument before calling the predicate. `TestExternalPredicateModesMatchLoadedCorpus` checks the registered arities and modes against the declarations loaded by the production kernel.
 
 - id: "language/mangle/engine_truths_pinned/things-that-fail-quietly"
   section_of: "language/mangle/engine_truths_pinned"
