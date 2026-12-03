@@ -96,7 +96,7 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 		close(o.pauseCh)
 	}
 	o.updateCampaignStatus(StatusActive)
-	runCampaignID := o.campaign.ID
+	pausePath, pausePathErr := pauseRequestPath(o.workspace, o.campaign.ID)
 	o.mu.Unlock()
 
 	// Record the repository root before any task runs. The completion sweep
@@ -104,22 +104,34 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 	// itself — never something that was already there.
 	o.recordRootBaseline()
 
+	// The owner has to observe a pending stop before dispatching work. The
+	// poller alone cannot guarantee it runs before the first scheduler step.
+	if pausePathErr != nil {
+		cancel()
+	} else {
+		observePauseRequest(pausePath, cancel)
+	}
+
 	// Start heartbeat/autosave loop for long-running durability.
 	heartbeatCtx, heartbeatCancel := context.WithCancel(ctx)
 	heartbeatDone := make(chan struct{})
 	go func() { defer close(heartbeatDone); o.runHeartbeatLoop(heartbeatCtx) }()
 	pauseDone := make(chan struct{})
-	go func() { defer close(pauseDone); watchPauseRequest(heartbeatCtx, o.workspace, runCampaignID, cancel) }()
+	if ctx.Err() == nil {
+		go func() { defer close(pauseDone); watchPauseRequest(heartbeatCtx, pausePath, cancel) }()
+	} else {
+		close(pauseDone)
+	}
 
 	defer func() {
 		heartbeatCancel()
 		<-heartbeatDone
 		<-pauseDone
+		o.finalizeCancellation(ctx)
 		o.mu.Lock()
 		o.isRunning = false
 		o.cancelFunc = nil
 		o.mu.Unlock()
-		o.finalizeCancellation(ctx)
 		runTimer.StopWithInfo()
 	}()
 
@@ -132,10 +144,6 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			logging.Campaign("Campaign execution cancelled: %v", ctx.Err())
-			o.mu.Lock()
-			o.updateCampaignStatus(StatusPaused)
-			o.persistCampaign("cancellation pause")
-			o.mu.Unlock()
 			return ctx.Err()
 		default:
 		}
@@ -179,6 +187,10 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 		if currentPhase == nil {
 			// Every phase done, as the kernel derives it
 			if o.campaignPhasesDone() {
+				observePauseRequest(pausePath, cancel)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				// Every phase is done. If the user declared an acceptance
 				// command, the phases being done is not the campaign being
 				// done: the witness has to pass first.
@@ -203,17 +215,9 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 					o.mu.Unlock()
 					return lastErr
 				}
-				logging.Campaign("=== Campaign completed successfully: %s ===", o.campaign.ID)
-				logging.Campaign("Final stats: phases=%d/%d, tasks=%d/%d",
-					o.campaign.CompletedPhases, o.campaign.TotalPhases,
-					o.campaign.CompletedTasks, o.campaign.TotalTasks)
-
-				// Northstar final observation
-				if o.northstarObserver != nil {
-					summary := fmt.Sprintf("phases=%d/%d, tasks=%d/%d",
-						o.campaign.CompletedPhases, o.campaign.TotalPhases,
-						o.campaign.CompletedTasks, o.campaign.TotalTasks)
-					_ = o.northstarObserver.EndCampaign(ctx, true, summary)
+				observePauseRequest(pausePath, cancel)
+				if ctx.Err() != nil {
+					return ctx.Err()
 				}
 
 				// Sweep scratch the campaign left in the user's repository root.
@@ -231,10 +235,30 @@ func (o *Orchestrator) Run(ctx context.Context) error {
 				// repository as the user had it.
 				o.sweepUndeclaredRootWrites()
 
+				// The sweep may take time. Recheck the control file at the
+				// terminal transition instead of waiting for another poll.
 				o.mu.Lock()
+				observePauseRequest(pausePath, cancel)
+				if ctx.Err() != nil {
+					o.mu.Unlock()
+					return ctx.Err()
+				}
 				o.updateCampaignStatus(StatusCompleted)
 				o.persistCampaign("campaign completion")
 				o.mu.Unlock()
+				logging.Campaign("=== Campaign completed successfully: %s ===", o.campaign.ID)
+				logging.Campaign("Final stats: phases=%d/%d, tasks=%d/%d",
+					o.campaign.CompletedPhases, o.campaign.TotalPhases,
+					o.campaign.CompletedTasks, o.campaign.TotalTasks)
+
+				// Northstar final observation
+				if o.northstarObserver != nil {
+					summary := fmt.Sprintf("phases=%d/%d, tasks=%d/%d",
+						o.campaign.CompletedPhases, o.campaign.TotalPhases,
+						o.campaign.CompletedTasks, o.campaign.TotalTasks)
+					_ = o.northstarObserver.EndCampaign(ctx, true, summary)
+				}
+
 				o.emitEvent(EventCampaignCompleted, "", "", "Campaign completed successfully", nil)
 				return nil
 			}

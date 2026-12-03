@@ -2,6 +2,8 @@ package campaign
 
 import (
 	"codenerd/internal/core"
+	"codenerd/internal/observation"
+	"codenerd/internal/session"
 	"codenerd/internal/tactile"
 	"context"
 	"encoding/json"
@@ -33,7 +35,11 @@ func TestDurablePauseSurvivesSnapshotSaveAndStopsRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := NewOrchestrator(OrchestratorConfig{Workspace: root, Kernel: k, LLMClient: &MockLLMClient{}, PlanningLLMClient: &MockLLMClient{}, TaskExecutor: &MockTaskExecutor{}, Executor: tactile.NewDirectExecutor(), VirtualStore: &core.VirtualStore{}})
+	taskExecutor := &MockTaskExecutor{ExecuteObservedFunc: func(context.Context, session.TaskRequest) (observation.Return, error) {
+		t.Error("task dispatched despite durable pause")
+		return observation.Return{}, context.Canceled
+	}}
+	o, err := NewOrchestrator(OrchestratorConfig{Workspace: root, Kernel: k, LLMClient: &MockLLMClient{}, PlanningLLMClient: &MockLLMClient{}, TaskExecutor: taskExecutor, Executor: tactile.NewDirectExecutor(), VirtualStore: &core.VirtualStore{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +71,9 @@ func TestDurablePauseSurvivesSnapshotSaveAndStopsRun(t *testing.T) {
 	if saved.Status != StatusPaused || o.isRunning {
 		t.Fatalf("owner not joined and paused: %s", saved.Status)
 	}
+	if got := saved.Phases[0].Tasks[0].Status; got != TaskPending {
+		t.Fatalf("task status at pause = %s, want pending", got)
+	}
 	if _, err := os.Stat(filepath.Join(caller, ".nerd", "cache", "manifest.json")); !os.IsNotExist(err) {
 		t.Fatalf("pathless campaign scanned the caller instead of its configured workspace: %v", err)
 	}
@@ -85,4 +94,51 @@ func TestPauseRejectsEscapingIdentity(t *testing.T) {
 			t.Fatalf("accepted %q", id)
 		}
 	}
+}
+
+func TestDurablePauseDuringAcceptancePreventsCompletion(t *testing.T) {
+	t.Parallel()
+	exec := &pauseAfterAcceptance{}
+	o := acceptanceOrchestrator(t, &Acceptance{Command: []string{"go", "version"}}, exec)
+	exec.after = func() error { return RequestPause(o.workspace, o.campaign.ID) }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := o.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run returned %v, want context.Canceled", err)
+	}
+	if exec.calls != 1 {
+		t.Fatalf("acceptance ran %d times, want once", exec.calls)
+	}
+	if o.campaign.Status != StatusPaused {
+		t.Fatalf("campaign status = %s, want paused", o.campaign.Status)
+	}
+	if err := ClearPauseRequest(o.workspace, o.campaign.ID); err != nil {
+		t.Fatal(err)
+	}
+	exec.after = nil
+	if err := o.Run(ctx); err != nil {
+		t.Fatalf("explicit resume: %v", err)
+	}
+	if o.campaign.Status != StatusCompleted || len(o.campaign.Acceptance.Rounds) != 1 || !o.campaign.Acceptance.Rounds[0].Passed {
+		t.Fatalf("resumed status = %s, rounds = %+v; want completed with one passing witness", o.campaign.Status, o.campaign.Acceptance.Rounds)
+	}
+}
+
+// Simulate an acceptance command completing immediately after the operator
+// writes the durable signal.
+type pauseAfterAcceptance struct {
+	scriptedAcceptance
+	calls int
+	after func() error
+}
+
+func (p *pauseAfterAcceptance) Execute(context.Context, tactile.Command) (*tactile.ExecutionResult, error) {
+	p.calls++
+	if p.after != nil {
+		if err := p.after(); err != nil {
+			return nil, err
+		}
+	}
+	return &tactile.ExecutionResult{Success: true}, nil
 }

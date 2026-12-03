@@ -43,22 +43,20 @@ func ClearPauseRequest(workspace, id string) error {
 	return nil
 }
 
-func watchPauseRequest(ctx context.Context, workspace, id string, cancel context.CancelFunc) {
-	path, err := pauseRequestPath(workspace, id)
-	if err != nil {
-		cancel()
-		return
+// observePauseRequest cancels on a present control file or an indeterminate
+// lookup. Both the owner and its background watcher use this check.
+func observePauseRequest(path string, cancel context.CancelFunc) bool {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return false
 	}
+	cancel()
+	return true
+}
+
+func watchPauseRequest(ctx context.Context, path string, cancel context.CancelFunc) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	for {
-		if _, err := os.Stat(path); err == nil {
-			cancel()
-			return
-		} else if !os.IsNotExist(err) {
-			cancel()
-			return
-		}
+	for !observePauseRequest(path, cancel) {
 		select {
 		case <-ctx.Done():
 			return
