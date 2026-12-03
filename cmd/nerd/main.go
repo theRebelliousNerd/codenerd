@@ -248,6 +248,8 @@ func init() {
 	initCmd.Flags().BoolVarP(&forceInit, "force", "f", false, "Force reinitialize (preserves learned preferences)")
 	initCmd.Flags().BoolVar(&cleanupBackups, "cleanup-backups", false, "Remove backup files from previous migrations")
 
+	initCmd.AddCommand(initRestoreBackupCmd)
+
 	// Browser subcommands
 	browserCmd.AddCommand(
 		browserLaunchCmd,
