@@ -95,7 +95,12 @@ func (c *Client) Ask(ctx context.Context, state any, questions map[string]Questi
 	})
 	var resp Response
 	if err := c.do(ctx, http.MethodPost, "/v1/systemone", body, &resp); err != nil {
-		call.End(sessionlog.Result{Err: err})
+		result := sessionlog.Result{Err: err}
+		if receipt := responseReceipt(err); receipt != nil {
+			c.recordUsage(ctx, receipt)
+			result.Usage = c.exchangeUsage(receipt)
+		}
+		call.End(result)
 		return nil, err
 	}
 	c.recordUsage(ctx, &resp)
@@ -244,9 +249,9 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte, out
 		return nil, err
 	}
 	defer func() {
-		// Only a dispatched attempt can have a bill. A later answer does
-		// not establish the usage of an earlier failed attempt.
-		if apiErr != nil || err != nil {
+		// Only a dispatched attempt can have a bill. A rejected answer
+		// can still carry this attempt's independently validated usage.
+		if apiErr != nil || (err != nil && responseReceipt(err) == nil) {
 			usage.NoteUnknownUsage(ctx)
 		}
 	}()
@@ -275,7 +280,7 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte, out
 	return nil, nil
 }
 
-// exchangeUsage is the answered call's billed size for the exchange file.
+// exchangeUsage is the provider-reported billed size for the exchange file.
 func (c *Client) exchangeUsage(resp *Response) *sessionlog.Usage {
 	u := &sessionlog.Usage{
 		InputTokens: resp.Usage.InputTokens, OutputTokens: resp.Usage.OutputTokens, Status: "reported",

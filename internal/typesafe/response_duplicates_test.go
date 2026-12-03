@@ -15,8 +15,10 @@ func TestAsk_RejectsAmbiguousEnvelopeMembers(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"model aliases", `"model":"m0","MODEL":"m1",` + tokens + "," + answers},
 		{"usage envelopes", `"usage":{"input_tokens":100,"output_tokens":0},` + tokens + "," + answers},
+		{"mixed duplicate model and answers", `"model":"m0","MODEL":"m1",` + tokens + `,"answers":[]`},
+		{"mixed duplicate tokens and answers", `"model":"m0","usage":{"input_tokens":100,"INPUT_TOKENS":10,"output_tokens":0},"answers":[]`},
 		{"token aliases", `"usage":{"input_tokens":100,"INPUT_TOKENS":10,"output_tokens":0},` + answers},
-		{"answer envelopes", tokens + "," + answers + "," + answers},
+		{"answer envelopes without model", tokens + "," + answers + "," + answers},
 		{"escaped question names", tokens + `,"answers":{"study":{"type":"noul","noul":0},"\u0073tudy":{"type":"noul","noul":1}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -34,6 +36,68 @@ func TestAsk_RejectsAmbiguousEnvelopeMembers(t *testing.T) {
 				t.Fatalf("attempts = %d, observer = %+v", requests.Load(), obs)
 			}
 		})
+	}
+}
+
+func TestAsk_RecordsIndependentReceiptForRejectedAnswers(t *testing.T) {
+	const receipt = `"model":"jev-1.14.0","usage":{"input_tokens":10,"output_tokens":2}`
+	for _, tc := range []struct{ name, suffix string }{
+		{"duplicate section", `,"answers":{},"ANSWERS":{"study":{"type":"noul","noul":1}}`},
+		{"duplicate names", `,"answers":{"study":{"type":"noul","noul":0},"\u0073tudy":{"type":"noul","noul":1}}`},
+		{"non-object", `,"answers":[7]`},
+		{"missing answers", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				reply(http.StatusOK, "{"+receipt+tc.suffix+"}")(w, r)
+			}, nil)
+			obs := &incompleteCapture{}
+			resp, err := c.Ask(usage.WithObserver(t.Context(), obs), "state", testQuestions())
+			if resp != nil || err == nil {
+				t.Fatalf("bad answer produced %+v, %v", resp, err)
+			}
+			if requests.Load() != 1 || obs.unknown != 0 || len(obs.reports) != 1 {
+				t.Fatalf("attempts = %d, observer = %+v", requests.Load(), obs)
+			}
+			got := obs.reports[0]
+			if got.Model != "jev-1.14.0" || got.Usage.InputTokens != 10 || got.Usage.OutputTokens != 2 || !got.Usage.Reported() {
+				t.Fatalf("incorrect independent usage receipt: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAsk_RejectsUnverifiedReceiptForMalformedAnswers(t *testing.T) {
+	for _, body := range []string{
+		`{"usage":{"input_tokens":10,"output_tokens":0},"answers":[]}`,
+		`{"model":"  ","usage":{"input_tokens":10,"output_tokens":0},"answers":[]}`,
+		`{"model":"m","usage":{"input_tokens":10},"answers":[]}`,
+		`{"model":"m","usage":{"input_tokens":10,"output_tokens":0},"answers":[}`,
+	} {
+		c, _ := newTestClient(t, reply(http.StatusOK, body), nil)
+		obs := &incompleteCapture{}
+		resp, err := c.Ask(usage.WithObserver(t.Context(), obs), "state", testQuestions())
+		if resp != nil || err == nil || obs.unknown != 1 || len(obs.reports) != 0 {
+			t.Errorf("%s: reply = %+v, %v, observer = %+v", body, resp, err, obs)
+		}
+	}
+}
+
+func TestAsk_RetryThenRejectedAnswersKeepsBothAttemptOutcomes(t *testing.T) {
+	var requests atomic.Int32
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			reply(http.StatusTooManyRequests, `{"detail":"retry"}`)(w, r)
+			return
+		}
+		reply(http.StatusOK, `{"model":"jev-1.14.0","usage":{"input_tokens":10,"output_tokens":0},"answers":[]}`)(w, r)
+	}, nil)
+	obs := &incompleteCapture{}
+	resp, err := c.Ask(usage.WithObserver(t.Context(), obs), "state", testQuestions())
+	if resp != nil || err == nil || requests.Load() != 2 || obs.unknown != 1 || len(obs.reports) != 1 {
+		t.Fatalf("reply = %+v, %v, attempts = %d, observer = %+v", resp, err, requests.Load(), obs)
 	}
 }
 

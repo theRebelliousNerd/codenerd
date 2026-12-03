@@ -2,10 +2,12 @@ package typesafe
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // Usage is the billable size of one request. Input tokens are the cost; output
@@ -24,16 +26,33 @@ type Response struct {
 	answers map[string]json.RawMessage
 }
 
+// rejectedAnswerReceipt carries independently validated billing data on a
+// successful HTTP attempt whose answer section could not be admitted.
+type rejectedAnswerReceipt struct {
+	cause   error
+	receipt Response
+}
+
+func (e *rejectedAnswerReceipt) Error() string { return e.cause.Error() }
+func (e *rejectedAnswerReceipt) Unwrap() error { return e.cause }
+
+func responseReceipt(err error) *Response {
+	var rejected *rejectedAnswerReceipt
+	if errors.As(err, &rejected) {
+		return &rejected.receipt
+	}
+	return nil
+}
+
 func (r *Response) UnmarshalJSON(b []byte) error {
-	if err := checkUniqueMembers(b, []string{"model", "answers", "usage"}, map[string][]string{
-		"answers": nil,
-		"usage":   {"input_tokens", "output_tokens"},
+	if err := checkUniqueMembers(b, []string{"model", "usage"}, map[string][]string{
+		"usage": {"input_tokens", "output_tokens"},
 	}); err != nil {
 		return err
 	}
 	var wire struct {
-		Model   string                     `json:"model"`
-		Answers map[string]json.RawMessage `json:"answers"`
+		Model   string          `json:"model"`
+		Answers json.RawMessage `json:"answers"`
 		Usage   struct {
 			InputTokens  *int `json:"input_tokens"`
 			OutputTokens *int `json:"output_tokens"`
@@ -46,10 +65,27 @@ func (r *Response) UnmarshalJSON(b []byte) error {
 	if in == nil || out == nil || *in < 0 || *out < 0 || *in > math.MaxInt-*out {
 		return fmt.Errorf("reply lacks valid input and output usage")
 	}
-	if len(wire.Answers) == 0 {
-		return fmt.Errorf("reply lacks answers")
+	decoded := Response{Model: wire.Model, Usage: Usage{InputTokens: *in, OutputTokens: *out}}
+	reject := func(err error) error {
+		// A rejected reply must identify the model on the wire for its
+		// billing to be independently attributable.
+		if strings.TrimSpace(decoded.Model) == "" {
+			return err
+		}
+		return &rejectedAnswerReceipt{cause: err, receipt: decoded}
 	}
-	*r = Response{Model: wire.Model, Usage: Usage{InputTokens: *in, OutputTokens: *out}, answers: wire.Answers}
+	if err := checkUniqueMembers(b, []string{"answers"}, map[string][]string{"answers": nil}); err != nil {
+		return reject(err)
+	}
+	if len(wire.Answers) != 0 {
+		if err := json.Unmarshal(wire.Answers, &decoded.answers); err != nil {
+			return reject(err)
+		}
+	}
+	if len(decoded.answers) == 0 {
+		return reject(fmt.Errorf("reply lacks answers"))
+	}
+	*r = decoded
 	return nil
 }
 
