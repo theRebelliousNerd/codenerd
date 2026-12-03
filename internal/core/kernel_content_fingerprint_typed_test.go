@@ -1,7 +1,11 @@
 package core
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -124,5 +128,51 @@ func TestEDBDigest_DistinguishesValuesTheDedupKeyErases(t *testing.T) {
 		if edbDigest(f) != want {
 			t.Fatal("one held fact gave two digests: insert and remove would not cancel")
 		}
+	}
+}
+
+func TestEDBDigest_MatchesReferenceAcrossConcurrentInputs(t *testing.T) {
+	facts := []Fact{
+		{Predicate: "empty"},
+		{Predicate: "atom_tag", Args: []any{"language/go", MangleAtom("/lang"), MangleAtom("/go")}},
+		{Predicate: "long_payload", Args: []any{strings.Repeat("path/\x00\nλ", 200), int64(-20), float64(1.5)}},
+		{Predicate: "mixed_value", Args: []any{map[any]any{"1": "/symbol", 1: []any{false, int64(1)}, int64(1): json.Number("1.00")}}},
+	}
+	want := make([][2]uint64, len(facts))
+	for i, f := range facts {
+		encoded := append([]byte(f.Predicate), 0)
+		for _, arg := range f.Args {
+			encoded = append(appendTypedValue(encoded, arg), 0)
+		}
+		h := fnv.New128a()
+		_, _ = h.Write(encoded)
+		sum := h.Sum(nil)
+		want[i] = [2]uint64{binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:])}
+	}
+	for worker := range 8 {
+		t.Run(fmt.Sprint(worker), func(t *testing.T) {
+			t.Parallel()
+			for i := range 100 {
+				n := (worker + i) % len(facts)
+				if got := edbDigest(facts[n]); got != want[n] {
+					t.Fatalf("%s digest = %x, want %x", facts[n].Predicate, got, want[n])
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkEDBDigest(b *testing.B) {
+	facts := make([]Fact, 1024)
+	for i := range facts {
+		facts[i] = Fact{Predicate: "atom_tag", Args: []any{fmt.Sprintf("module/atom/%d", i), MangleAtom("/lang"), MangleAtom("/go")}}
+	}
+	b.ReportAllocs()
+	var digest [2]uint64
+	for i := 0; b.Loop(); i++ {
+		digest = edbDigest(facts[i%len(facts)])
+	}
+	if digest == [2]uint64{} {
+		b.Fatal("missing digest")
 	}
 }

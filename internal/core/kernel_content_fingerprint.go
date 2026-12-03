@@ -82,12 +82,13 @@ func edbDigest(f Fact) [2]uint64 {
 	h := digestHashPool.Get().(hash.Hash)
 	h.Reset()
 	_, _ = h.Write(buf)
-	var sum [16]byte
-	h.Sum(sum[:0])
+	// Write has consumed the input, so reuse its buffer for the digest.
+	sum := h.Sum(buf[:0])
+	result := [2]uint64{binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:])}
 	digestHashPool.Put(h)
 	*bufPtr = buf[:0]
 	digestBufPool.Put(bufPtr)
-	return [2]uint64{binary.BigEndian.Uint64(sum[:8]), binary.BigEndian.Uint64(sum[8:])}
+	return result
 }
 
 // appendTypedValue appends a lossless, deterministic encoding of a host

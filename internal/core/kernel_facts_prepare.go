@@ -27,19 +27,24 @@ type preparedFact struct {
 // was held at boot.
 const parallelPrepareMinFacts = 4096
 
-// prepareFactsLocked interns, keys and converts every fact of a load. Each
-// prepared fact is exactly what addFactIfNewLockedErr computes for it, in the
-// same order, so inserting them one by one keeps LoadFacts' semantics: the
-// first of two equal facts wins, a refused fact is reported as before. Caller
-// holds k.mu exclusively; the workers only read the kernel.
+// prepareFactsLocked keys each fact of a load and interns and converts new
+// rows. The ordered insertion pass still applies limits, handles duplicates
+// within the batch and reports refused rows. The caller holds k.mu
+// exclusively while workers read the kernel.
 func (k *RealKernel) prepareFactsLocked(facts []Fact) []preparedFact {
 	k.ensureFactIndexLocked()
 	out := make([]preparedFact, len(facts))
 	prepare := func(i int) {
-		f := internFact(sanitizeFactForNumericPredicates(facts[i]))
+		f := sanitizeFactForNumericPredicates(facts[i])
 		p := preparedFact{fact: f, key: k.canonFact(f)}
-		p.atom, p.err = k.factToAtomLocked(f)
-		p.converted = true
+		// Interning does not affect the key. A row already held will still
+		// be held at insertion, which checks the key before needing an atom.
+		// Before program analysis, preserve conversion's cache-staleness signal.
+		if k.programInfo == nil || !k.factIndex.has(f.Predicate, p.key) {
+			p.fact = internFact(f)
+			p.atom, p.err = k.factToAtomLocked(p.fact)
+			p.converted = true
+		}
 		out[i] = p
 	}
 	workers := runtime.GOMAXPROCS(0)
