@@ -16,12 +16,14 @@ const cppSymbolVersion = 9
 const kotlinSymbolVersion = 9
 const luaSymbolVersion = 1
 const scalaSymbolVersion = 1
+const rSymbolVersion = 1
 
 var compiledSymbolStamp = "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
 var cppSymbolStamp = "codemodel" + strconv.Itoa(cppSymbolVersion) + "|"
 var kotlinSymbolStamp = "codemodel" + strconv.Itoa(kotlinSymbolVersion) + "|"
 var luaSymbolStamp = "lua" + strconv.Itoa(luaSymbolVersion) + "|"
 var scalaSymbolStamp = "scala" + strconv.Itoa(scalaSymbolVersion) + "|"
+var rSymbolStamp = "r" + strconv.Itoa(rSymbolVersion) + "|"
 
 // Fast manifest versions and deep fingerprint prefixes describe the same
 // projection. Bump only the language whose emitted facts changed.
@@ -39,6 +41,8 @@ func versionedSymbolProjection(lang string) (int, string) {
 		return luaSymbolVersion, luaSymbolStamp
 	case codemodel.LangScala:
 		return scalaSymbolVersion, scalaSymbolStamp
+	case codemodel.LangR:
+		return rSymbolVersion, rSymbolStamp
 	}
 	if codemodel.IsDeclarationOnlyLang(lang) {
 		return compiledSymbolVersion, compiledSymbolStamp

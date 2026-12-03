@@ -116,3 +116,16 @@ func TestScalaDeclarationModelRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
 	}
 }
+
+func TestRDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "(function(x) x + 1) -> calculate\n"
+	ctx, path := writeElementFixture(t, "tasks.R", source)
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": path + ":calculate", "source": "(function(x) x + 2) -> calculate"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for r") {
+		t.Fatalf("expected read-only R declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
+	}
+}

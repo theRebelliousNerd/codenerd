@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	rgrammar "github.com/r-lib/tree-sitter-r/bindings/go"
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/bash"
 	cgrammar "github.com/smacker/go-tree-sitter/c"
@@ -70,6 +71,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return sitter.NewLanguage(lua.Language()), luaDeclarations
 	case LangScala:
 		return scala.GetLanguage(), scalaDeclarations
+	case LangR:
+		return sitter.NewLanguage(rgrammar.Language()), rDeclarations
 	}
 	return nil, nil
 }
