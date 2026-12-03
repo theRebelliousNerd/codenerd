@@ -235,6 +235,16 @@ func newAsyncReadFixture(t *testing.T, delay time.Duration) *asyncReadFixture {
 	f.executor.SetRolePrompts(roles)
 	f.spawner.SetRolePrompts(roles)
 	f.jit = session.NewJITExecutor(f.executor, f.spawner, transducer)
+	// A canceled waiter can return before its subagent retires its working
+	// archive. This fixture owns the spawner, role compiler, and workspace.
+	// Join the spawned workers before the latter two are torn down.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if unjoined, err := f.spawner.Shutdown(ctx); err != nil {
+			t.Errorf("shutdown async read fixture: unjoined %v: %v", unjoined, err)
+		}
+	})
 	return f
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"codenerd/internal/jit/config"
 	"codenerd/internal/perception"
 	"codenerd/internal/prompt"
+	"codenerd/internal/session"
 	"codenerd/internal/tactile"
 	"codenerd/internal/types"
 )
@@ -215,7 +217,8 @@ func TestE2E_CampaignSession_ReadOnlyRunOutcomes(t *testing.T) {
 			f := newAsyncReadFixture(t, 0)
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
-			var canceledRead atomic.Bool
+			var canceledRead atomic.Pointer[session.SubAgent]
+			var releaseRead chan struct{}
 			noReplan := false
 			policy := nerdconfig.CampaignConfig{MaxParallelTasks: 1, MaxTaskAttempts: 1, ReplanAtAttemptCap: &noReplan}
 			wantReads := int32(1)
@@ -237,11 +240,19 @@ func TestE2E_CampaignSession_ReadOnlyRunOutcomes(t *testing.T) {
 				f.model.path = filepath.Join(f.root, "absent.txt")
 			}
 			if tc.wantStatus == campaign.StatusPaused {
+				releaseRead = make(chan struct{})
 				read := f.registry.Get("read_file")
 				read.Execute = func(readCtx context.Context, _ map[string]any) (string, error) {
-					canceledRead.Store(true)
+					active := f.spawner.ListActive()
+					if len(active) != 1 {
+						return "", fmt.Errorf("read callback belongs to %d active subagents, want one", len(active))
+					}
+					canceledRead.Store(active[0])
 					cancel()
 					<-readCtx.Done()
+					// Hold the canceled reader through the campaign's
+					// pause acknowledgement. Fixture shutdown joins it.
+					<-releaseRead
 					return "", readCtx.Err()
 				}
 			}
@@ -265,7 +276,33 @@ func TestE2E_CampaignSession_ReadOnlyRunOutcomes(t *testing.T) {
 			if err := orch.SetCampaign(plan); err != nil {
 				t.Fatal(err)
 			}
-			runErr := orch.Run(ctx)
+			var runErr error
+			if releaseRead == nil {
+				runErr = orch.Run(ctx)
+			} else {
+				runResult := make(chan error, 1)
+				go func() { runResult <- orch.Run(ctx) }()
+				returned := false
+				defer func() {
+					close(releaseRead)
+					if !returned {
+						cancel()
+						select {
+						case <-runResult:
+						case <-time.After(5 * time.Second):
+							t.Error("campaign owner did not exit after read release")
+						}
+					}
+				}()
+				// The campaign context has already canceled during the
+				// read. A separate bound detects a waiter that hangs.
+				select {
+				case runErr = <-runResult:
+					returned = true
+				case <-time.After(20 * time.Second):
+					t.Fatal("campaign cancellation did not return while the canceled reader was held")
+				}
+			}
 			switch tc.wantStatus {
 			case campaign.StatusCompleted:
 				if runErr != nil || f.reads.Load() != wantReads {
@@ -276,8 +313,14 @@ func TestE2E_CampaignSession_ReadOnlyRunOutcomes(t *testing.T) {
 					t.Fatalf("failed read: error=%v, context=%v, reads=%d", runErr, ctx.Err(), f.reads.Load())
 				}
 			case campaign.StatusPaused:
-				if !errors.Is(runErr, context.Canceled) || !canceledRead.Load() {
-					t.Fatalf("canceled read: error=%v, reached tool=%t", runErr, canceledRead.Load())
+				child := canceledRead.Load()
+				if !errors.Is(runErr, context.Canceled) || child == nil {
+					t.Fatalf("canceled read: error=%v, reached tool=%t", runErr, child != nil)
+				}
+				select {
+				case <-child.Done():
+					t.Fatal("subagent retired before the canceled read was released")
+				default:
 				}
 			}
 			progress := orch.GetProgress()
@@ -332,6 +375,17 @@ func TestE2E_CampaignSession_ReadOnlyRunOutcomes(t *testing.T) {
 				if progress.CompletedTasks != 0 || persisted.CompletedTasks != 0 || recorded.Status != campaign.TaskPending ||
 					len(recorded.Attempts) != 0 || len(recorded.Artifacts) != 0 {
 					t.Fatalf("interrupted work did not remain available for resume: %+v", recorded)
+				}
+			}
+
+			if child := canceledRead.Load(); child != nil {
+				// A stop request is not retirement. The owner must
+				// report this still-held reader when its wait expires.
+				waitCtx, stopWaiting := context.WithCancel(t.Context())
+				stopWaiting()
+				unjoined, err := f.spawner.Shutdown(waitCtx)
+				if err == nil || len(unjoined) != 1 || unjoined[0] != child.GetID() {
+					t.Fatalf("shutdown acknowledged a held reader: unjoined=%v err=%v", unjoined, err)
 				}
 			}
 
