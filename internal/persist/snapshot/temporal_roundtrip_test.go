@@ -18,6 +18,7 @@ import (
 
 	"codeberg.org/TauCeti/mangle-go/ast"
 	"codeberg.org/TauCeti/mangle-go/factstore"
+	"codeberg.org/TauCeti/mangle-go/symbols"
 )
 
 func TestTemporalSnapshotRoundTripReassertsExactTerms(t *testing.T) {
@@ -98,6 +99,10 @@ func TestSnapshotImportRejectsNativeTermsWithoutFactRepresentation(t *testing.T)
 		{"map", "unsupported structured Mangle constant", *ast.Map(map[*ast.Constant]*ast.Constant{&label: &nested})},
 		{"struct", "unsupported structured Mangle constant", *ast.Struct(map[*ast.Constant]*ast.Constant{&field: &nested})},
 		{"variable", "nonconstant Mangle term", ast.Variable{Symbol: "Unbound"}},
+		{"nested variable", "nonconstant Mangle term", ast.ApplyFn{
+			Function: symbols.Plus,
+			Args:     []ast.BaseTerm{number, ast.Variable{Symbol: "Unbound"}},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

@@ -58,7 +58,7 @@ func evalGroundSource(term ast.BaseTerm, temporalOperand bool, usesZoneData *boo
 		}
 		return result, nil
 	default:
-		return ast.Constant{}, fmt.Errorf("expected a ground Mangle value, got %v", term)
+		return ast.Constant{}, fmt.Errorf("nonconstant Mangle term %T: expected a ground Mangle value, got %v", term, term)
 	}
 }
 
