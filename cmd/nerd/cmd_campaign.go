@@ -11,6 +11,7 @@ import (
 	"codenerd/internal/session"
 	"codenerd/internal/store"
 	coresys "codenerd/internal/system"
+	"codenerd/internal/tools"
 	"codenerd/internal/world"
 	"context"
 	"encoding/json"
@@ -157,7 +158,14 @@ var campaignListCmd = &cobra.Command{
 // a campaign quietly run on defaults.
 func buildCampaignOrchestratorConfig(cortex *coresys.Cortex, cwd string, progressChan chan campaign.Progress, eventChan chan campaign.OrchestratorEvent) (campaign.OrchestratorConfig, campaign.PromptProvider, error) {
 	var cfg campaign.OrchestratorConfig
-	cfg.Workspace = cwd
+	root, err := tools.CanonicalWorkspaceRoot(cwd)
+	if err != nil {
+		return cfg, nil, fmt.Errorf("campaign workspace: %w", err)
+	}
+	// The mission guard and write leases compare against the physical tool
+	// paths. Keep their workspace in the same path namespace.
+	cwd = root
+	cfg.Workspace = root
 	cfg.ProgressChan = progressChan
 	cfg.EventChan = eventChan
 	appCfg, err := config.LoadUserConfig(filepath.Join(cwd, ".nerd", "config.json"))

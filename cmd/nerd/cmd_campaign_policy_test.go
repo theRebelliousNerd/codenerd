@@ -36,3 +36,27 @@ func TestCampaignBuilder_TakesThePolicyFromTheWorkspaceConfig(t *testing.T) {
 		t.Fatal("a config the strict decoder refuses built an orchestrator config; the campaign would run on defaults")
 	}
 }
+
+func TestCampaignBuilder_UsesThePhysicalWorkspaceForAnAlias(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("directory alias unavailable: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".nerd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".nerd", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := buildCampaignOrchestratorConfig(nil, alias, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != root {
+		t.Fatalf("workspace = %q, want resolved root %q", cfg.Workspace, root)
+	}
+}

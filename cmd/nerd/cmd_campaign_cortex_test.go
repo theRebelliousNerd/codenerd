@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -104,7 +105,11 @@ func TestBuildCampaignOrchestratorConfig_CortexBacked(t *testing.T) {
 	if cfg.TaskExecutor != cortex.TaskExecutor {
 		t.Fatalf("TaskExecutor not from Cortex")
 	}
-	if cfg.Workspace != cwd {
-		t.Fatalf("Workspace = %q, want %q", cfg.Workspace, cwd)
+	root, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Workspace != root {
+		t.Fatalf("Workspace = %q, want %q", cfg.Workspace, root)
 	}
 }
