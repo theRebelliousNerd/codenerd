@@ -196,7 +196,7 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) error {
 		if waitErr == nil && status == windows.WAIT_OBJECT_0 {
 			continue
 		}
-		if err := windows.TerminateProcess(process.handle, 1); err != nil {
+		if err := checkChromeTermination(process.handle, windows.TerminateProcess(process.handle, 1)); err != nil {
 			result = errors.Join(result, fmt.Errorf("terminate Chrome process %d: %w", process.pid, err))
 		}
 	}
@@ -218,4 +218,19 @@ func (q *windowsProcessQuerier) KillProcessTree(pid int) error {
 		}
 	}
 	return result
+}
+
+// TerminateProcess reports access denied even on a valid handle after the
+// process has exited. A descendant can exit after the pre-termination probe
+// when its parent is stopped first. Only a signal on the same retained
+// handle proves that the refusal no longer needs a termination.
+func checkChromeTermination(handle windows.Handle, err error) error {
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		return err
+	}
+	status, waitErr := windows.WaitForSingleObject(handle, 0)
+	if waitErr == nil && status == windows.WAIT_OBJECT_0 {
+		return nil
+	}
+	return err
 }
