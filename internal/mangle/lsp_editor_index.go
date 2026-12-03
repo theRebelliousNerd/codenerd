@@ -75,7 +75,7 @@ type lspSpan struct {
 	tokens []lspToken
 }
 
-func (s *LSPServer) indexDocumentLocked(doc *Document) {
+func (s *LSPServer) indexDocumentLocked(doc, prior *Document) {
 	path := uriToPath(doc.URI)
 	source := []rune(doc.Content)
 	tokens := lspTokens(doc.Content, source)
@@ -99,7 +99,18 @@ func (s *LSPServer) indexDocumentLocked(doc *Document) {
 
 	// The normal path pays for one grammar parse. When an edit leaves only
 	// a broken suffix, the terminated prefix can still be parsed together.
+	if doc.editorOpen {
+		doc.parsed = reuseLSPStatements(prior, source, spans)
+		if doc.parsed != nil {
+			for i, span := range spans {
+				s.indexLSPStatement(doc, path, source, span.tokens, doc.parsed[i].shape)
+			}
+			s.runDiagnosticsLocked(doc.URI, doc.Content, nil)
+			return
+		}
+	}
 	unit, err := ParseUnit(strings.NewReader(doc.Content))
+	fullParse := err == nil
 	defer s.runDiagnosticsLocked(doc.URI, doc.Content, err)
 	if err != nil && offset > 0 && offset < len(source) {
 		unit, err = ParseUnit(strings.NewReader(string(source[:offset])))
@@ -107,15 +118,7 @@ func (s *LSPServer) indexDocumentLocked(doc *Document) {
 	if err == nil {
 		decls := lspStatementDecls(unit)
 		if len(decls) == declCount && len(unit.Clauses) == len(spans)-declCount {
-			for _, span := range spans {
-				if span.tokens[0].kind == gen.MangleLexerDECL {
-					s.indexLSPStatement(doc, path, source, span.tokens, &decls[0], nil)
-					decls = decls[1:]
-				} else {
-					s.indexLSPStatement(doc, path, source, span.tokens, nil, &unit.Clauses[0])
-					unit.Clauses = unit.Clauses[1:]
-				}
-			}
+			s.indexLSPStatements(doc, path, source, spans, decls, unit.Clauses, doc.editorOpen && fullParse)
 			return
 		}
 	}
@@ -124,17 +127,75 @@ func (s *LSPServer) indexDocumentLocked(doc *Document) {
 	// that the lexer recovered past rather than accepting a trimmed fragment.
 	for _, span := range spans {
 		end := span.tokens[len(span.tokens)-1].end
-		unit, err := ParseUnit(strings.NewReader(string(source[span.start:end])))
-		if err != nil {
-			continue
-		}
-		switch {
-		case span.tokens[0].kind == gen.MangleLexerDECL && len(unit.Decls) == 2 && len(unit.Clauses) == 0:
-			s.indexLSPStatement(doc, path, source, span.tokens, &unit.Decls[1], nil)
-		case len(unit.Decls) == 1 && len(unit.Clauses) == 1:
-			s.indexLSPStatement(doc, path, source, span.tokens, nil, &unit.Clauses[0])
+		if shape, ok := parseLSPStatement(source[span.start:end], span.tokens[0].kind); ok {
+			s.indexLSPStatement(doc, path, source, span.tokens, shape)
 		}
 	}
+}
+
+func (s *LSPServer) indexLSPStatements(doc *Document, path string, source []rune, spans []lspSpan, decls []ast.Decl, clauses []ast.Clause, remember bool) {
+	if remember {
+		doc.parsed = make([]lspParsedStatement, 0, len(spans))
+	}
+	for _, span := range spans {
+		var shape lspStatementShape
+		if span.tokens[0].kind == gen.MangleLexerDECL {
+			shape = lspDeclShape(decls[0])
+			decls = decls[1:]
+		} else {
+			shape = lspClauseShape(clauses[0])
+			clauses = clauses[1:]
+		}
+		s.indexLSPStatement(doc, path, source, span.tokens, shape)
+		if remember {
+			doc.parsed = append(doc.parsed, lspParsedStatement{span.sourceRange(), shape})
+		}
+	}
+}
+
+func parseLSPStatement(source []rune, firstToken int) (lspStatementShape, bool) {
+	unit, err := ParseUnit(strings.NewReader(string(source)))
+	if err == nil {
+		switch {
+		case firstToken == gen.MangleLexerDECL && len(unit.Decls) == 2 && len(unit.Clauses) == 0:
+			return lspDeclShape(unit.Decls[1]), true
+		case len(unit.Decls) == 1 && len(unit.Clauses) == 1:
+			return lspClauseShape(unit.Clauses[0]), true
+		}
+	}
+	return lspStatementShape{}, false
+}
+
+type lspStatementShape struct {
+	head ast.PredicateSym
+	kind SymbolKind
+	body []ast.PredicateSym
+}
+
+func lspDeclShape(decl ast.Decl) lspStatementShape {
+	return lspStatementShape{head: decl.DeclaredAtom.Predicate, kind: SymbolPredicate}
+}
+
+func lspClauseShape(clause ast.Clause) lspStatementShape {
+	shape := lspStatementShape{head: clause.Head.Predicate, kind: SymbolFact}
+	if clause.Premises == nil {
+		return shape
+	}
+	shape.kind = SymbolRule
+	shape.body = make([]ast.PredicateSym, 0, len(clause.Premises))
+	for _, premise := range clause.Premises {
+		switch p := premise.(type) {
+		case ast.Atom:
+			shape.body = append(shape.body, p.Predicate)
+		case ast.NegAtom:
+			shape.body = append(shape.body, p.Atom.Predicate)
+		case ast.TemporalLiteral:
+			if atom, ok := p.Literal.(ast.Atom); ok {
+				shape.body = append(shape.body, atom.Predicate)
+			}
+		}
+	}
+	return shape
 }
 
 func lspStatementDecls(unit parse.SourceUnit) []ast.Decl {
@@ -150,7 +211,7 @@ func lspStatementDecls(unit parse.SourceUnit) []ast.Decl {
 	return nil
 }
 
-func (s *LSPServer) indexLSPStatement(doc *Document, path string, source []rune, tokens []lspToken, decl *ast.Decl, clause *ast.Clause) {
+func (s *LSPServer) indexLSPStatement(doc *Document, path string, source []rune, tokens []lspToken, shape lspStatementShape) {
 	spelling := func(t lspToken) string { return string(source[t.start:t.end]) }
 	remember := func(t lspToken, symbol string, arity int) {
 		doc.symbols[t.line] = append(doc.symbols[t.line], lspOccurrence{symbol, t.column, arity})
@@ -160,31 +221,19 @@ func (s *LSPServer) indexLSPStatement(doc *Document, path string, source []rune,
 		s.addReference(symbol, path, t.line, t.column, arity, kind)
 	}
 
-	if decl != nil {
-		atom := decl.DeclaredAtom
+	name, arity := shape.head.Symbol, shape.head.Arity
+	if shape.kind == SymbolPredicate {
 		head := tokens[1]
-		remember(head, atom.Predicate.Symbol, len(atom.Args))
-		s.addDefinition(atom.Predicate.Symbol, path, head.line, head.column, SymbolPredicate, len(atom.Args), string(source[tokens[0].start:tokens[len(tokens)-1].end]))
+		remember(head, name, arity)
+		s.addDefinition(name, path, head.line, head.column, SymbolPredicate, arity, string(source[tokens[0].start:tokens[len(tokens)-1].end]))
 	} else {
-		head, name, arity := tokens[0], clause.Head.Predicate.Symbol, len(clause.Head.Args)
-		if clause.Premises == nil {
+		head := tokens[0]
+		if shape.kind == SymbolFact {
 			reference(head, name, arity, RefInFact)
 		} else {
 			s.addDefinition(name, path, head.line, head.column, SymbolRule, arity, "")
 			reference(head, name, arity, RefInHead)
-			body := make([]ast.Atom, 0, len(clause.Premises))
-			for _, premise := range clause.Premises {
-				switch p := premise.(type) {
-				case ast.Atom:
-					body = append(body, p)
-				case ast.NegAtom:
-					body = append(body, p.Atom)
-				case ast.TemporalLiteral:
-					if atom, ok := p.Literal.(ast.Atom); ok {
-						body = append(body, atom)
-					}
-				}
-			}
+			body := shape.body
 			// On an accepted clause every body NAME followed by '(' with
 			// a matching predicate is a real literal. Function terms use
 			// fn: names and cannot appear as those literals.
@@ -197,9 +246,9 @@ func (s *LSPServer) indexLSPStatement(doc *Document, path string, source []rune,
 					inBody = false
 				case gen.MangleLexerNAME:
 					if inBody && len(body) > 0 && tokens[i+1].kind == gen.MangleLexerLPAREN &&
-						spelling(tok) == body[0].Predicate.Symbol {
-						atom := body[0]
-						reference(tok, atom.Predicate.Symbol, len(atom.Args), RefInBody)
+						spelling(tok) == body[0].Symbol {
+						predicate := body[0]
+						reference(tok, predicate.Symbol, predicate.Arity, RefInBody)
 						body = body[1:]
 					}
 				}

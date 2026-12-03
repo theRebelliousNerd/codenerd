@@ -109,7 +109,8 @@ func (s *LSPServer) indexWorkspaceDocument(uri, content string) {
 }
 
 func (s *LSPServer) setDocumentLocked(uri, content string, version int, editorOpen bool) {
-	if prior := s.documents[uri]; prior != nil {
+	prior := s.documents[uri]
+	if prior != nil {
 		if prior.Content == content {
 			prior.Version = version
 			prior.editorOpen = editorOpen
@@ -123,7 +124,7 @@ func (s *LSPServer) setDocumentLocked(uri, content string, version int, editorOp
 		symbols: make(map[int][]lspOccurrence),
 	}
 	s.documents[uri] = doc
-	s.indexDocumentLocked(doc)
+	s.indexDocumentLocked(doc, prior)
 }
 
 // CloseDocument removes a document from the server. An editor close only

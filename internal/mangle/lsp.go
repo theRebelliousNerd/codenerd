@@ -38,6 +38,7 @@ type Document struct {
 	Lines      []string
 	editorOpen bool
 	symbols    map[int][]lspOccurrence
+	parsed     []lspParsedStatement
 }
 
 // Definition represents where a symbol is defined.
