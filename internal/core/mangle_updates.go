@@ -7,6 +7,9 @@ import (
 
 	"codenerd/internal/logging"
 	"codenerd/internal/mangle"
+	"codenerd/internal/types"
+
+	"codeberg.org/TauCeti/mangle-go/ast"
 )
 
 // MangleUpdatePolicy constrains which control-packet updates may be asserted.
@@ -151,7 +154,8 @@ func FilterMangleUpdates(kernel Kernel, updates []string, policy MangleUpdatePol
 		}
 
 		if kernel != nil {
-			if ok, reason := validatePredicateDeclaration(kernel, fact.Predicate, len(fact.Args)); !ok {
+			decl, reason := validatePredicateDeclaration(kernel, fact.Predicate, len(fact.Args))
+			if reason != "" {
 				blocked = append(blocked, MangleUpdateBlock{
 					Index:  i,
 					Update: update,
@@ -159,6 +163,7 @@ func FilterMangleUpdates(kernel Kernel, updates []string, policy MangleUpdatePol
 				})
 				continue
 			}
+			restoreModelUpdateHostStrings(fact.Args, decl)
 		}
 
 		if arg, found := shellEscapingArg(fact); found && !proseOnly(kernel, fact.Predicate) {
@@ -187,8 +192,15 @@ const shellMetacharacters = "`$;|&<>"
 // rendered as strings and are checked whole.
 func shellEscapingArg(fact Fact) (string, bool) {
 	for _, arg := range fact.Args {
-		if s, ok := arg.(string); ok && strings.ContainsAny(s, shellMetacharacters) {
-			return s, true
+		var text string
+		switch value := arg.(type) {
+		case string:
+			text = value
+		case types.MangleString:
+			text = string(value)
+		}
+		if strings.ContainsAny(text, shellMetacharacters) {
+			return text, true
 		}
 	}
 	return "", false
@@ -509,7 +521,7 @@ func predicateAllowed(predicate string, policy MangleUpdatePolicy) bool {
 // sharded production kernel too. It used to type-assert *RealKernel and answer
 // "valid" for anything else -- which on CortexKernel was every model fact, so
 // arity and declaration were never checked in production (found 2026-09-23).
-func validatePredicateDeclaration(kernel Kernel, predicate string, arity int) (bool, string) {
+func validatePredicateDeclaration(kernel Kernel, predicate string, arity int) (*ast.Decl, string) {
 	programInfo := kernel.GetProgramInfo()
 	var schemaValidator *mangle.SchemaValidator
 	if rk, ok := kernel.(*RealKernel); ok && rk != nil {
@@ -519,21 +531,44 @@ func validatePredicateDeclaration(kernel Kernel, predicate string, arity int) (b
 	}
 
 	if programInfo != nil && programInfo.Decls != nil {
-		for predSym := range programInfo.Decls {
+		for predSym, decl := range programInfo.Decls {
 			if predSym.Symbol != predicate {
 				continue
 			}
 			if predSym.Arity != arity {
-				return false, fmt.Sprintf("arity mismatch: %s expects %d args (got %d)", predicate, predSym.Arity, arity)
+				return nil, fmt.Sprintf("arity mismatch: %s expects %d args (got %d)", predicate, predSym.Arity, arity)
 			}
-			return true, ""
+			return decl, ""
 		}
-		return false, fmt.Sprintf("predicate %q not declared", predicate)
+		return nil, fmt.Sprintf("predicate %q not declared", predicate)
 	}
 
 	if schemaValidator != nil && !schemaValidator.IsDeclared(predicate) {
-		return false, fmt.Sprintf("predicate %q not declared", predicate)
+		return nil, fmt.Sprintf("predicate %q not declared", predicate)
 	}
 
-	return true, ""
+	return nil, ""
+}
+
+// restoreModelUpdateHostStrings keeps the Piggyback API's prior slash-ID
+// shorthand in unambiguous host string slots. General source parsing and
+// model update slots admitting names both keep explicit names.
+func restoreModelUpdateHostStrings(args []any, decl *ast.Decl) {
+	if decl == nil || len(decl.Bounds) == 0 {
+		return
+	}
+	for i, arg := range args {
+		if name, ok := arg.(types.MangleAtom); ok && modelUpdateStringSlot(decl, i) {
+			args[i] = string(name)
+		}
+	}
+}
+
+func modelUpdateStringSlot(decl *ast.Decl, i int) bool {
+	for _, bound := range decl.Bounds {
+		if i >= len(bound.Bounds) || !ast.StringBound.Equals(bound.Bounds[i]) {
+			return false
+		}
+	}
+	return true
 }

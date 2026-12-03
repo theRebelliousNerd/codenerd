@@ -44,7 +44,7 @@ func TestCorpus_TurnVerificationRulesLoadAndDerive(t *testing.T) {
 		{"turn_evidence", 7}, {"hollow_success", 2}, {"has_hollow_success", 1},
 		{"turn_created_source", 2}, {"turn_created_test", 3}, {"turn_missing_test", 2},
 	} {
-		if ok, reason := validatePredicateDeclaration(k, pred.name, pred.arity); !ok {
+		if _, reason := validatePredicateDeclaration(k, pred.name, pred.arity); reason != "" {
 			t.Fatalf("%s/%d must be declared in the shipped corpus: %s", pred.name, pred.arity, reason)
 		}
 	}
