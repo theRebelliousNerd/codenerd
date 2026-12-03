@@ -19,41 +19,47 @@ import (
 
 func TestTransactionWritePreservesMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no POSIX mode bits; os.Chmod only toggles the read-only attribute")
-	}
-	if os.Geteuid() == 0 {
-		// Root can write anything, but the mode bits themselves are still
-		// readable, so only the executable-bit assertion below matters here.
-		t.Log("running as root; mode bits are still asserted")
+		t.Skip("Windows has no POSIX mode bits")
 	}
 
-	dir := t.TempDir()
-	script := filepath.Join(dir, "build.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"shared executable", 0o755},
+		{"private executable", 0o700},
+		{"read-only", 0o440},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := filepath.Join(t.TempDir(), "build.sh")
+			if err := os.WriteFile(script, []byte("#!/bin/sh\necho old\n"), 0o600); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			// Creation masks permission bits with the process umask. Set the
+			// donor mode explicitly so the edit starts with the intended bits.
+			if err := os.Chmod(script, tc.mode); err != nil {
+				t.Fatalf("set donor mode: %v", err)
+			}
 
-	if err := atomicfile.WriteFilePreservingMode(script, []byte("#!/bin/sh\necho new\n"), 0o644); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	info, err := os.Stat(script)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	// os.WriteFile applies its perm only when it CREATES the file, so editing
-	// an executable script left the mode alone. atomicfile always creates a new
-	// inode and chmods it, so a constant 0644 here would silently strip +x off
-	// every script this manager edits.
-	if got := info.Mode().Perm(); got != 0o755 {
-		t.Errorf("mode = %o after an edit, want 0755 — the executable bit was stripped", got)
-	}
-	data, err := os.ReadFile(script)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if !strings.Contains(string(data), "echo new") {
-		t.Errorf("contents = %q, want the replacement", data)
+			replacement := "#!/bin/sh\necho new\n"
+			if err := atomicfile.WriteFilePreservingMode(script, []byte(replacement), 0o644); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			info, err := os.Stat(script)
+			if err != nil {
+				t.Fatalf("stat: %v", err)
+			}
+			if got := info.Mode().Perm(); got != tc.mode {
+				t.Errorf("mode = %04o after edit, want %04o", got, tc.mode)
+			}
+			data, err := os.ReadFile(script)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if string(data) != replacement {
+				t.Errorf("contents = %q, want %q", data, replacement)
+			}
+		})
 	}
 }
 
