@@ -3,16 +3,19 @@
 package e2e_test
 
 import (
-	"codenerd/internal/mangle"
 	"context"
 	"errors"
 	"strings"
 	"testing"
 
+	"codenerd/internal/core"
+	"codenerd/internal/mangle"
+	"codenerd/internal/perception"
 	"codenerd/internal/types"
 
 	"codeberg.org/TauCeti/mangle-go/analysis"
 	"codeberg.org/TauCeti/mangle-go/parse"
+	"github.com/stretchr/testify/require"
 )
 
 // ============================================================================
@@ -390,437 +393,99 @@ func TestE2E_Pipeline_Scenario_15_Constraint(t *testing.T) {
 	}
 }
 
-// TestE2E_Pipeline_ExtendedScenario_16 validates secondary invariant 16.
-func TestE2E_Pipeline_ExtendedScenario_16(t *testing.T) {
-	t.Log("Extended invariant 16 check")
+const pipelineReviewResponse = `{"understanding":{
+	"primary_intent":"review","semantic_type":"state","action_type":"review","domain":"architecture",
+	"scope":{"level":"file","target":"guide.md","file":"docs/guide.md"},
+	"user_constraints":["read_only"],"confidence":0.9,
+	"suggested_approach":{"mode":"normal","primary_shard":"coder","tools_needed":["read_file"]}
+},"surface_response":"I can review the guide."}`
 
-	ruleBody := `invariant_check(16) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 16 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 16 parse returned nil AST")
-	}
+func newPipelineClassifier(t *testing.T, replies ...string) (*perception.UnderstandingTransducer, *core.RealKernel) {
+	t.Helper()
+	kernel, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	require.NoError(t, err)
+	tr, ok := newPerceptionTransducer(t, newPCEMockClient(replies...)).(*perception.UnderstandingTransducer)
+	require.True(t, ok)
+	tr.SetKernel(kernel)
+	return tr, kernel
 }
 
-// TestE2E_Pipeline_ExtendedScenario_17 validates secondary invariant 17.
-func TestE2E_Pipeline_ExtendedScenario_17(t *testing.T) {
-	t.Log("Extended invariant 17 check")
-
-	ruleBody := `invariant_check(17) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 17 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 17 parse returned nil AST")
-	}
+func requirePipelineFact(t *testing.T, kernel *core.RealKernel, predicate string, args ...any) {
+	t.Helper()
+	facts, err := kernel.Query(predicate)
+	require.NoError(t, err)
+	require.Equal(t, []core.Fact{{Predicate: predicate, Args: args}}, facts)
 }
 
-// TestE2E_Pipeline_ExtendedScenario_18 validates secondary invariant 18.
-func TestE2E_Pipeline_ExtendedScenario_18(t *testing.T) {
-	t.Log("Extended invariant 18 check")
+func TestE2E_Pipeline_ReadOnlyClassificationPublishesExactRoutingFacts(t *testing.T) {
+	const explainResponse = `{"understanding":{
+		"primary_intent":"explain","semantic_type":"mechanism","action_type":"explain","domain":"testing",
+		"scope":{"level":"function","target":"retryLoop","file":"worker.go","symbol":"retryLoop"},
+		"user_constraints":["read_only"],"confidence":0.85,
+		"signals":{"is_question":true},
+		"suggested_approach":{"mode":"normal","primary_shard":"coder","tools_needed":["read_file"]}
+	},"surface_response":"I can explain the retry loop."}`
 
-	ruleBody := `invariant_check(18) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 18 parse failed: %v", err)
-	}
+	tr, kernel := newPipelineClassifier(t, pipelineReviewResponse, explainResponse)
+	ctx := t.Context()
+	review, err := tr.ParseIntent(ctx, "Review docs/guide.md without modifying it.")
+	require.NoError(t, err)
+	require.Equal(t, perception.ClassificationAdmitted, review.Outcome.Disposition)
+	require.Equal(t, []any{types.MangleAtom("/current_intent"), types.MangleAtom("/query"),
+		types.MangleAtom("/review"), "docs/guide.md", "read_only"}, review.ToFact().Args)
+	requirePipelineFact(t, kernel, "current_understanding", "/state", "/review", "/architecture", "/file")
+	requirePipelineFact(t, kernel, "derived_primary_shard", "/reviewer")
 
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 18 parse returned nil AST")
-	}
+	explanation, err := tr.ParseIntent(ctx, "Explain the retryLoop function in worker.go without changes.")
+	require.NoError(t, err)
+	require.Equal(t, perception.ClassificationAdmitted, explanation.Outcome.Disposition)
+	require.Equal(t, []any{types.MangleAtom("/current_intent"), types.MangleAtom("/query"),
+		types.MangleAtom("/explain"), "retryLoop", "read_only"}, explanation.ToFact().Args)
+	requirePipelineFact(t, kernel, "current_understanding", "/mechanism", "/explain", "/testing", "/function")
+	understanding := tr.GetLastUnderstanding()
+	require.NotNil(t, understanding)
+	require.NotNil(t, understanding.Routing)
+	require.True(t, understanding.IsReadOnly())
+	require.Subset(t, understanding.Routing.BlockedTools, []string{"write_file", "edit_file"})
 }
 
-// TestE2E_Pipeline_ExtendedScenario_19 validates secondary invariant 19.
-func TestE2E_Pipeline_ExtendedScenario_19(t *testing.T) {
-	t.Log("Extended invariant 19 check")
+func TestE2E_Pipeline_MalformedClassificationReplacesOnlyItsOutcome(t *testing.T) {
+	const current = "/current_intent"
+	const independent = "/independent_intent"
+	tr, kernel := newPipelineClassifier(t, pipelineReviewResponse,
+		`{"understanding":{"semantic_type":"state","action_type":17,"confidence":0.9}}`)
 
-	ruleBody := `invariant_check(19) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 19 parse failed: %v", err)
-	}
+	review, err := tr.ParseIntent(t.Context(), "Review docs/guide.md without modifying it.")
+	require.NoError(t, err)
+	require.Equal(t, perception.ClassificationAdmitted, review.Outcome.Disposition)
+	require.NoError(t, perception.AdmitClassification(kernel, current, review))
+	require.NoError(t, perception.AdmitClassification(kernel, independent, review))
 
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 19 parse returned nil AST")
+	invalid, err := tr.ParseIntent(t.Context(), "Explain this glossary entry without changes.")
+	require.NoError(t, err)
+	require.Equal(t, perception.ClassificationInvalidResponse, invalid.Outcome.Disposition)
+	require.Nil(t, tr.GetLastUnderstanding())
+	var stop *perception.ClassificationStop
+	require.ErrorAs(t, perception.AdmitClassification(kernel, current, invalid), &stop)
+	require.Equal(t, "/retry", stop.Action)
+	requirePipelineFact(t, kernel, "classification_failed", current)
+	rows, err := kernel.Query("classification_outcome")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	dispositions := make(map[string]string, 2)
+	for _, row := range rows {
+		require.Len(t, row.Args, 5)
+		dispositions[types.ExtractString(row.Args[0])] = types.ExtractString(row.Args[1])
 	}
+	require.Equal(t, map[string]string{current: "/invalid_response", independent: "/admitted"}, dispositions)
 }
 
-// TestE2E_Pipeline_ExtendedScenario_20 validates secondary invariant 20.
-func TestE2E_Pipeline_ExtendedScenario_20(t *testing.T) {
-	t.Log("Extended invariant 20 check")
-
-	ruleBody := `invariant_check(20) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 20 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 20 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_21 validates secondary invariant 21.
-func TestE2E_Pipeline_ExtendedScenario_21(t *testing.T) {
-	t.Log("Extended invariant 21 check")
-
-	ruleBody := `invariant_check(21) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 21 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 21 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_22 validates secondary invariant 22.
-func TestE2E_Pipeline_ExtendedScenario_22(t *testing.T) {
-	t.Log("Extended invariant 22 check")
-
-	ruleBody := `invariant_check(22) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 22 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 22 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_23 validates secondary invariant 23.
-func TestE2E_Pipeline_ExtendedScenario_23(t *testing.T) {
-	t.Log("Extended invariant 23 check")
-
-	ruleBody := `invariant_check(23) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 23 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 23 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_24 validates secondary invariant 24.
-func TestE2E_Pipeline_ExtendedScenario_24(t *testing.T) {
-	t.Log("Extended invariant 24 check")
-
-	ruleBody := `invariant_check(24) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 24 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 24 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_25 validates secondary invariant 25.
-func TestE2E_Pipeline_ExtendedScenario_25(t *testing.T) {
-	t.Log("Extended invariant 25 check")
-
-	ruleBody := `invariant_check(25) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 25 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 25 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_26 validates secondary invariant 26.
-func TestE2E_Pipeline_ExtendedScenario_26(t *testing.T) {
-	t.Log("Extended invariant 26 check")
-
-	ruleBody := `invariant_check(26) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 26 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 26 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_27 validates secondary invariant 27.
-func TestE2E_Pipeline_ExtendedScenario_27(t *testing.T) {
-	t.Log("Extended invariant 27 check")
-
-	ruleBody := `invariant_check(27) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 27 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 27 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_28 validates secondary invariant 28.
-func TestE2E_Pipeline_ExtendedScenario_28(t *testing.T) {
-	t.Log("Extended invariant 28 check")
-
-	ruleBody := `invariant_check(28) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 28 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 28 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_29 validates secondary invariant 29.
-func TestE2E_Pipeline_ExtendedScenario_29(t *testing.T) {
-	t.Log("Extended invariant 29 check")
-
-	ruleBody := `invariant_check(29) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 29 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 29 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_30 validates secondary invariant 30.
-func TestE2E_Pipeline_ExtendedScenario_30(t *testing.T) {
-	t.Log("Extended invariant 30 check")
-
-	ruleBody := `invariant_check(30) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 30 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 30 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_31 validates secondary invariant 31.
-func TestE2E_Pipeline_ExtendedScenario_31(t *testing.T) {
-	t.Log("Extended invariant 31 check")
-
-	ruleBody := `invariant_check(31) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 31 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 31 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_32 validates secondary invariant 32.
-func TestE2E_Pipeline_ExtendedScenario_32(t *testing.T) {
-	t.Log("Extended invariant 32 check")
-
-	ruleBody := `invariant_check(32) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 32 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 32 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_33 validates secondary invariant 33.
-func TestE2E_Pipeline_ExtendedScenario_33(t *testing.T) {
-	t.Log("Extended invariant 33 check")
-
-	ruleBody := `invariant_check(33) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 33 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 33 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_34 validates secondary invariant 34.
-func TestE2E_Pipeline_ExtendedScenario_34(t *testing.T) {
-	t.Log("Extended invariant 34 check")
-
-	ruleBody := `invariant_check(34) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 34 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 34 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_35 validates secondary invariant 35.
-func TestE2E_Pipeline_ExtendedScenario_35(t *testing.T) {
-	t.Log("Extended invariant 35 check")
-
-	ruleBody := `invariant_check(35) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 35 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 35 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_36 validates secondary invariant 36.
-func TestE2E_Pipeline_ExtendedScenario_36(t *testing.T) {
-	t.Log("Extended invariant 36 check")
-
-	ruleBody := `invariant_check(36) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 36 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 36 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_37 validates secondary invariant 37.
-func TestE2E_Pipeline_ExtendedScenario_37(t *testing.T) {
-	t.Log("Extended invariant 37 check")
-
-	ruleBody := `invariant_check(37) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 37 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 37 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_38 validates secondary invariant 38.
-func TestE2E_Pipeline_ExtendedScenario_38(t *testing.T) {
-	t.Log("Extended invariant 38 check")
-
-	ruleBody := `invariant_check(38) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 38 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 38 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_39 validates secondary invariant 39.
-func TestE2E_Pipeline_ExtendedScenario_39(t *testing.T) {
-	t.Log("Extended invariant 39 check")
-
-	ruleBody := `invariant_check(39) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 39 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 39 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_40 validates secondary invariant 40.
-func TestE2E_Pipeline_ExtendedScenario_40(t *testing.T) {
-	t.Log("Extended invariant 40 check")
-
-	ruleBody := `invariant_check(40) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 40 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 40 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_41 validates secondary invariant 41.
-func TestE2E_Pipeline_ExtendedScenario_41(t *testing.T) {
-	t.Log("Extended invariant 41 check")
-
-	ruleBody := `invariant_check(41) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 41 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 41 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_42 validates secondary invariant 42.
-func TestE2E_Pipeline_ExtendedScenario_42(t *testing.T) {
-	t.Log("Extended invariant 42 check")
-
-	ruleBody := `invariant_check(42) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 42 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 42 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_43 validates secondary invariant 43.
-func TestE2E_Pipeline_ExtendedScenario_43(t *testing.T) {
-	t.Log("Extended invariant 43 check")
-
-	ruleBody := `invariant_check(43) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 43 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 43 parse returned nil AST")
-	}
-}
-
-// TestE2E_Pipeline_ExtendedScenario_44 validates secondary invariant 44.
-func TestE2E_Pipeline_ExtendedScenario_44(t *testing.T) {
-	t.Log("Extended invariant 44 check")
-
-	ruleBody := `invariant_check(44) :- system_active().`
-	parsed, err := mangle.ParseUnit(strings.NewReader(ruleBody))
-	if err != nil {
-		t.Fatalf("Extended 44 parse failed: %v", err)
-	}
-
-	if len(parsed.Decls) == 0 {
-		t.Fatalf("Extended 44 parse returned nil AST")
-	}
+func TestE2E_Pipeline_MangleParserPreservesConstantRule(t *testing.T) {
+	const rule = "invariant_check(16) :- system_active()."
+	unit, err := mangle.ParseUnit(strings.NewReader(rule))
+	require.NoError(t, err)
+	require.Len(t, unit.Clauses, 1)
+	require.Equal(t, rule, unit.Clauses[0].String())
+	_, err = mangle.ParseUnit(strings.NewReader("invariant_check(16) :- system_active(."))
+	require.Error(t, err)
 }
