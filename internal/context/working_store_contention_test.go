@@ -137,7 +137,9 @@ type cancelAfterWorkingArchiveConnect struct {
 
 func (c cancelAfterWorkingArchiveConnect) Connect(ctx context.Context) (driver.Conn, error) {
 	conn, err := c.Connector.Connect(ctx)
-	c.cancel()
+	if err == nil {
+		c.cancel()
+	}
 	return conn, err
 }
 
