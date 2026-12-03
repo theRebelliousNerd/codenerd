@@ -32,12 +32,14 @@ func (v *VirtualStore) getQueryGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
 		return nil, nil
 	}
 
-	// 1. Extract QueryType
-	qTypeTerm, ok := query.Args[0].(ast.Constant)
-	if !ok {
+	// A query with no operation to dispatch still yields no rows.
+	if _, unbound := query.Args[0].(ast.Variable); unbound {
 		return nil, nil
 	}
-	qType := constStringValue(qTypeTerm)
+	qType, ok := graphInputText(query.Args[0])
+	if !ok {
+		return nil, fmt.Errorf("query_graph: QueryType must be a string, name, or bytes")
+	}
 
 	// Direct kernel reads bypass Mangle's mode check. Do not turn a free
 	// variable (including one inside a structured term) into lookup data.
@@ -49,9 +51,12 @@ func (v *VirtualStore) getQueryGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
 			return nil, fmt.Errorf("query_graph: Params must be bound")
 		}
 	}
-	params := map[string]any{"arg": constStringValue(paramTerm)}
+	text, ok := graphInputText(paramTerm)
+	if !ok {
+		return nil, fmt.Errorf("query_graph: Params must be a string, name, or bytes")
+	}
+	params := map[string]any{"arg": text}
 
-	// 3. Execute Query
 	result, err := gq.QueryGraph(qType, params)
 	if err != nil {
 		// Missing evidence and unreadable evidence have different rule
@@ -68,26 +73,22 @@ func (v *VirtualStore) getQueryGraphAtoms(query ast.Atom) ([]ast.Atom, error) {
 	return []ast.Atom{ast.NewAtom("query_graph", query.Args[0], query.Args[1], resTerm)}, nil
 }
 
-// constStringValue extracts a constant term's value without round-tripping
-// through surface syntax. String()/Bytes Symbol already holds the parsed
-// value with escapes resolved; re-serializing and trimming quotes instead
-// leaks backslashes ("A\"B" arrived as A\"B) and eats significant edge
-// quotes. Names keep their leading-sigil strip.
-func constStringValue(term ast.BaseTerm) string {
-	if c, ok := term.(ast.Constant); ok {
-		if c.Type == ast.StringType || c.Type == ast.BytesType {
-			return c.Symbol
-		}
-		return strings.TrimPrefix(c.Symbol, "/")
+// graphInputText reads only the declared text types. String and byte symbols
+// already contain the parsed value, including any significant edge quotes.
+// Name literals retain the adapter's convention of ignoring the name sigil.
+func graphInputText(term ast.BaseTerm) (string, bool) {
+	c, ok := term.(ast.Constant)
+	if !ok {
+		return "", false
 	}
-	return cleanMangleString(term.String())
-}
-
-// Helper to clean Mangle strings (remove quotes, leading slashes)
-func cleanMangleString(s string) string {
-	s = strings.TrimPrefix(s, "/")
-	s = strings.Trim(s, "\"")
-	return s
+	switch c.Type {
+	case ast.StringType, ast.BytesType:
+		return c.Symbol, true
+	case ast.NameType:
+		return strings.TrimPrefix(c.Symbol, "/"), true
+	default:
+		return "", false
+	}
 }
 
 // goToMangleTerm converts graph results with an explicit Mangle representation.
