@@ -204,7 +204,10 @@ func appendCanonValue(buf []byte, v any) []byte {
 	case float64:
 		return appendFloatIdentity(buf, value)
 	case time.Time:
-		return strconv.AppendInt(append(buf, "time:"...), value.UnixNano(), 10)
+		// A key is consulted before admission and during exact retraction.
+		// UnixNano wraps outside the native range, so use the full instant.
+		buf = strconv.AppendInt(append(buf, "time:"...), value.Unix(), 10)
+		return strconv.AppendInt(append(buf, '.'), int64(value.Nanosecond()), 10)
 	case time.Duration:
 		return strconv.AppendInt(append(buf, "duration:"...), int64(value), 10)
 	case map[string]any, []any, []string, []int, []int64, []float64:

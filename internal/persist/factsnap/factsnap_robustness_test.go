@@ -732,3 +732,35 @@ func BenchmarkVerifyWithSidecar16MiB(b *testing.B) {
 		}
 	}
 }
+
+func TestSnapshotScalarSourcePreservesOrRejectsBeforePublication(t *testing.T) {
+	for name, codec := range map[string]Codec{"gzip": CodecGzip, "zstd": CodecZstd} {
+		t.Run(name, func(t *testing.T) {
+			base := filepath.Join(t.TempDir(), "retained")
+			args := []any{types.MangleString("a\rb\r\nc"), types.MangleAtom("/a/b/c"), time.Unix(0, -1)}
+			previous := types.Fact{Predicate: "observed", Args: args}
+			path, err := WritePath(base, []types.Fact{previous}, Options{Codec: codec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, bad := range []any{types.MangleAtom("/a,b"), types.MangleString(string([]byte{0xff})), time.Time{}} {
+				next := types.Fact{Predicate: "observed", Args: []any{bad}}
+				if _, err := WritePath(base, []types.Fact{next}, Options{Codec: codec}); err == nil {
+					t.Fatalf("published unrepresentable %T(%v)", bad, bad)
+				}
+			}
+			got, err := Read(path)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("read previous snapshot: %v, %v", got, err)
+			}
+			wantAtom, err := previous.ToAtom()
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotAtom, err := got[0].ToAtom()
+			if err != nil || !gotAtom.Equals(wantAtom) {
+				t.Fatalf("original typed snapshot changed: %v, %v", gotAtom, err)
+			}
+		})
+	}
+}

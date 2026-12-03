@@ -171,3 +171,32 @@ func TestFactString_WhenAnySupportedArgType_ShouldParseBackAsMangle(t *testing.T
 		})
 	}
 }
+
+func TestMarshalMangleWritesAdmittedConstants(t *testing.T) {
+	fact := types.Fact{Predicate: "observed", Args: []any{
+		types.MangleAtom("plain"), types.MangleString("/text"), types.MangleAtom("/a/b/c%20d"),
+		"line\r\nend\r", "tab\tquote'\" nul\x00 λ", []any{true, "a"},
+		math.Copysign(0, -1), math.SmallestNonzeroFloat64,
+	}}
+	want, err := fact.ToAtom()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := fact.MarshalMangle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit, err := mangle.ParseUnit(strings.NewReader(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unit.Clauses) != 1 || !unit.Clauses[0].Head.Equals(want) {
+		t.Fatalf("reparsed %q as %v, want %v", source, unit.Clauses, want)
+	}
+	for _, arg := range []any{types.MangleAtom("/a,b"), types.MangleAtom("/a b"), types.MangleString(string([]byte{0xff})), math.Inf(1), math.NaN(), make(chan int)} {
+		fact.Args = []any{arg}
+		if got, err := fact.MarshalMangle(); err == nil || got != "" {
+			t.Errorf("unrepresentable argument %T(%v) produced %q, error %v", arg, arg, got, err)
+		}
+	}
+}

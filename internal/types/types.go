@@ -145,19 +145,18 @@ func hasFileExtension(v string) bool {
 	return false
 }
 
-// String renders a fact with the historical quoted form for temporal
-// arguments. Use MangleSource when a program must reload native temporal types.
-func (f Fact) String() string {
-	return f.renderMangle(false)
-}
-
 // MangleSource renders a fact for reload by the Mangle evaluator. Native
-// temporal arguments use the engine's built-in constructors.
+// temporal arguments use the engine's built-in constructors. It returns the
+// empty string when an argument cannot be rendered. Writers use MarshalMangle
+// to report the error before publishing a file.
 func (f Fact) MangleSource() string {
-	return f.renderMangle(true)
+	source, _ := f.MarshalMangle()
+	return source
 }
 
-func (f Fact) renderMangle(nativeTemporal bool) string {
+// String renders a fact for display, including the original spelling of
+// times outside the evaluator's native nanosecond range.
+func (f Fact) String() string {
 	buf := make([]byte, 0, len(f.Predicate)+2+24*len(f.Args))
 	buf = append(buf, f.Predicate...)
 	buf = append(buf, '(')
@@ -189,17 +188,9 @@ func (f Fact) renderMangle(nativeTemporal bool) string {
 			// ToAtom widens float32, so preserve the entire widened value.
 			buf = appendMangleFloat(buf, float64(v))
 		case time.Time:
-			if nativeTemporal {
-				buf = append(buf, ast.Time(v.UnixNano()).String()...)
-			} else {
-				buf = strconv.AppendQuote(buf, v.Format(time.RFC3339Nano))
-			}
+			buf = strconv.AppendQuote(buf, v.Format(time.RFC3339Nano))
 		case time.Duration:
-			if nativeTemporal {
-				buf = append(buf, ast.Duration(int64(v)).String()...)
-			} else {
-				buf = strconv.AppendQuote(buf, v.String())
-			}
+			buf = strconv.AppendQuote(buf, v.String())
 		case bool:
 			if v {
 				buf = append(buf, "/true"...)
@@ -307,8 +298,11 @@ func (f Fact) ToAtom() (ast.Atom, error) {
 		case float64:
 			terms = append(terms, ast.Float64(v))
 		case time.Time:
-			// Native TimeType: store as Unix nanoseconds
-			terms = append(terms, ast.Time(v.UnixNano()))
+			nanos := v.UnixNano()
+			if !time.Unix(0, nanos).Equal(v) {
+				return ast.Atom{}, fmt.Errorf("Fact(%s): time %s at index %d is outside the signed Unix nanosecond range", f.Predicate, v, len(terms))
+			}
+			terms = append(terms, ast.Time(nanos))
 		case time.Duration:
 			// Native DurationType: store as nanoseconds
 			terms = append(terms, ast.Duration(int64(v)))

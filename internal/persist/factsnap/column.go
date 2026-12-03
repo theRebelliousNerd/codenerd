@@ -4,15 +4,17 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"codenerd/internal/types"
 
 	"codeberg.org/TauCeti/mangle-go/ast"
 	"codeberg.org/TauCeti/mangle-go/factstore"
 )
 
-// SimpleColumn writes the String of each argument. The pinned formatter
-// prints whole floats as integers, which the reader gives a different type.
-// Project a floating-point spelling only for serialization, after the store
-// has kept the original atoms distinct.
+// SimpleColumn writes each argument as source. Keep the native atoms in the
+// store and override a spelling only when the reader would change its value.
 type snapshotColumnStore struct {
 	factstore.ReadOnlyFactStore
 }
@@ -22,20 +24,35 @@ func (s snapshotColumnStore) GetFacts(query ast.Atom, visit func(ast.Atom) error
 		var args []ast.BaseTerm
 		for i, arg := range fact.Args {
 			c, ok := arg.(ast.Constant)
-			if !ok || c.Type != ast.Float64Type {
+			if !ok {
 				continue
 			}
-			value, _ := c.Float64Value()
-			if math.IsNaN(value) || math.IsInf(value, 0) {
-				return fmt.Errorf("%s/%d argument %d: nonfinite float", fact.Predicate.Symbol, fact.Predicate.Arity, i+1)
+			var literal string
+			var err error
+			switch c.Type {
+			case ast.Float64Type:
+				value, _ := c.Float64Value()
+				if math.IsNaN(value) || math.IsInf(value, 0) {
+					err = fmt.Errorf("nonfinite float")
+				} else if value == math.Trunc(value) {
+					literal = c.String() + ".0"
+				}
+			case ast.NameType:
+				_, err = types.FactConstantSource(c)
+			case ast.StringType:
+				if strings.ContainsRune(c.Symbol, '\r') || !utf8.ValidString(c.Symbol) {
+					literal, err = types.FactConstantSource(c)
+				}
 			}
-			if value != math.Trunc(value) {
-				continue
+			if err != nil {
+				return fmt.Errorf("%s/%d argument %d: %w", fact.Predicate.Symbol, fact.Predicate.Arity, i+1, err)
 			}
-			if args == nil {
-				args = slices.Clone(fact.Args)
+			if literal != "" {
+				if args == nil {
+					args = slices.Clone(fact.Args)
+				}
+				args[i] = snapshotLiteral{c, literal}
 			}
-			args[i] = wholeFloatLiteral{Constant: c}
 		}
 		if args != nil {
 			fact.Args = args
@@ -44,6 +61,9 @@ func (s snapshotColumnStore) GetFacts(query ast.Atom, visit func(ast.Atom) error
 	})
 }
 
-type wholeFloatLiteral struct{ ast.Constant }
+type snapshotLiteral struct {
+	ast.Constant
+	source string
+}
 
-func (f wholeFloatLiteral) String() string { return f.Constant.String() + ".0" }
+func (f snapshotLiteral) String() string { return f.source }

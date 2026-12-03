@@ -252,8 +252,12 @@ func runSnapshotList(cmd *cobra.Command, args []string) error {
 // produces a byte-identical file and diffs stay meaningful.
 func writeFactsAsMangle(dest, source string, facts []types.Fact) error {
 	lines := make([]string, 0, len(facts))
-	for _, f := range facts {
-		lines = append(lines, f.MangleSource())
+	for i, f := range facts {
+		line, err := f.MarshalMangle()
+		if err != nil {
+			return fmt.Errorf("render snapshot fact %d: %w", i, err)
+		}
+		lines = append(lines, line)
 	}
 	sort.Strings(lines)
 
