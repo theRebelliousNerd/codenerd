@@ -86,6 +86,7 @@ func TestCLI_SubcommandGroups_MatchExpectedSets(t *testing.T) {
 		"nerd dom":              {"apply", "demo", "edit", "get", "inspect", "replace"},
 		"nerd embedding":        {"reembed", "set", "stats"},
 		"nerd gates":            {"diff", "measure"},
+		"nerd init":             {"restore-backup"},
 		"nerd knowledge":        {"list", "refresh", "search"},
 		"nerd mcp":              {"list", "metrics", "select", "status", "tools"},
 		"nerd memory":           {"prune", "status"},
@@ -115,10 +116,10 @@ func TestCLI_SubcommandGroups_MatchExpectedSets(t *testing.T) {
 
 func TestCLI_TotalCommandCount(t *testing.T) {
 	paths := walkCommandPaths(t)
-	// Root + 60 top-level + 82 subcommands. Any add/remove must update this
-	// pin deliberately, with the group sets above saying where it landed.
-	if len(paths) != 145 {
-		t.Errorf("reachable command paths = %d, want 145", len(paths))
+	// New commands must also appear in the top-level or group sets above.
+	const want = 1 + 60 + 85 // root, top-level commands, subcommands
+	if len(paths) != want {
+		t.Errorf("reachable command paths = %d, want %d", len(paths), want)
 	}
 }
 
