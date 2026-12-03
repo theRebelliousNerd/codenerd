@@ -134,3 +134,137 @@ func TestBackupCheckpointsLiteralDatabasePath(t *testing.T) {
 	_, err = os.Stat(base)
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestOwnedSQLiteConsumersSharePhysicalWALThroughFileAlias(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "actual workspace.db")
+	writer := newOwnedSQLiteWALFixture(t, physical)
+	alias := filepath.Join(root, "workspace alias.db")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+	assertOwnedSQLiteWALThroughAlias(t, alias, writer)
+	require.True(t, backupFixtureLinksSameFile(t, alias, physical))
+}
+
+func TestOwnedSQLiteConsumersRejectConflictingAliasSidecar(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "workspace.db")
+	writer := newOwnedSQLiteWALFixture(t, physical)
+	alias := filepath.Join(root, "alias.db")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+	sidecar := alias + "-wal"
+	const sentinel = "independent alias sidecar"
+	require.NoError(t, os.WriteFile(sidecar, []byte(sentinel), 0o600))
+	consumer, err := NewLocalStore(alias)
+	require.Nil(t, consumer)
+	require.ErrorContains(t, err, "separate sidecar")
+	_, _, err = CheckMigrationNeeded(alias)
+	require.ErrorContains(t, err, "separate sidecar")
+	_, err = RunAllMigrations(alias, CurrentSchemaVersion)
+	require.ErrorContains(t, err, "separate sidecar")
+
+	var marker string
+	require.NoError(t, writer.GetDB().QueryRow("SELECT value FROM owned_wal_marker").Scan(&marker))
+	require.Equal(t, "held in physical WAL", marker)
+	preserved, err := os.ReadFile(sidecar)
+	require.NoError(t, err)
+	require.Equal(t, sentinel, string(preserved))
+}
+
+func TestOwnedSQLiteConsumersCreateMissingLeafThroughParentAlias(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "real-directory")
+	require.NoError(t, os.Mkdir(physical, 0o700))
+	alias := filepath.Join(root, "directory-alias")
+	if err := os.Symlink(physical, alias); err != nil {
+		t.Skipf("workspace symlink unavailable: %v", err)
+	}
+	missing := filepath.Join(alias, "missing.db")
+	needed, version, err := CheckMigrationNeeded(missing)
+	require.NoError(t, err)
+	require.False(t, needed)
+	require.Zero(t, version)
+	require.NoFileExists(t, filepath.Join(physical, "missing.db"))
+	created, err := NewLocalStore(missing)
+	require.NoError(t, err)
+	require.NoError(t, created.Close())
+	require.FileExists(t, filepath.Join(physical, "missing.db"))
+	require.True(t, backupFixtureLinksSameFile(t, alias, physical))
+
+	dangling := filepath.Join(root, "dangling.db")
+	target := filepath.Join(root, "absent.db")
+	require.NoError(t, os.Symlink(target, dangling))
+	created, err = NewLocalStore(dangling)
+	require.Nil(t, created)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoFileExists(t, target)
+}
+
+func TestCheckMigrationNeededKeepsOriginalJournalMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	db, err := sql.Open("sqlite3", storeFixtureSQLiteURI(path))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	require.NoError(t, SetSchemaVersion(db, CurrentSchemaVersion))
+	var journal string
+	require.NoError(t, db.QueryRow("PRAGMA journal_mode=DELETE").Scan(&journal))
+	require.Equal(t, "delete", journal)
+
+	needed, version, err := CheckMigrationNeeded(path)
+	require.NoError(t, err)
+	require.False(t, needed)
+	require.Equal(t, CurrentSchemaVersion, version)
+	require.NoError(t, db.QueryRow("PRAGMA journal_mode").Scan(&journal))
+	require.Equal(t, "delete", journal)
+}
+
+func newOwnedSQLiteWALFixture(t *testing.T, physical string) *LocalStore {
+	t.Helper()
+	writer, err := NewLocalStore(physical)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	db := writer.GetDB()
+	var journal string
+	require.NoError(t, db.QueryRow("PRAGMA journal_mode").Scan(&journal))
+	require.Equal(t, "wal", journal)
+	require.NoError(t, SetSchemaVersion(db, CurrentSchemaVersion))
+	_, err = db.Exec("CREATE TABLE owned_wal_marker(value TEXT)")
+	require.NoError(t, err)
+	_, err = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	require.NoError(t, err)
+	tx, err := db.Begin()
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.Exec("UPDATE schema_versions SET version = ?", CurrentSchemaVersion-1)
+	require.NoError(t, err)
+	_, err = tx.Exec("INSERT INTO owned_wal_marker VALUES ('held in physical WAL')")
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	require.FileExists(t, physical+"-wal")
+	return writer
+}
+
+func assertOwnedSQLiteWALThroughAlias(t *testing.T, alias string, writer *LocalStore) {
+	t.Helper()
+	needed, version, err := CheckMigrationNeeded(alias)
+	require.NoError(t, err)
+	require.True(t, needed)
+	require.Equal(t, CurrentSchemaVersion-1, version)
+	migration, err := RunAllMigrations(alias, CurrentSchemaVersion-1)
+	require.NoError(t, err)
+	require.Equal(t, CurrentSchemaVersion-1, migration.FromVersion)
+
+	reader, err := NewLocalStore(alias)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	var marker string
+	require.NoError(t, reader.GetDB().QueryRow("SELECT value FROM owned_wal_marker").Scan(&marker))
+	require.Equal(t, "held in physical WAL", marker)
+	_, err = reader.GetDB().Exec("INSERT INTO owned_wal_marker VALUES ('written through alias')")
+	require.NoError(t, err)
+	require.NoError(t, writer.GetDB().QueryRow("SELECT value FROM owned_wal_marker ORDER BY rowid DESC LIMIT 1").Scan(&marker))
+	require.Equal(t, "written through alias", marker)
+}

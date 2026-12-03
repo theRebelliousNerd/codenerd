@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"codenerd/internal/logging"
-	"codenerd/internal/sqlitepath"
 )
 
 // Schema versions:
@@ -617,7 +616,7 @@ func RunAllMigrations(dbPath string, targetVersion int) (_ *MigrationResult, res
 
 	logging.Store("Starting migration process for database: %s", dbPath)
 
-	dsn, err := sqlitepath.URI(dbPath, "")
+	dsn, err := ownedSQLiteURI(dbPath, "", true)
 	if err != nil {
 		return nil, fmt.Errorf("prepare database path for migration: %w", err)
 	}
@@ -768,7 +767,7 @@ func CheckMigrationNeeded(dbPath string) (bool, int, error) {
 		return false, 0, nil
 	}
 
-	dsn, err := sqlitepath.URI(dbPath, "")
+	dsn, err := ownedSQLiteURI(dbPath, "mode=ro", false)
 	if err != nil {
 		return false, 0, fmt.Errorf("prepare database path for migration check: %w", err)
 	}
@@ -778,7 +777,7 @@ func CheckMigrationNeeded(dbPath string) (bool, int, error) {
 		return false, 0, fmt.Errorf("failed to open database: %w", err)
 	}
 	defer db.Close()
-	ApplyDefaultPragmas(db, ProfileQuery)
+	ApplyDefaultPragmas(db, ProfileReadOnly)
 
 	currentVersion, err := getSchemaVersion(db)
 	if err != nil {
