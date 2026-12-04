@@ -22,3 +22,11 @@ func TestSectionTextIsTheSectionsOwnProse(t *testing.T) {
 		}
 	}
 }
+
+func TestSectionTextKeepsLastMatchForCollidingHeadingKeys(t *testing.T) {
+	const doc = "# Repeated\nFirst.\n\n# Repeated\nSecond.\n\n# Repeated#2\nLiteral suffix.\n"
+	got, ok := SectionText("Docs/collision.md", doc, "Repeated#2")
+	if !ok || got != "Literal suffix." {
+		t.Fatalf("SectionText = %q, %t; want the last matching heading", got, ok)
+	}
+}

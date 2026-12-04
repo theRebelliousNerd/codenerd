@@ -47,68 +47,61 @@ type DocScan struct {
 func ScanDoc(path, src string, lex *docdecl.Lexer) *DocScan {
 	model := codemodel.ParseMarkdown(path, src)
 	scan := &DocScan{Path: path}
-	var sections []*codemodel.Element
-	for i := range model.Elements {
-		if e := &model.Elements[i]; e.Kind == codemodel.KindSection {
-			sections = append(sections, e)
-			scan.Sections = append(scan.Sections, Section{
-				Ref: path + ":" + e.Key, File: path, Key: e.Key, Heading: e.Name,
-				Level: e.Level, Revision: e.Revision,
-			})
-		}
-	}
 	text := model.Source
-	for i, e := range sections {
-		// What the section says: its own text after the heading, code blocks
-		// included (an example is part of a spec), nested sections excluded.
-		scan.Sections[i].Fingerprint = codemodel.Fingerprint(codemodel.LangMarkdown, dropHeading(text[e.Start:ownEnd(sections, i)]))
-		for _, span := range ownSpans(model, sections, i) {
-			scan.scanSpan(e.Key, text[span[0]:span[1]], lex)
+	for i := 0; i < len(model.Elements); {
+		e := &model.Elements[i]
+		if e.Kind != codemodel.KindSection {
+			i++
+			continue
 		}
+		end, next := ownEnd(model.Elements, i)
+		// Examples are part of what the section says. Citation scanning
+		// visits only the prose intervals between fenced examples.
+		scan.Sections = append(scan.Sections, Section{
+			Ref: path + ":" + e.Key, File: path, Key: e.Key, Heading: e.Name,
+			Level: e.Level, Revision: e.Revision,
+			Fingerprint: codemodel.Fingerprint(codemodel.LangMarkdown, dropHeading(text[e.Start:end])),
+		})
+		walkOwnSpans(model.Elements[i+1:next], e.Start, end, func(start, end int) {
+			scan.scanSpan(e.Key, text[start:end], lex)
+		})
+		i = next
 	}
 	model.Source = ""
 	scan.Model = model
 	return scan
 }
 
-// ownEnd is where section i's own text stops: at the next heading of any
-// level, or at the end of the section.
-func ownEnd(sections []*codemodel.Element, i int) int {
-	end := sections[i].End
-	if i+1 < len(sections) && sections[i+1].Start < end {
-		end = sections[i+1].Start
+// ownEnd returns where the section's own text stops and the index of the
+// next heading. Markdown elements are ordered by their source starts.
+func ownEnd(elements []codemodel.Element, index int) (end, next int) {
+	end = elements[index].End
+	for next = index + 1; next < len(elements); next++ {
+		if e := &elements[next]; e.Kind == codemodel.KindSection {
+			return min(end, e.Start), next
+		}
 	}
-	return end
+	return end, next
 }
 
-// ownSpans are the byte ranges of section i's own text: from its heading to
-// the next heading of any level, with fenced code blocks left out. The nested
-// sections are not part of it; each owns its text.
-func ownSpans(model *codemodel.File, sections []*codemodel.Element, i int) [][2]int {
-	e := sections[i]
-	end := ownEnd(sections, i)
-	spans := [][2]int{{e.Start, end}}
-	for k := range model.Elements {
-		b := &model.Elements[k]
-		if b.Kind != codemodel.KindCodeBlock || b.Start < e.Start || b.End > end {
+// walkOwnSpans visits the prose between ordered, nonoverlapping fences in
+// a section. Elements includes only those between the section and its next
+// heading, and only fences wholly inside the section's range are excluded.
+func walkOwnSpans(elements []codemodel.Element, start, end int, visit func(int, int)) {
+	cursor := start
+	for i := range elements {
+		block := &elements[i]
+		if block.Kind != codemodel.KindCodeBlock || block.Start < start || block.End > end {
 			continue
 		}
-		var next [][2]int
-		for _, sp := range spans {
-			if b.End <= sp[0] || b.Start >= sp[1] {
-				next = append(next, sp)
-				continue
-			}
-			if b.Start > sp[0] {
-				next = append(next, [2]int{sp[0], b.Start})
-			}
-			if b.End < sp[1] {
-				next = append(next, [2]int{b.End, sp[1]})
-			}
+		if cursor < block.Start {
+			visit(cursor, block.Start)
 		}
-		spans = next
+		cursor = block.End
 	}
-	return spans
+	if cursor < end {
+		visit(cursor, end)
+	}
 }
 
 var (

@@ -15,25 +15,20 @@ var setextUnderline = regexp.MustCompile(`^ {0,3}(=+|-+)[ \t]*$`)
 // section's key in src. ok is false when src has no such section.
 func SectionText(path, src, key string) (text string, ok bool) {
 	model := codemodel.ParseMarkdown(path, src)
-	var sections []*codemodel.Element
 	index := -1
 	for i := range model.Elements {
-		e := &model.Elements[i]
-		if e.Kind != codemodel.KindSection {
-			continue
+		if e := &model.Elements[i]; e.Kind == codemodel.KindSection && e.Key == key {
+			index = i
 		}
-		if e.Key == key {
-			index = len(sections)
-		}
-		sections = append(sections, e)
 	}
 	if index < 0 {
 		return "", false
 	}
+	end, next := ownEnd(model.Elements, index)
 	var parts []string
-	for _, span := range ownSpans(model, sections, index) {
-		parts = append(parts, model.Source[span[0]:span[1]])
-	}
+	walkOwnSpans(model.Elements[index+1:next], model.Elements[index].Start, end, func(start, end int) {
+		parts = append(parts, model.Source[start:end])
+	})
 	return strings.Join(strings.Fields(dropHeading(strings.Join(parts, "\n"))), " "), true
 }
 
