@@ -180,11 +180,11 @@ func TestRepairLedger_UnwritablePublicationLeavesTheLastVersion(t *testing.T) {
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("permission control = %v, want permission denial", err)
 	}
+	t.Logf("native temporary-file creation denied: %v", err)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("native temporary-file creation denied: %v", err)
 	if n, err := l.EndJob("job", RepairFailed, "fixture", now); !errors.Is(err, os.ErrPermission) ||
 		n != 0 || !strings.Contains(err.Error(), "create temp file beside ") {
 		t.Fatalf("unwritable EndJob = %d, %v, want zero and permission denial at staging create", n, err)
