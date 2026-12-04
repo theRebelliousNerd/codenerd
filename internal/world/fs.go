@@ -388,7 +388,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			lang := detectLanguage(ext, path)
 
 			// Cortex 1.5.0: IsTestFile Logic
-			isTest := isTestFile(path)
+			isTest := isWorkspaceTestFile(root, path)
 			isTestStr := "/false"
 			if isTest {
 				isTestStr = "/true"
@@ -703,6 +703,15 @@ func isTestFile(path string) bool {
 		return true
 	}
 	return strings.HasSuffix(path, "Test.java") || strings.HasSuffix(path, "Tests.java")
+}
+
+// Script directory conventions apply inside the workspace. The same
+// canonical path names the file in dependency and scope evidence.
+func isWorkspaceTestFile(root, path string) bool {
+	if codemodel.IsScriptPath(path) {
+		path = canonicalScanPath(root, path)
+	}
+	return isTestFile(path)
 }
 
 // isScriptTestFile shares the supported source suffixes and naming rule

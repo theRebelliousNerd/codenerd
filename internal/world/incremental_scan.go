@@ -322,7 +322,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			changed = append(changed, path)
 			continue
 		}
-		if isTestFile(path) != prev.TestSymbols {
+		if isWorkspaceTestFile(root, path) != prev.TestSymbols {
 			// Update legacy header-only coverage and retire a stale test
 			// classification even when source bytes did not change.
 			cache.misses.Add(1)
@@ -560,7 +560,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 
 			ext := filepath.Ext(path)
 			lang := detectLanguage(ext, path)
-			isTest := isTestFile(path)
+			isTest := isWorkspaceTestFile(root, path)
 			isTestStr := "/false"
 			if isTest {
 				isTestStr = "/true"

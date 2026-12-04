@@ -13,7 +13,7 @@ import (
 
 func TestScriptTestClassificationThroughWorldAndImpact(t *testing.T) {
 	ctx := t.Context()
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "tests")
 	tests := []string{
 		"jsx/component.test.jsx",
 		"esm/module.spec.mjs",
@@ -68,18 +68,22 @@ func TestScriptTestClassificationThroughWorldAndImpact(t *testing.T) {
 	assertFastTest(ordinary, false)
 	assertFastTest("fixtures/samples.test.json", false)
 
-	// Simulate an unchanged file whose previous scan used the legacy rule.
+	// Simulate unchanged files whose previous scan used older rules.
 	const changed = "typed/adapter.test.cts"
 	abs := physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(changed)))
 	cache := NewFileCache(root)
 	require.Contains(t, cache.Entries, abs)
 	cache.markTestSymbols(abs, false)
+	ordinaryAbs := physicalFixturePath(t, filepath.Join(root, filepath.FromSlash(ordinary)))
+	require.Contains(t, cache.Entries, ordinaryAbs)
+	cache.markTestSymbols(ordinaryAbs, true)
 	require.NoError(t, cache.Save())
 	delta, err := scanner.Refresh(ctx, root, db, kernel, options)
 	require.NoError(t, err)
 	require.False(t, delta.Full)
-	require.Equal(t, []string{abs}, delta.ChangedFiles)
+	require.ElementsMatch(t, []string{abs, ordinaryAbs}, delta.ChangedFiles)
 	assertFastTest(changed, true)
+	assertFastTest(ordinary, false)
 	quiet, err := scanner.Refresh(ctx, root, db, kernel, options)
 	require.NoError(t, err)
 	require.True(t, quiet.Unchanged)
@@ -121,4 +125,22 @@ func TestScriptTestClassificationThroughWorldAndImpact(t *testing.T) {
 		"ts:typed/parser.spec.mts:test_target",
 	}, testRefs)
 	require.ElementsMatch(t, testRefs, marked)
+
+	// An ancestor outside the workspace must not make ordinary source a test.
+	require.NoError(t, scope.Open(filepath.Join(root, filepath.FromSlash(ordinary))))
+	var ordinaryRefs []string
+	for _, fact := range scope.ScopeFacts() {
+		require.NotEqual(t, "is_test_function", fact.Predicate, fact)
+		if fact.Predicate == "code_element" {
+			ordinaryRefs = append(ordinaryRefs, types.ExtractString(fact.Args[0]))
+		}
+	}
+	require.Contains(t, ordinaryRefs, "ts:src/ordinary.mjs:test_target")
+
+	fileFacts, err := NewCodeElementFacts(root).FileFacts(ordinary)
+	require.NoError(t, err)
+	require.NotEmpty(t, fileFacts)
+	for _, fact := range fileFacts {
+		require.NotEqual(t, "is_test_function", fact.Predicate, fact)
+	}
 }

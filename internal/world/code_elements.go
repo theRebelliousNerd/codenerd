@@ -4,6 +4,7 @@ import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
 	"codenerd/internal/testfacts"
+	"codenerd/internal/types"
 	"codenerd/internal/world/codemodel"
 	"fmt"
 	"os"
@@ -141,6 +142,14 @@ func (e *CodeElement) ToFacts() []core.Fact {
 	}
 
 	return facts
+}
+
+func (e CodeElement) factsForCanonicalPath(canonical string) []core.Fact {
+	original := e.File
+	if codemodel.IsScriptPath(original) {
+		e.File = canonical
+	}
+	return types.RelabelPathArgs(e.ToFacts(), original, canonical)
 }
 
 // IsTestFunction reports whether the element is a test entrypoint: a function

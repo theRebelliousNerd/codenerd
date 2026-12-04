@@ -899,7 +899,7 @@ func (s *FileScope) emitScopeFacts() {
 
 	// Emit code element facts
 	for _, elem := range s.Elements {
-		for _, fact := range types.RelabelPathArgs(elem.ToFacts(), elem.File, s.factPath(elem.File)) {
+		for _, fact := range elem.factsForCanonicalPath(s.factPath(elem.File)) {
 			callback(fact)
 		}
 	}
@@ -1018,7 +1018,7 @@ func (s *FileScope) ScopeFacts() []core.Fact {
 
 	// Elements
 	for _, elem := range elements {
-		facts = append(facts, types.RelabelPathArgs(elem.ToFacts(), elem.File, s.factPath(elem.File))...)
+		facts = append(facts, elem.factsForCanonicalPath(s.factPath(elem.File))...)
 	}
 
 	// Per-scope diagnostics/meta facts

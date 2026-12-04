@@ -56,7 +56,7 @@ func (c *CodeElementFacts) FileFacts(path string) ([]types.Fact, error) {
 	canonical := types.CanonicalPath(c.root, abs)
 	var facts []core.Fact
 	for i := range elements {
-		facts = append(facts, types.RelabelPathArgs(elements[i].ToFacts(), elements[i].File, canonical)...)
+		facts = append(facts, elements[i].factsForCanonicalPath(canonical)...)
 	}
 	return facts, nil
 }
