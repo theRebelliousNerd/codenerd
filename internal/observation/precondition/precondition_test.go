@@ -522,3 +522,23 @@ func TestVerify_WhenEmptyFileStaysEmpty_ShouldHold(t *testing.T) {
 		t.Fatalf("empty file staying empty should be file-intact, got %+v", v)
 	}
 }
+
+func TestVerifyReportsOnlyUniqueCompleteLineRelocations(t *testing.T) {
+	s := New(retain.DefaultConfig())
+	handle := s.Mint(Read{Path: "region.txt", Content: "key\n", Start: 1, End: 1})
+	for _, c := range []struct {
+		document string
+		want     int
+	}{
+		{"different\nprefix-key\n", 0},
+		{"different\nkey-suffix\n", 0},
+		{"different\nkey\n", 2},
+		{"different\nkey\nkey\n", 0},
+		{"different\nkey\nprefix-key\n", 2},
+	} {
+		got := mustVerify(t, s, handle, "region.txt", c.document)
+		if got.RegionIntact || got.MovedTo != c.want {
+			t.Errorf("verify %q: intact=%v moved=%d, want stale moved=%d", c.document, got.RegionIntact, got.MovedTo, c.want)
+		}
+	}
+}

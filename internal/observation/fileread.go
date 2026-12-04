@@ -105,7 +105,12 @@ func (l ReadLimits) resolved() ReadLimits {
 // precondition edit_lines cannot reach protects nothing.
 func EncodeRead(r precondition.Read, limits ReadLimits) FileReadResult {
 	result := ProjectRead(r, limits)
-	result.Handle = precondition.Shared().Mint(r)
+	// A handle follows the lines the reader actually saw, including snapped
+	// elements and padding. A clipped line has no complete range to retain.
+	if result.RegionCut == 0 {
+		r.Start, r.End = result.Start, result.End
+		result.Handle = precondition.Shared().Mint(r)
+	}
 	return result
 }
 

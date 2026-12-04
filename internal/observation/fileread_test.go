@@ -437,3 +437,10 @@ func firstLine(s string) string {
 	}
 	return s
 }
+
+func TestEncodeReadDoesNotMintACutLine(t *testing.T) {
+	out := EncodeRead(precondition.Read{Path: "large.txt", Content: "only one long line"}, ReadLimits{MaxRegionBytes: 5})
+	if out.RegionCut <= 0 || out.Handle != "" {
+		t.Fatalf("a clipped line is incomplete evidence, got %+v", out)
+	}
+}

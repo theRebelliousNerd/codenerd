@@ -1,7 +1,9 @@
 package core
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +144,16 @@ func TestEditFile_WhenAnUnrelatedPartChanged_ShouldProceedAndSaySo(t *testing.T)
 	ctx := wsCtx(root)
 	path := filepath.Join(root, file)
 
+	// Put the independent declaration outside the public read's padding.
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaced := strings.Replace(string(body), "func caller", strings.Repeat("\n", 16)+"func caller", 1)
+	if err := os.WriteFile(path, []byte(spaced), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	out, err := executeReadFile(ctx, map[string]any{"path": file, "start_line": 6, "end_line": 9})
 	if err != nil {
 		t.Fatalf("read_file: %v", err)
@@ -278,4 +290,73 @@ func firstLines(s string, n int) string {
 		lines = lines[:n]
 	}
 	return strings.Join(lines, "\n")
+}
+
+func TestRegistryReadPreconditionCoversDisplayedPadding(t *testing.T) {
+	root, file := seedReadWorkspace(t)
+	path := filepath.Join(root, file)
+	reg := tools.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	reg.SetWorkspaceRoot(root)
+	read, err := reg.Execute(t.Context(), "read_file", map[string]any{"path": file, "start_line": 7, "end_line": 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read.Result, "8\t\treturn v + 1") {
+		t.Fatalf("read did not display the retained line being exercised: %s", read.Result)
+	}
+	handle := preconditionFrom(t, read.Result)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(before), "return v + 1", "return v + 4", 1)
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"path": file, "old_text": "fmt.Println(v)", "new_text": "fmt.Println(v + 2)", precondition.Arg: handle}
+	for range 2 {
+		if _, err := reg.Execute(t.Context(), "edit_file", args); err == nil || !strings.Contains(err.Error(), "FAILED") {
+			t.Fatalf("stale displayed source should refuse every attempt, got %v", err)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != changed {
+		t.Fatalf("refused edit changed source: %v, %q", err, after)
+	}
+}
+
+func TestRegistryReadPreconditionDistinguishesMissingAndUnreadableSource(t *testing.T) {
+	root, file := seedReadWorkspace(t)
+	path := filepath.Join(root, file)
+	reg := tools.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	reg.SetWorkspaceRoot(root)
+	read, err := reg.Execute(t.Context(), "read_file", map[string]any{"path": file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := preconditionFrom(t, read.Result)
+	args := map[string]any{"path": file, "old_text": "return v + 1", "new_text": "return v + 2", precondition.Arg: handle}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := reg.Execute(t.Context(), "edit_file", args); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("absent source should be reported as missing, got %v", err)
+		}
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Execute(t.Context(), "edit_file", args); err == nil || errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "precondition ") {
+		t.Fatalf("unreadable source should report its read error, got %v", err)
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Fatalf("refused edit replaced the unreadable object: %v", err)
+	}
 }

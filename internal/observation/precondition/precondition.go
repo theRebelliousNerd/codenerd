@@ -88,9 +88,9 @@ type Read struct {
 	// next door avoids it for the same reason. Empty falls back to Path.
 	Display string `json:"display,omitempty"`
 	Content string `json:"content"`
-	// Start and End are the 1-indexed inclusive lines the caller asked about.
-	// Zero on either means unset, and an unset range is the whole file: an
-	// unanchored read asked about everything in it.
+	// Start and End are the 1-indexed inclusive region. The codec first
+	// projects the requested bounds and then retains the bounds it displayed.
+	// Zero on either means unset.
 	Start int `json:"start,omitempty"`
 	End   int `json:"end,omitempty"`
 	// Truncated records that the read itself stopped early — the VirtualStore
@@ -309,8 +309,13 @@ func (s *Store) Verify(handle, path string, current []byte) (Verification, error
 		// numbers", which is a retry rather than a restart. Only an unambiguous
 		// single occurrence is reported: naming one of several would send the
 		// next edit to a location nobody chose.
-		if body := string(current); strings.Count(body, regionText) == 1 {
-			v.MovedTo = strings.Count(body[:strings.Index(body, regionText)], "\n") + 1
+		// Sentinels let edge lines participate in the same boundary match
+		// as interior lines. Start the second search one byte after the
+		// first match so adjacent or overlapping ranges count as duplicates.
+		body := "\n" + string(current) + "\n"
+		needle := "\n" + regionText + "\n"
+		if start := strings.Index(body, needle); start >= 0 && !strings.Contains(body[start+1:], needle) {
+			v.MovedTo = strings.Count(body[:start], "\n") + 1
 		}
 	}
 	return v, nil
@@ -345,12 +350,11 @@ func (v Verification) Explain() string {
 			v.Handle, v.Start, v.End, v.Path, v.MovedTo, v.MovedTo-v.Start, v.Path)
 	default:
 		// The retained copy is the only surviving record of what those lines
-		// said, and this is the branch where the caller has nothing else to go
-		// on: the text is not where it was and is not anywhere else either.
+		// said, and this branch has no unique live line range to cite.
 		// One line of it is enough to search for, and cheap; the whole region
 		// would put back the bytes the codec spent the read eliding.
 		return fmt.Sprintf(
-			"precondition %s FAILED: lines %d-%d of %s changed after they were read, and that text is nowhere else in the file "+
+			"precondition %s FAILED: lines %d-%d of %s changed after they were read, and there is no unique matching line range "+
 				"(it began %q). Read %s again before editing it — an edit built on a stale read lands on content nobody looked at",
 			v.Handle, v.Start, v.End, v.Path, firstLine(v.RegionAsRead), v.Path)
 	}
