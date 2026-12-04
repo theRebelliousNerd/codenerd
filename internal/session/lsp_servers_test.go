@@ -216,6 +216,41 @@ func TestLSPDiagnostics_UnfinishedServerNamesUncheckedFiles(t *testing.T) {
 	}
 }
 
+func TestLSPDiagnostics_DisconnectedServerNamesUncheckedFiles(t *testing.T) {
+	ws := t.TempDir()
+	paths := []string{"server.mts", "config.cjs", "worker.cts"}
+	for _, path := range paths {
+		if err := os.WriteFile(filepath.Join(ws, path), []byte("export {};\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := startLanguageServer
+	startLanguageServer = func(_ context.Context, lang, _ string, _ ...string) (*lsp.Client, error) {
+		clientSide, serverSide := net.Pipe()
+		go serveLanguageServer(t, serverSide, func(opened int) bool {
+			if opened == 0 {
+				return true
+			}
+			_ = serverSide.Close()
+			return false
+		})
+		t.Cleanup(func() { _ = serverSide.Close() })
+		return lsp.NewClient(lang, clientSide), nil
+	}
+	t.Cleanup(func() { startLanguageServer = previous })
+
+	got := lspDiagnostics(withDiagnosticTimeout(t.Context(), 2*time.Second), ws, paths)
+	for _, want := range []string{
+		`server.mts:3: error: "undefined_name" is not defined`,
+		"typescript-language-server diagnostics unavailable (lsp client closed)",
+		"config.cjs, worker.cts",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("diagnostics %q lack %q", got, want)
+		}
+	}
+}
+
 // A non-Go uplift is not re-verified with the Go toolchain: in a workspace
 // with no go.mod, `go build ./...` fails, and the recheck would undo every
 // uplift the review asked for. The workspace's own test gate measures it.

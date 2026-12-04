@@ -326,7 +326,10 @@ func serverDiagnostics(ctx context.Context, workspace string, ls languageServer,
 		}
 		diags, err := client.WaitForDiagnostics(runCtx, abs)
 		if err != nil {
-			why := diagnosticIncompleteReason(runCtx, ls.binary, timeout)
+			why := ls.binary + " diagnostics unavailable (" + err.Error() + ")"
+			if runCtx.Err() != nil {
+				why = diagnosticIncompleteReason(runCtx, ls.binary, timeout)
+			}
 			logging.Get(logging.CategorySession).Warn("%s for %s; naming the files not yet diagnosed", why, p)
 			lines = append(lines, filesNotDiagnosed(files[i:], why))
 			break

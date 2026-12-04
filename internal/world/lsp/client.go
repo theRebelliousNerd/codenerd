@@ -51,8 +51,16 @@ type Client struct {
 	writeMu  sync.Mutex
 	diagsMu  sync.Mutex
 	diags    map[string][]Diagnostic
+	diagWait map[string]*diagnosticWait
 	doneCh   chan struct{}
+	doneOnce sync.Once
 	readOnce sync.Once
+}
+
+// diagnosticWait is shared by waiters for one unpublished URI.
+type diagnosticWait struct {
+	published chan struct{}
+	waiters   int
 }
 
 // Diagnostic is a language-agnostic diagnostic from a server.
@@ -150,8 +158,12 @@ func (c *Client) Close() error {
 	}
 	c.pending = make(map[int64]chan json.RawMessage)
 	c.mu.Unlock()
-	close(c.doneCh)
+	c.signalDone()
 	return c.transport.Close()
+}
+
+func (c *Client) signalDone() {
+	c.doneOnce.Do(func() { close(c.doneCh) })
 }
 
 // ---------------------------------------------------------------------------
@@ -191,6 +203,7 @@ func (c *Client) writeMessage(v any) error {
 // readLoop demultiplexes responses to their waiting caller and accumulates
 // server-pushed diagnostics.
 func (c *Client) readLoop() {
+	defer c.signalDone()
 	for {
 		body, err := readFrame(c.dec)
 		if err != nil {
@@ -368,31 +381,54 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	return c.Close()
 }
 
-// WaitForDiagnostics blocks until the server has published diagnostics for path
-// or the context expires. Diagnostics arrive as unsolicited notifications, so
-// without a wait the caller races the server and usually projects nothing.
+// WaitForDiagnostics returns an available publication for path, including an
+// empty publication. The server can publish more diagnostics after this
+// observation. A wait without a publication ends on cancellation or closure.
 func (c *Client) WaitForDiagnostics(ctx context.Context, path string) ([]Diagnostic, error) {
 	uri := pathToURI(path)
 	if uri == "" {
 		return nil, fmt.Errorf("invalid LSP document path %q", path)
 	}
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		c.diagsMu.Lock()
-		d, ok := c.diags[uri]
+	c.diagsMu.Lock()
+	if diagnostics, ok := c.diags[uri]; ok {
 		c.diagsMu.Unlock()
-		if ok {
-			return d, nil
+		return diagnostics, nil
+	}
+	// Check the cache and register interest under the same lock. A
+	// publication can then either be found above or wake this wait.
+	wait := c.diagWait[uri]
+	if wait == nil {
+		if c.diagWait == nil {
+			c.diagWait = make(map[string]*diagnosticWait)
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-c.doneCh:
-			return nil, fmt.Errorf("lsp client closed")
-		case <-ticker.C:
+		wait = &diagnosticWait{published: make(chan struct{})}
+		c.diagWait[uri] = wait
+	}
+	wait.waiters++
+	c.diagsMu.Unlock()
+
+	var err error
+	select {
+	case <-wait.published:
+		c.diagsMu.Lock()
+		diagnostics := c.diags[uri]
+		c.diagsMu.Unlock()
+		return diagnostics, nil
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-c.doneCh:
+		err = fmt.Errorf("lsp client closed")
+	}
+
+	c.diagsMu.Lock()
+	if c.diagWait[uri] == wait {
+		wait.waiters--
+		if wait.waiters == 0 {
+			delete(c.diagWait, uri)
 		}
 	}
+	c.diagsMu.Unlock()
+	return nil, err
 }
 
 func (c *Client) handleDiagnostics(params json.RawMessage) {
@@ -429,6 +465,10 @@ func (c *Client) handleDiagnostics(params json.RawMessage) {
 	}
 	c.diagsMu.Lock()
 	c.diags[key] = out
+	if wait := c.diagWait[key]; wait != nil {
+		delete(c.diagWait, key)
+		close(wait.published)
+	}
 	c.diagsMu.Unlock()
 }
 
