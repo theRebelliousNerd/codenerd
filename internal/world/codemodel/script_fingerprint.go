@@ -175,6 +175,9 @@ func (f *File) StructureFingerprint(e *Element) string {
 	if f.Language == LangMangle {
 		return f.MangleStructureFingerprint(e)
 	}
+	if f.Language == LangSQL {
+		return f.sqlStructureFingerprint(e)
+	}
 	if UsesExactCompiledFingerprint(f.Language) {
 		return f.compiledStructureFingerprint(e)
 	}

@@ -310,6 +310,7 @@ type File struct {
 	scriptTokens            []scriptTokenSpan
 	compiledSource          *compiledFingerprintSource
 	mangleFingerprintSource *mangleFingerprintSource
+	sqlSource               *sqlFingerprintSource
 }
 
 // SyntaxError is one positioned parse error.
@@ -409,7 +410,7 @@ func Parse(path, src string) (f *File, ok bool) {
 	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS:
 		return parseCompiled(path, src, false), true
 	case LangSQL:
-		return parseSQL(path, src), true
+		return parseSQL(path, src, false), true
 	case LangHTML:
 		return parseHTML(path, src, false), true
 	case LangNPMManifest:
@@ -429,7 +430,7 @@ func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
 }
 
 // ParseRootForStructure also captures the token evidence the structure index
-// needs for script and Mangle fingerprints.
+// needs for script, Mangle, and SQL fingerprints.
 func ParseRootForStructure(path, absPath, root, src string) (f *File, ok bool) {
 	return parseRoot(path, absPath, root, src, true)
 }
@@ -451,7 +452,7 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS:
 		return parseCompiled(path, src, structure), true
 	case LangSQL:
-		return parseSQL(path, src), true
+		return parseSQL(path, src, structure), true
 	case LangHTML:
 		return parseHTML(path, src, structure), true
 	case LangNPMManifest:

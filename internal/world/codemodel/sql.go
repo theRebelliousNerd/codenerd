@@ -16,9 +16,12 @@ const maxSQLDiagnostics = 64
 // parseSQL catalogs source declarations. Owner, name and statement offsets
 // address the same LF-normalized source as every other CodeDOM model. The
 // grammar preserves authored whitespace and quoting within those lines.
-func parseSQL(path, source string) *File {
+func parseSQL(path, source string, structure bool) *File {
 	file := newFile(path, LangSQL, Normalize(source))
 	file.Parsed = true
+	if structure {
+		file.sqlSource = newSQLFingerprintSource(source, file.Source)
+	}
 	parser := sitter.NewParser()
 	defer parser.Close()
 	parser.SetLanguage(sql.GetLanguage())
@@ -53,6 +56,9 @@ func parseSQL(path, source string) *File {
 	}
 	scan.sqlStatement(statement, invalid, 0)
 	numberSQLDuplicates(file)
+	if file.sqlSource != nil {
+		file.sqlSource.collectTokens(file.Parsed)
+	}
 	return file
 }
 
@@ -76,6 +82,7 @@ func (s *compiledScan) sqlStatement(statement, invalid *sitter.Node, end uint32)
 		return
 	}
 	if statement.Type() != "statement" || statement.NamedChildCount() != 1 {
+		s.sqlKeepLayout(statement)
 		return
 	}
 	node := statement.NamedChild(0)
@@ -99,6 +106,7 @@ func (s *compiledScan) sqlStatement(statement, invalid *sitter.Node, end uint32)
 		}
 		decl.kind, decl.body = KindSQLIndex, sqlDirectChild(node, "index_fields")
 	default:
+		s.sqlKeepLayout(statement)
 		if sqlDirectChild(node, "keyword_create") != nil {
 			p := node.StartPoint()
 			sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "SQL CREATE form is outside the supported declaration subset")
@@ -110,6 +118,16 @@ func (s *compiledScan) sqlStatement(statement, invalid *sitter.Node, end uint32)
 		sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "SQL declaration form is outside the supported named subset")
 		return
 	}
+	if s.file.sqlSource != nil {
+		switch decl.kind {
+		case KindSQLView:
+			if sqlHasImplicitResult(node) {
+				s.sqlKeepLayout(statement)
+			}
+		case KindSQLTable:
+			s.sqlKeepColumnLayout(decl.body)
+		}
+	}
 	name := decl.name.Content(s.source)
 	s.declarationEnds[node.StartByte()] = end
 	before := len(s.file.Elements)
@@ -118,6 +136,53 @@ func (s *compiledScan) sqlStatement(statement, invalid *sitter.Node, end uint32)
 		s.file.Elements[before].DeclLine = s.file.Elements[before].StartLine
 	}
 	delete(s.declarationEnds, node.StartByte())
+}
+
+func (s *compiledScan) sqlKeepLayout(node *sitter.Node) {
+	if s.file.sqlSource != nil {
+		s.file.sqlSource.keepLayout(int(node.StartByte()), int(node.EndByte()))
+	}
+}
+
+// SQLite retains the authored type and default expression for table introspection.
+func (s *compiledScan) sqlKeepColumnLayout(columns *sitter.Node) {
+	for i := 0; i < int(columns.NamedChildCount()); i++ {
+		column := columns.NamedChild(i)
+		if column.Type() != "column_definition" {
+			continue
+		}
+		if typ := column.ChildByFieldName("type"); typ != nil {
+			s.sqlKeepLayout(typ)
+		}
+		for j := 0; j+1 < int(column.NamedChildCount()); j++ {
+			if column.NamedChild(j).Type() != "keyword_default" {
+				continue
+			}
+			for k := j + 1; k < int(column.NamedChildCount()); k++ {
+				node := column.NamedChild(k)
+				if node.Type() != "comment" && node.Type() != "marginalia" {
+					s.sqlKeepLayout(node)
+					break
+				}
+			}
+			break
+		}
+	}
+}
+
+// SQLite derives some result column names from the authored expression.
+func sqlHasImplicitResult(node *sitter.Node) bool {
+	selectExpression := node.Type() == "select_expression"
+	for i := 0; i < int(node.NamedChildCount()); i++ {
+		child := node.NamedChild(i)
+		if selectExpression && child.Type() == "term" && child.ChildByFieldName("alias") == nil {
+			return true
+		}
+		if sqlHasImplicitResult(child) {
+			return true
+		}
+	}
+	return false
 }
 
 func sqlObjectName(ref *sitter.Node, source []byte) (*sitter.Node, string) {

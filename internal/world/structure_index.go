@@ -260,7 +260,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		importNames: make(map[string]string),
 		idents:      make(map[string]int),
 	}
-	if f.lang != codemodel.LangGo && f.lang != codemodel.LangMangle && !codemodel.IsScriptLang(f.lang) {
+	if f.lang != codemodel.LangGo && f.lang != codemodel.LangMangle && f.lang != codemodel.LangSQL && !codemodel.IsScriptLang(f.lang) {
 		f.contentFP = codemodel.Fingerprint(f.lang, string(data))
 	}
 	if codemodel.IsScriptLang(f.lang) {
@@ -275,6 +275,9 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		}
 		f.pkg = model.Package
 		f.parsed = model.Parsed
+		if f.lang == codemodel.LangSQL {
+			f.contentFP = model.StructureFingerprint(nil)
+		}
 		for _, se := range model.Errors {
 			f.errors = append(f.errors, fmt.Sprintf("line %d:%d: %s", se.Line, se.Column, se.Msg))
 		}
@@ -360,7 +363,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 
 func symbolFromElement(e *codemodel.Element, model *codemodel.File, canonical, pkg, dir, lang string) StructSymbol {
 	var fingerprint string
-	if lang == codemodel.LangMangle || codemodel.IsScriptLang(lang) || codemodel.UsesExactCompiledFingerprint(lang) {
+	if lang == codemodel.LangMangle || lang == codemodel.LangSQL || codemodel.IsScriptLang(lang) || codemodel.UsesExactCompiledFingerprint(lang) {
 		fingerprint = model.StructureFingerprint(e)
 	} else {
 		fingerprint = codemodel.Fingerprint(lang, model.Text(e))
