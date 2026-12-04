@@ -160,7 +160,7 @@ func (s *EmbeddingSemanticSearcher) Warm(ctx context.Context) (WarmReport, error
 		return report, err
 	}
 	s.forget(paths)
-	cv, err := s.vectorsFor(ctx, paths, true)
+	cv, err := s.vectorsFor(ctx, paths, true, 0)
 	report.Eligible = cv.heads
 	report.Covered = len(cv.vecs)
 	report.Embedded = cv.embedded
@@ -227,7 +227,7 @@ func (s *EmbeddingSemanticSearcher) SimilarFiles(ctx context.Context, query stri
 		return result, nil
 	}
 
-	cv, err := s.vectorsFor(ctx, paths, false)
+	cv, err := s.vectorsFor(ctx, paths, false, len(queryVec))
 	result.Eligible = cv.heads
 	result.Pending = cv.pending
 	var reasons []string
@@ -240,6 +240,9 @@ func (s *EmbeddingSemanticSearcher) SimilarFiles(ctx context.Context, query stri
 		// vectors we hold is strictly better than pretending Tier 4 found
 		// nothing; the remainder is embedded by the next caller.
 		reasons = append(reasons, err.Error())
+	}
+	if cv.mismatched > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d vectors did not match the query's dimension", cv.mismatched))
 	}
 	result.Matches, result.Covered, result.Incomplete = rankSemanticFiles(queryVec, cv.vecs, limit, cv.unusable, reasons)
 	if result.Covered < result.Eligible {
@@ -386,6 +389,8 @@ type corpusVectors struct {
 	pending int
 	// unusable counts invalid vectors returned by this pass's embedding batches.
 	unusable int
+	// mismatched counts fresh vectors rejected by the current query dimension.
+	mismatched int
 	// embedded heads reached the engine; stored ones came from the store.
 	embedded, stored int
 }
@@ -396,9 +401,14 @@ type corpusVectors struct {
 // head another caller is embedding is waited for when wait is set and
 // counted as pending otherwise. On error it returns every vector it holds
 // beside the error, so the caller can rank a partial corpus rather than none.
-func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []string, wait bool) (corpusVectors, error) {
+// A nonzero dimension comes from the current query. A mismatched cache
+// entry is a miss, and only a compatible replacement can become a query hit.
+func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []string, wait bool, dimension int) (corpusVectors, error) {
 	cv := corpusVectors{vecs: make(map[string][]float32, len(paths)), digests: make(map[string]bool, len(paths))}
 	space := strings.TrimSpace(s.engine.Name())
+	fits := func(vec []float32) bool {
+		return dimension == 0 || len(vec) == dimension
+	}
 
 	// Read every head first, outside the lock: the digest is the cache key.
 	type head struct{ path, text, digest string }
@@ -437,7 +447,7 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 	var owned, waits []head
 	s.mu.Lock()
 	for _, h := range heads {
-		if v, ok := s.vectors[h.path]; ok && v.digest == h.digest && v.space == space {
+		if v, ok := s.vectors[h.path]; ok && v.digest == h.digest && v.space == space && fits(v.vec) {
 			cv.vecs[h.path] = v.vec
 			continue
 		}
@@ -500,7 +510,7 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 		misses := groups[:0]
 		s.mu.Lock()
 		for _, group := range groups {
-			if vec, ok := stored[group[0].digest]; ok {
+			if vec, ok := stored[group[0].digest]; ok && fits(vec) {
 				for _, h := range group {
 					keep(h, vec)
 				}
@@ -542,6 +552,10 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 				cv.unusable += len(group)
 				continue
 			}
+			if !fits(vecs[i]) {
+				cv.mismatched += len(group)
+				continue
+			}
 			for _, h := range group {
 				keep(h, vecs[i])
 			}
@@ -573,7 +587,7 @@ func (s *EmbeddingSemanticSearcher) vectorsFor(ctx context.Context, paths []stri
 			}
 		}
 		s.mu.Lock()
-		if v, ok := s.vectors[h.path]; ok && v.digest == h.digest && v.space == space {
+		if v, ok := s.vectors[h.path]; ok && v.digest == h.digest && v.space == space && fits(v.vec) {
 			cv.vecs[h.path] = v.vec
 		} else if embedErr == nil {
 			embedErr = fmt.Errorf("embedding %s failed in a concurrent pass", h.path)

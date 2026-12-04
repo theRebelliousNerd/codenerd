@@ -149,7 +149,7 @@ func TestSemanticVectors_IncompleteReadRetainsCachedHeads(t *testing.T) {
 	}
 	// A file that vanished after enumeration is deterministic and exercises
 	// the same reader on hosts where symlinks are unavailable.
-	cv, err := s.vectorsFor(ctx, []string{target, filepath.Join(work, "empty.go")}, true)
+	cv, err := s.vectorsFor(ctx, []string{target, filepath.Join(work, "empty.go")}, true, 0)
 	if !errors.Is(err, os.ErrNotExist) || cv.heads != 1 || len(cv.vecs) != 0 {
 		t.Fatalf("post-enumeration disappearance = %+v, %v", cv, err)
 	}
