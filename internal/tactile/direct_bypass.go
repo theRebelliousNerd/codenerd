@@ -48,9 +48,9 @@ var DirectBypassRegistry = []DirectBypass{
 	},
 	{
 		File:            "cmd/nerd/dom_cmd.go",
-		Constructions:   3,
-		Owner:           "CodeDOM CLI demos",
-		Reason:          "VirtualStore's injected executor for the dom demo commands; commands route through the store",
+		Constructions:   2,
+		Owner:           "CodeDOM CLI",
+		Reason:          "The demo and the shared inspect/get/edit harness inject an executor into the VirtualStore",
 		PermissionProof: "routePermittedAction: next_action must derive permitted before the store executes",
 		AuditSink:       "VirtualStore composite audit logger -> the command's kernel",
 		Limits:          "tactile.DefaultExecutorConfig, inherited by the composite",
