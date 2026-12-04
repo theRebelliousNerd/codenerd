@@ -187,12 +187,14 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		fsPath, modelPath, canonical string
 		stamp                        contentStamp
 		previousHash                 string
+		importsChanged               bool
 	}
 	var stale []candidate
 	seen := make(map[string]struct{}, len(s.files))
 	deficits := make(deficitSet)
 	secretFiles := make(map[string]int)
 	var generations dirGenSnapshot
+	var importCheck codemodel.ECMAScriptImportCheck
 	now := time.Now().UnixNano()
 
 	mem, err := workspace.For(s.root)
@@ -308,10 +310,15 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		}
 		current := stampFromInfo(fsPath, info, generations.of(filepath.Dir(fsPath)))
 		seen[canonical] = struct{}{}
-		if !s.forceContentRead && previous.trusts(current, now) {
+		importsChanged := prev != nil && prev.lang != codemodel.LangPython && codemodel.IsScriptLang(prev.lang) &&
+			!importCheck.Current(path, workspaceRootOf(path, canonical), prev.imports)
+		if !importsChanged && !s.forceContentRead && previous.trusts(current, now) {
 			return nil
 		}
-		stale = append(stale, candidate{fsPath: fsPath, modelPath: path, canonical: canonical, stamp: current, previousHash: previous.hash})
+		stale = append(stale, candidate{
+			fsPath: fsPath, modelPath: path, canonical: canonical, stamp: current,
+			previousHash: previous.hash, importsChanged: importsChanged,
+		})
 		return nil
 	})
 	if err != nil {
@@ -342,7 +349,7 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 				}
 				hash := contentDigest(data)
 				out.fingerprint = formatContentFingerprint(c.stamp, hash)
-				if hash != c.previousHash {
+				if c.importsChanged || hash != c.previousHash {
 					out.file = parseStructSource(data, c.modelPath, c.canonical, out.fingerprint)
 					out.file.size = len(data)
 					out.file.sourcePath = c.fsPath

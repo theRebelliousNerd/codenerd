@@ -1,7 +1,13 @@
 package codedom_test
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"codenerd/internal/tools/codedom"
+	"codenerd/internal/world"
 
 	"github.com/stretchr/testify/require"
 )
@@ -51,4 +57,63 @@ func TestExplicitTypeScriptModuleTargetsThroughCodeDOM(t *testing.T) {
 			require.Equal(t, typedClient, readRel(t, root, "native-client.js"))
 		})
 	}
+}
+
+func TestWarmModuleResolutionAgreesWithFreshRegisteredToolAfterTargetChanges(t *testing.T) {
+	const emitted = "lib/feature.js"
+	const source = "lib/feature.ts"
+	const client = "consumer/run.ts"
+	const body = "export function readValue() { return 1; }\n"
+	reg, root := structWorkspace(t, map[string]string{
+		emitted: body,
+		client:  "import { readValue } from '../lib/feature.js';\nexport function run() { return readValue(); }\n",
+	})
+	warm := world.NewStructureIndex(root)
+	query := func(index *world.StructureIndex, target string) string {
+		t.Helper()
+		codedom.RegisterStructureProvider(index.Provider())
+		result := run(t, reg, "callers_of", map[string]any{"symbol": target + ":readValue"})
+		content, _, _ := strings.Cut(result, "\n-- index: ")
+		return content
+	}
+	initial := query(warm, emitted)
+	require.Contains(t, initial, client)
+	path := filepath.Join(root, filepath.FromSlash(source))
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	fresh := world.NewStructureIndex(root)
+	for _, target := range []string{source, emitted} {
+		require.Equal(t, query(fresh, target), query(warm, target))
+	}
+	require.Contains(t, query(warm, source), client)
+	require.NotContains(t, query(warm, emitted), client)
+	stats, err := warm.Refresh(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, stats.Reparsed, "unchanged import resolution must reuse the parsed source")
+
+	require.NoError(t, os.Remove(path))
+	require.Equal(t, query(world.NewStructureIndex(root), emitted), query(warm, emitted))
+	require.Contains(t, query(warm, emitted), client)
+}
+
+func TestWarmModuleResolutionRefreshesUpdatedTypeScriptAliases(t *testing.T) {
+	const source = "src/read.ts"
+	reg, root := structWorkspace(t, map[string]string{
+		"tsconfig.json": `{"compilerOptions":{"paths":{"@worker":["./one"]}}}`,
+		"one.ts":        "export function load() { return 1; }",
+		"two.ts":        "export function load() { return 2; }",
+		source:          "import { load } from '@worker';\nexport function read() { return load(); }",
+	})
+	query := func(target string) string {
+		return run(t, reg, "callers_of", map[string]any{"symbol": target + ":load"})
+	}
+	require.Contains(t, query("one.ts"), source)
+	require.NotContains(t, query("two.ts"), source)
+	path := filepath.Join(root, "tsconfig.json")
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(`{"compilerOptions":{"paths":{"@worker":["./two"]}}}`), 0o600))
+	require.NoError(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+	require.NotContains(t, query("one.ts"), source)
+	require.Contains(t, query("two.ts"), source)
 }

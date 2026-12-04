@@ -125,11 +125,7 @@ func sameSpan(a, b *sitter.Node) bool {
 
 func (s *scrape) jsImport(n *sitter.Node) {
 	src := unquoteJS(field(n, "source"), s.src)
-	file := resolveTSImport(s.abs, s.root, src)
-	resolved := ""
-	if file != "" {
-		resolved = displayPath(s.root, file)
-	}
+	resolved := resolvedECMAScriptImport(s.abs, s.root, src)
 	imp := Import{
 		Spec: src, Path: src, Resolved: resolved,
 		Start: int(n.StartByte()), End: int(n.EndByte()),
@@ -253,11 +249,7 @@ func (s *scrape) jsExport(n *sitter.Node) {
 
 func (s *scrape) jsReexport(n *sitter.Node, src *sitter.Node) {
 	spec := unquoteJS(src, s.src)
-	file := resolveTSImport(s.abs, s.root, spec)
-	resolved := ""
-	if file != "" {
-		resolved = displayPath(s.root, file)
-	}
+	resolved := resolvedECMAScriptImport(s.abs, s.root, spec)
 	imp := Import{
 		Spec: spec, Path: spec, Resolved: resolved,
 		Start: int(n.StartByte()), End: int(n.EndByte()),
@@ -500,11 +492,7 @@ func (s *scrape) requireSpec(n *sitter.Node) (string, bool) {
 }
 
 func (s *scrape) jsRequire(nameNode *sitter.Node, spec string, stmt *sitter.Node) {
-	file := resolveTSImport(s.abs, s.root, spec)
-	resolved := ""
-	if file != "" {
-		resolved = displayPath(s.root, file)
-	}
+	resolved := resolvedECMAScriptImport(s.abs, s.root, spec)
 	imp := Import{
 		Spec: spec, Path: spec, Resolved: resolved,
 		Start: int(stmt.StartByte()), End: int(stmt.EndByte()),

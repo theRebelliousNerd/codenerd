@@ -140,6 +140,44 @@ func resolveTSImport(absFile, root, spec string) string {
 	return ""
 }
 
+func resolvedECMAScriptImport(absFile, root, spec string) string {
+	if file := resolveTSImport(absFile, root, spec); file != "" {
+		return displayPath(root, file)
+	}
+	return ""
+}
+
+// ECMAScriptImportCheck compares cached bindings with current filesystem
+// targets. Repeated probes share an answer only within one structure refresh.
+type ECMAScriptImportCheck struct {
+	targets map[ecmascriptImportKey]string
+}
+
+type ecmascriptImportKey struct {
+	dir, root, extension, spec string
+}
+
+func (c *ECMAScriptImportCheck) Current(absFile, root string, imports []Import) bool {
+	key := ecmascriptImportKey{
+		dir: filepath.Dir(absFile), root: root, extension: strings.ToLower(filepath.Ext(absFile)),
+	}
+	for _, imp := range imports {
+		key.spec = imp.Spec
+		target, found := c.targets[key]
+		if !found {
+			target = resolvedECMAScriptImport(absFile, root, imp.Spec)
+			if c.targets == nil {
+				c.targets = make(map[ecmascriptImportKey]string)
+			}
+			c.targets[key] = target
+		}
+		if target != imp.Resolved {
+			return false
+		}
+	}
+	return true
+}
+
 func resolveRelativeJS(dir, spec string, typed bool) string {
 	base := filepath.Clean(filepath.Join(dir, filepath.FromSlash(spec)))
 	ext := filepath.Ext(spec)
