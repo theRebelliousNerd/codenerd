@@ -104,6 +104,7 @@ const (
 	LangR          = "r"
 	LangPowerShell = "powershell"
 	LangCSS        = "css"
+	LangHTML       = "html"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -116,11 +117,11 @@ func IsScriptLang(lang string) bool {
 	return false
 }
 
-// IsDeclarationOnlyLang reports a tree-sitter language with declaration evidence
-// but without CodeDOM binding and structural-edit support.
+// IsDeclarationOnlyLang reports a language with structural source evidence
+// but without general CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML:
 		return true
 	}
 	return false
@@ -362,6 +363,8 @@ func LanguageOf(path string) string {
 		return LangPowerShell
 	case ".css":
 		return LangCSS
+	case ".html", ".htm":
+		return LangHTML
 	}
 	return ""
 }
@@ -394,6 +397,8 @@ func Parse(path, src string) (f *File, ok bool) {
 		return parseCompiled(path, src, false), true
 	case LangSQL:
 		return parseSQL(path, src), true
+	case LangHTML:
+		return parseHTML(path, src, false), true
 	}
 	return nil, false
 }
@@ -430,6 +435,8 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 		return parseCompiled(path, src, structure), true
 	case LangSQL:
 		return parseSQL(path, src), true
+	case LangHTML:
+		return parseHTML(path, src, structure), true
 	}
 	return nil, false
 }
@@ -582,7 +589,11 @@ func (f *File) Lookup(query string) []*Element {
 		var matches []*Element
 		for i := range f.Elements {
 			e := &f.Elements[i]
-			if e.Name == query || compiledKeyBase(e.Key) == query {
+			if f.Language == LangHTML {
+				if e.Kind == KindHTMLElement && HTMLTagMatches(e.Key, e.Name, query) {
+					matches = append(matches, e)
+				}
+			} else if e.Name == query || compiledKeyBase(e.Key) == query {
 				matches = append(matches, e)
 			}
 		}

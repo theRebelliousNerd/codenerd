@@ -19,6 +19,7 @@ const scalaSymbolVersion = 1
 const rSymbolVersion = 1
 const powerShellSymbolVersion = 1
 const cssSymbolVersion = 1
+const htmlSymbolVersion = 1
 
 var compiledSymbolStamp = "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
 var cppSymbolStamp = "codemodel" + strconv.Itoa(cppSymbolVersion) + "|"
@@ -26,6 +27,7 @@ var kotlinSymbolStamp = "codemodel" + strconv.Itoa(kotlinSymbolVersion) + "|"
 var luaSymbolStamp = "lua" + strconv.Itoa(luaSymbolVersion) + "|"
 var scalaSymbolStamp = "scala" + strconv.Itoa(scalaSymbolVersion) + "|"
 var rSymbolStamp = "r" + strconv.Itoa(rSymbolVersion) + "|"
+var htmlSymbolStamp = "html" + strconv.Itoa(htmlSymbolVersion) + "|"
 var powerShellSymbolStamp = "powershell" + strconv.Itoa(powerShellSymbolVersion) + "|"
 var cssSymbolStamp = "css" + strconv.Itoa(cssSymbolVersion) + "|"
 
@@ -51,6 +53,8 @@ func versionedSymbolProjection(lang string) (int, string) {
 		return cssSymbolVersion, cssSymbolStamp
 	case codemodel.LangPowerShell:
 		return powerShellSymbolVersion, powerShellSymbolStamp
+	case codemodel.LangHTML:
+		return htmlSymbolVersion, htmlSymbolStamp
 	}
 	if codemodel.IsDeclarationOnlyLang(lang) {
 		return compiledSymbolVersion, compiledSymbolStamp

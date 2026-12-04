@@ -501,6 +501,9 @@ func (sym *StructSymbol) matchSymbol(query string) bool {
 	if query == sym.File+":"+sym.Key {
 		return true
 	}
+	if sym.lang == codemodel.LangHTML {
+		return codemodel.HTMLTagMatches(sym.Key, sym.name, strings.TrimPrefix(query, sym.File+":"))
+	}
 	if sym.lang == codemodel.LangMangle {
 		pred, _, _ := strings.Cut(strings.TrimPrefix(sym.Key, sym.Kind+":"), "@")
 		return query == pred
