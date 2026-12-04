@@ -240,7 +240,10 @@ var languageServers = []languageServer{
 	{lang: "/python", binary: "pyright-langserver", args: []string{"--stdio"},
 		ids: map[string]string{".py": "python"}},
 	{lang: "/typescript", binary: "typescript-language-server", args: []string{"--stdio"},
-		ids: map[string]string{".ts": "typescript", ".tsx": "typescriptreact", ".js": "javascript", ".jsx": "javascriptreact"}},
+		ids: map[string]string{
+			".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "typescriptreact",
+			".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascriptreact",
+		}},
 }
 
 // startLanguageServer is lsp.StartServer; tests substitute an in-memory server.

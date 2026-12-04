@@ -242,3 +242,24 @@ func TestRecheckUplift_NonGoTurnIsNotGoVerified(t *testing.T) {
 		t.Fatalf("the uplift was undone: %q", got)
 	}
 }
+
+func TestModuleDiagnosticsGroundTheCritic(t *testing.T) {
+	ws := t.TempDir()
+	paths := []string{"loader.mjs", "config.cjs", "server.mts", "adapter.cts"}
+	for _, path := range paths {
+		if err := os.WriteFile(filepath.Join(ws, path), []byte("unknownName()"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var started []string
+	withFakeLanguageServer(t, &started)
+	got := lspDiagnostics(t.Context(), ws, paths)
+	for _, path := range paths {
+		if !strings.Contains(got, path+":3: error:") {
+			t.Errorf("missing finding for %s in %q", path, got)
+		}
+	}
+	if len(started) != 1 || started[0] != "typescript-language-server" {
+		t.Errorf("servers = %v, want one TypeScript language server", started)
+	}
+}
