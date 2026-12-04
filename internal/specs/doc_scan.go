@@ -207,11 +207,13 @@ func (d *DocScan) takeAnnotations(section, line string) string {
 // "path#Symbol", or a bare symbol.
 func splitTarget(target string) (path, sym string) {
 	target = strings.Trim(target, "`")
-	if i := strings.IndexAny(target, "#"); i > 0 && strings.Contains(target[:i], ".") {
-		return target[:i], strings.TrimSpace(target[i+1:])
-	}
-	if p, key, ok := splitCodePath(target); ok {
+	hash := strings.IndexByte(target, '#')
+	// The symbol may itself contain '#' (HTML IDs and repeated CSS rules).
+	if p, key, ok := splitCodePath(target); ok && (hash < 0 || len(p) < hash) {
 		return p, key
+	}
+	if hash > 0 && strings.Contains(target[:hash], ".") {
+		return target[:hash], strings.TrimSpace(target[hash+1:])
 	}
 	if strings.Contains(target, "/") && strings.Contains(target, ".") && !predArity.MatchString(target) {
 		return target, ""
