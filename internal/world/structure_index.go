@@ -334,6 +334,10 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		return f
 	}
 
+	var pending *[]callOwnerQuery
+	if len(f.symbols) >= callOwnerSweepSymbols {
+		pending = new([]callOwnerQuery)
+	}
 	// Calls inside closures and package initializers belong to their
 	// containing source declaration, including documented command vars.
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -344,20 +348,22 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 			start := fset.PositionFor(x.Pos(), false).Offset
 			end := fset.PositionFor(x.End(), false).Offset
 			l := model.LineOf(start)
-			caller, key := f.callOwner(start, end)
 			switch fun := x.Fun.(type) {
 			case *ast.Ident:
-				f.calls = append(f.calls, StructCall{Caller: caller, callerKey: key, File: canonical, Line: l, Name: fun.Name})
+				f.addCall(StructCall{File: model.Path, Line: l, Name: fun.Name}, start, end, pending)
 			case *ast.SelectorExpr:
 				qualifier := ""
 				if id, ok := fun.X.(*ast.Ident); ok {
 					qualifier = id.Name
 				}
-				f.calls = append(f.calls, StructCall{Caller: caller, callerKey: key, File: canonical, Line: l, Qualifier: qualifier, Name: fun.Sel.Name})
+				f.addCall(StructCall{File: model.Path, Line: l, Qualifier: qualifier, Name: fun.Sel.Name}, start, end, pending)
 			}
 		}
 		return true
 	})
+	if pending != nil {
+		f.assignCallOwners(*pending)
+	}
 	return f
 }
 
@@ -438,15 +444,21 @@ func indexScriptFile(f *structFile, fsPath, canonical, src string) {
 		}
 		f.symbols = append(f.symbols, symbolFromElement(e, model, canonical, f.pkg, f.dir, f.lang))
 	}
+	var queries []callOwnerQuery
+	var pending *[]callOwnerQuery
+	if len(f.symbols) >= callOwnerSweepSymbols && len(model.Calls) > callOwnerSweepCalls {
+		queries = make([]callOwnerQuery, 0, len(model.Calls))
+		pending = &queries
+	}
 	for _, c := range model.Calls {
-		id, key := f.callOwner(c.Start, c.End)
-		f.calls = append(f.calls, StructCall{
-			Caller: id, callerKey: key, File: canonical, Line: c.Line,
+		f.addCall(StructCall{
+			File: canonical, Line: c.Line,
 			Qualifier: c.Qualifier, Name: c.Name,
 			Bound: c.Bound, Local: c.Local, JSX: c.JSX,
 			TargetFile: c.TargetFile, TargetName: c.TargetName, TargetRecv: c.TargetRecv,
-		})
+		}, c.Start, c.End, pending)
 	}
+	f.assignCallOwners(queries)
 }
 
 func (f *structFile) callOwner(start, end int) (id, key string) {
