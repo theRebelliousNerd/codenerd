@@ -177,9 +177,9 @@ relevant_tool(ShardType, ToolName) :-
 
 relevant_tool(ShardType, ToolName) :-
     current_shard_type(ShardType),
-    current_intent(IntentID),
-    user_intent(IntentID, _, Verb, _, _),
-    shard_route_intent_tool(Verb, ToolName).
+    tool_intent_relevance(ToolName, IntentScore),
+    IntentScore >= 70,
+    tool_registered(ToolName, _).
 
 # Helper Predicates
 
