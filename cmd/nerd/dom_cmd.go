@@ -4,8 +4,10 @@ import (
 	"codenerd/internal/core"
 	coresys "codenerd/internal/system"
 	"codenerd/internal/tactile"
+	"codenerd/internal/tools"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,7 +46,7 @@ var domDemoCmd = &cobra.Command{
 // domInspectCmd opens a real file and prints a Code DOM scope summary.
 var domInspectCmd = &cobra.Command{
 	Use:   "inspect <file>",
-	Short: "Inspect Code DOM scope for a Go file",
+	Short: "Inspect Code DOM scope for a supported source file",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runDomInspect,
 }
@@ -231,21 +233,10 @@ func runDomInspect(cmd *cobra.Command, args []string) error {
 	ctx, cancel := commandContext(cmd)
 	defer cancel()
 
-	target := args[0]
-	absTarget, err := filepath.Abs(target)
+	ws, absTarget, err := resolveDOMTarget(ctx, workspace, args[0])
 	if err != nil {
-		return fmt.Errorf("resolve target path: %w", err)
+		return err
 	}
-
-	ws := workspace
-	if ws == "" {
-		if root, err := findGoWorkspaceRoot(absTarget); err == nil && root != "" {
-			ws = root
-		} else {
-			ws, _ = os.Getwd()
-		}
-	}
-	ws, _ = filepath.Abs(ws)
 
 	origWD, _ := os.Getwd()
 	if err := os.Chdir(ws); err != nil {
@@ -253,25 +244,10 @@ func runDomInspect(cmd *cobra.Command, args []string) error {
 	}
 	defer func() { _ = os.Chdir(origWD) }()
 
-	kernel, err := core.NewRealKernel()
+	kernel, vs, scope, err := newDOMHarness(ws, domDemoDeepWorker)
 	if err != nil {
-		return fmt.Errorf("create kernel: %w", err)
+		return err
 	}
-	kernel.SetWorkspace(ws)
-
-	executor := tactile.NewDirectExecutor()
-	vsCfg := core.DefaultVirtualStoreConfig()
-	vsCfg.WorkingDir = ws
-	vs := core.NewVirtualStoreWithConfig(executor, vsCfg)
-	vs.SetKernel(kernel)
-	vs.DisableBootGuard() // CLI commands are user-initiated, disable boot guard
-
-	scope := coresys.NewHolographicCodeScope(ws, kernel, nil, domDemoDeepWorker)
-	vs.SetCodeScope(scope)
-
-	fileEditor := tactile.NewFileEditor()
-	fileEditor.SetWorkingDir(ws)
-	vs.SetFileEditor(core.NewTactileFileEditorAdapter(fileEditor))
 
 	fmt.Printf("Workspace: %s\n", ws)
 	fmt.Printf("Opening:   %s\n", absTarget)
@@ -322,22 +298,11 @@ func runDomGet(cmd *cobra.Command, args []string) error {
 	ctx, cancel := commandContext(cmd)
 	defer cancel()
 
-	target := args[0]
 	ref := args[1]
-	absTarget, err := filepath.Abs(target)
+	ws, absTarget, err := resolveDOMTarget(ctx, workspace, args[0])
 	if err != nil {
-		return fmt.Errorf("resolve target path: %w", err)
+		return err
 	}
-
-	ws := workspace
-	if ws == "" {
-		if root, err := findGoWorkspaceRoot(absTarget); err == nil && root != "" {
-			ws = root
-		} else {
-			ws, _ = os.Getwd()
-		}
-	}
-	ws, _ = filepath.Abs(ws)
 
 	origWD, _ := os.Getwd()
 	if err := os.Chdir(ws); err != nil {
@@ -384,11 +349,10 @@ func runDomEdit(cmd *cobra.Command, args []string) error {
 	ctx, cancel := commandContext(cmd)
 	defer cancel()
 
-	target := args[0]
 	ref := args[1]
-	absTarget, err := filepath.Abs(target)
+	ws, absTarget, err := resolveDOMTarget(ctx, workspace, args[0])
 	if err != nil {
-		return fmt.Errorf("resolve target path: %w", err)
+		return err
 	}
 
 	content := domEditContent
@@ -403,23 +367,13 @@ func runDomEdit(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("edit requires --content or --content-file")
 	}
 
-	ws := workspace
-	if ws == "" {
-		if root, err := findGoWorkspaceRoot(absTarget); err == nil && root != "" {
-			ws = root
-		} else {
-			ws, _ = os.Getwd()
-		}
-	}
-	ws, _ = filepath.Abs(ws)
-
 	origWD, _ := os.Getwd()
 	if err := os.Chdir(ws); err != nil {
 		return fmt.Errorf("chdir workspace: %w", err)
 	}
 	defer func() { _ = os.Chdir(origWD) }()
 
-	kernel, vs, _, err := newDOMHarness(ws, domDemoDeepWorker)
+	kernel, vs, scope, err := newDOMHarness(ws, domDemoDeepWorker)
 	if err != nil {
 		return err
 	}
@@ -431,6 +385,11 @@ func runDomEdit(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("open_file failed: %w", err)
 	}
 
+	if elem := scope.GetCoreElement(ref); elem != nil {
+		if _, err := tools.ResolveWorkspacePath(ctx, ws, elem.File); err != nil {
+			return fmt.Errorf("resolve edit element file: %w", err)
+		}
+	}
 	fmt.Printf("Editing:   %s\n", ref)
 	if _, err := routePermittedAction(ctx, vs, kernel, core.Fact{
 		Predicate: "next_action",
@@ -470,6 +429,69 @@ func runDomEdit(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// resolveDOMTarget keeps an existing working-directory-relative in-workspace
+// file as the first choice. An explicit workspace supplies the fallback root
+// for relative names.
+func resolveDOMTarget(ctx context.Context, root, target string) (string, string, error) {
+	if target == "" {
+		return "", "", fmt.Errorf("target file is required")
+	}
+	cwd, err := tools.CanonicalWorkspaceRoot(".")
+	if err != nil {
+		return "", "", fmt.Errorf("resolve working directory: %w", err)
+	}
+	name := strings.ReplaceAll(target, "\\", "/")
+	cwdTarget := name
+	if !filepath.IsAbs(name) {
+		cwdTarget = filepath.Join(cwd, name)
+	}
+	explicitRoot := root != ""
+	if !explicitRoot {
+		root = cwd
+		if goRoot, err := findGoWorkspaceRoot(cwdTarget); err == nil {
+			root = goRoot
+		}
+	}
+	root, err = tools.CanonicalWorkspaceRoot(root)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve workspace: %w", err)
+	}
+
+	resolve := func(path string) (string, error) {
+		resolved, err := tools.ResolveWorkspacePath(ctx, root, path)
+		if err == nil {
+			_, err = os.Stat(resolved)
+		}
+		if err != nil {
+			return "", fmt.Errorf("resolve target file: %w", err)
+		}
+		return resolved, nil
+	}
+	// Pass rooted names to the workspace guard as written, including
+	// Windows-rooted names supplied on a different host.
+	if filepath.IsAbs(name) || filepath.VolumeName(name) != "" || strings.HasPrefix(name, "/") ||
+		strings.Index(name, ":/") == 1 || len(name) == 2 && name[1] == ':' {
+		resolved, err := resolve(name)
+		return root, resolved, err
+	}
+
+	resolved, err := resolve(cwdTarget)
+	if err == nil || !explicitRoot {
+		return root, resolved, err
+	}
+	if errors.Is(err, tools.ErrPathOutsideWorkspace) {
+		// A symlink inside the workspace which escapes is a refusal, not
+		// a reason to try editing a different, workspace-relative file.
+		if rel, relErr := filepath.Rel(root, cwdTarget); relErr == nil && filepath.IsLocal(rel) {
+			return "", "", err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
+	}
+	resolved, err = resolve(name)
+	return root, resolved, err
 }
 
 func newDOMHarness(ws string, deepWorkers int) (*core.RealKernel, *core.VirtualStore, *coresys.HolographicCodeScope, error) {
