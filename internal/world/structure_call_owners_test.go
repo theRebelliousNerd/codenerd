@@ -115,7 +115,7 @@ func TestStructureCallOwnerParsersUseInnermostDeclaration(t *testing.T) {
 			if tc.path == "api.js" || tc.path == "api.ts" {
 				source.WriteString("}\n")
 			}
-			f := parseStructSource([]byte(source.String()), t.TempDir()+"/"+tc.path, tc.path, "fixture")
+			f := parseStructSource([]byte(source.String()), t.TempDir()+"/"+tc.path, tc.path, "fixture", nil)
 			if !f.parsed || len(f.symbols) < count || len(f.calls) != count {
 				t.Fatalf("parsed=%t, symbols=%d, calls=%d, errors=%v", f.parsed, len(f.symbols), len(f.calls), f.errors)
 			}

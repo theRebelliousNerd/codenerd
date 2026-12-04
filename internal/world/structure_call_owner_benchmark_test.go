@@ -37,7 +37,7 @@ func BenchmarkStructureCallOwnerParse(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				result := parseStructSource(data, path, tc.path, "fixture")
+				result := parseStructSource(data, path, tc.path, "fixture", nil)
 				if !result.parsed || len(result.calls) != tc.n*4 {
 					b.Fatalf("parsed=%v calls=%d", result.parsed, len(result.calls))
 				}
