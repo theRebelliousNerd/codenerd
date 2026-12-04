@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -161,4 +162,64 @@ func TestImportNeighborsRelativeECMAScriptDialect(t *testing.T) {
 		"tsconfig.json": `{"compilerOptions":{"moduleResolution":"bundler"}}`,
 	})
 	expect("strict.mts", "implicit.ts", "x.mts")
+}
+
+func TestImportNeighborsReadAuthoredECMAScriptSpecifiers(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"app.ts": `// require('./comment.js')
+const text = "import './string.js'";
+const template = ` + "`" + `import("./template.js") ${import('./interpolation.js')}` + "`" + `;
+loader.require("./method.js");
+import { value }
+    from
+    "./real.js";
+export { value as exported } from
+    "./reexport.js";
+import(
+    './dynamic.js'
+);
+require(
+    /* actual */
+    "./common.js"
+);
+import(` + "`" + `./computed${name}.js` + "`" + `);
+import alias = require("./alias.js");
+`,
+		"mixed.js": `import './real.js'; require('./common');`,
+	}
+	for _, name := range []string{
+		"comment", "string", "template", "method", "interpolation", "real", "reexport", "dynamic", "common", "computed", "alias",
+	} {
+		files[name+".js"] = "export const value = 1;"
+	}
+	writeTree(t, root, files)
+	b := NewTieredContextBuilder(&TieredContextConfig{WorkDir: root})
+	got := relAll(t, root, b.importNeighbors(filepath.Join(root, "app.ts")))
+	want := []string{"alias.js", "common.js", "dynamic.js", "interpolation.js", "real.js", "reexport.js"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("authored module findings = %v, want %v", got, want)
+	}
+	mixed := relAll(t, root, b.importNeighbors(filepath.Join(root, "mixed.js")))
+	if !slices.Equal(mixed, []string{"real.js"}) {
+		t.Fatalf("mixed JavaScript applied CommonJS implicit lookup: %v", mixed)
+	}
+}
+
+func TestImportNeighborsDoNotCompleteTruncatedModuleRequests(t *testing.T) {
+	root := t.TempDir()
+	before := "import './complete.js';\n"
+	requestAtLimit := "import('./cut.js'"
+	padding := strings.Repeat(" ", importScanLimit-len(before)-len(requestAtLimit))
+	writeTree(t, root, map[string]string{
+		"app.ts":      before + padding + requestAtLimit + ")\nimport './after.js';",
+		"complete.js": "export {};",
+		"cut.js":      "export {};",
+		"after.js":    "export {};",
+	})
+	b := NewTieredContextBuilder(&TieredContextConfig{WorkDir: root})
+	got := relAll(t, root, b.importNeighbors(filepath.Join(root, "app.ts")))
+	if !slices.Equal(got, []string{"complete.js"}) {
+		t.Fatalf("imports at scan bound = %v, want only complete.js", got)
+	}
 }

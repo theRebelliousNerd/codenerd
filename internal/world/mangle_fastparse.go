@@ -17,8 +17,8 @@ const mangleFastSymbolVersion = 1
 // for these paths even when the file was too large to extract symbols.
 const scriptAliasFastVersion = 1
 
-// Version 3 distinguishes require from ESM in the cached raw import tokens.
-const scriptImportFastVersion = 3
+// Version 4 adds authored reexports and dynamic requests to raw imports.
+const scriptImportFastVersion = 4
 const scriptImportAliasFastVersion = 2
 const typeScriptSignatureFastVersion = scriptImportFastVersion
 const typeScriptDeepProjectionStamp = "ts-signatures1|"

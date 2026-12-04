@@ -19,6 +19,8 @@ func TestRelativeScriptDependenciesUseSourceDialect(t *testing.T) {
 		"strict.mts":     "import './implicit'; import './x.mjs';",
 		"common.cts":     "import './implicit'; import './y.cjs';",
 		"require.js":     "require('./implicit');",
+		"mixed.js":       "import './widget.js'; require('./implicit');",
+		"authored.ts":    "// require('./only-source.js')\nexport * from\n './widget.js';\nimport(\n './x.mjs'\n);",
 		"widget.js":      "export const widget = 1;",
 		"widget.ts":      "export const widget = 2;",
 		"only-source.ts": "export const hidden = 3;",
@@ -62,6 +64,8 @@ func TestRelativeScriptDependenciesUseSourceDialect(t *testing.T) {
 	expect("strict.mts", "x.mts")
 	expect("common.cts", "implicit.ts", "y.cts")
 	expect("require.js", "implicit.ts")
+	expect("mixed.js", "widget.js")
+	expect("authored.ts", "widget.ts", "x.mts")
 
 	// Simulate a pre-upgrade cache at the same source bytes. It recorded
 	// require and static imports with one indistinguishable token.

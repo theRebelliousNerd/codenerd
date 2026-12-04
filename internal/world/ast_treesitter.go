@@ -643,7 +643,9 @@ func (p *TreeSitterParser) ParseJavaScript(path string, content []byte) ([]Fact,
 // extractJSSymbols walks the JavaScript AST and extracts symbols
 func (p *TreeSitterParser) extractJSSymbols(node *sitter.Node, path, content string) []Fact {
 	var facts []Fact
-	getText := func(n *sitter.Node) string { return n.Content([]byte(content)) }
+	source := []byte(content)
+	getText := func(n *sitter.Node) string { return n.Content(source) }
+	esm := codemodel.LanguageOf(path) == codemodel.LangJavaScript && codemodel.ECMAScriptHasModuleSyntax(node)
 	hasExport := func(n *sitter.Node) bool {
 		parent := n.Parent()
 		if parent != nil && parent.Type() == "export_statement" {
@@ -654,6 +656,7 @@ func (p *TreeSitterParser) extractJSSymbols(node *sitter.Node, path, content str
 
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
+		facts = appendScriptImportFact(facts, n, source, path, esm)
 		nodeType := n.Type()
 
 		switch nodeType {
@@ -714,24 +717,6 @@ func (p *TreeSitterParser) extractJSSymbols(node *sitter.Node, path, content str
 					}
 				}
 			}
-		case "import_statement":
-			sourceNode := n.ChildByFieldName("source")
-			if sourceNode != nil {
-				source := strings.Trim(getText(sourceNode), "\"'")
-				facts = append(facts, Fact{
-					Predicate: "dependency_link",
-					Args:      []any{path, fmt.Sprintf("mod:%s", source), source},
-				})
-			}
-		case "call_expression":
-			// CommonJS: require("pkg") imports as surely as an import
-			// statement, and a file using it recorded no import at all.
-			if source, ok := requireSpecifier(n, getText); ok {
-				facts = append(facts, Fact{
-					Predicate: "dependency_link",
-					Args:      []any{path, "mod:require:" + source, source},
-				})
-			}
 		}
 		for i := 0; i < int(n.ChildCount()); i++ {
 			walk(n.Child(i))
@@ -787,7 +772,9 @@ func (p *TreeSitterParser) parseTypeScript(path, sourcePath string, content []by
 // extractTSSymbols walks the TypeScript AST and extracts symbols
 func (p *TreeSitterParser) extractTSSymbols(node *sitter.Node, path, content string) []Fact {
 	var facts []Fact
-	getText := func(n *sitter.Node) string { return n.Content([]byte(content)) }
+	source := []byte(content)
+	getText := func(n *sitter.Node) string { return n.Content(source) }
+	esm := codemodel.LanguageOf(path) == codemodel.LangJavaScript && codemodel.ECMAScriptHasModuleSyntax(node)
 	hasExport := func(n *sitter.Node) bool {
 		parent := n.Parent()
 		if parent != nil && parent.Type() == "export_statement" {
@@ -798,6 +785,7 @@ func (p *TreeSitterParser) extractTSSymbols(node *sitter.Node, path, content str
 
 	var walk func(*sitter.Node)
 	walk = func(n *sitter.Node) {
+		facts = appendScriptImportFact(facts, n, source, path, esm)
 		nodeType := n.Type()
 
 		switch nodeType {
@@ -856,24 +844,6 @@ func (p *TreeSitterParser) extractTSSymbols(node *sitter.Node, path, content str
 					Args:      []any{id, "/interface", "/" + visibility, path, signature},
 				})
 			}
-		case "import_statement":
-			sourceNode := n.ChildByFieldName("source")
-			if sourceNode != nil {
-				source := strings.Trim(getText(sourceNode), "\"'")
-				facts = append(facts, Fact{
-					Predicate: "dependency_link",
-					Args:      []any{path, fmt.Sprintf("mod:%s", source), source},
-				})
-			}
-		case "call_expression":
-			// CommonJS: require("pkg") imports as surely as an import
-			// statement, and a file using it recorded no import at all.
-			if source, ok := requireSpecifier(n, getText); ok {
-				facts = append(facts, Fact{
-					Predicate: "dependency_link",
-					Args:      []any{path, "mod:require:" + source, source},
-				})
-			}
 		}
 		for i := 0; i < int(n.ChildCount()); i++ {
 			walk(n.Child(i))
@@ -883,21 +853,17 @@ func (p *TreeSitterParser) extractTSSymbols(node *sitter.Node, path, content str
 	return facts
 }
 
-// requireSpecifier is the module a CommonJS require("pkg") call names: a call
-// of the bare identifier require with one string literal argument.
-func requireSpecifier(n *sitter.Node, getText func(*sitter.Node) string) (string, bool) {
-	fn := n.ChildByFieldName("function")
-	if fn == nil || fn.Type() != "identifier" || getText(fn) != "require" {
-		return "", false
+func appendScriptImportFact(facts []Fact, node *sitter.Node, source []byte, path string, esm bool) []Fact {
+	spec, require := codemodel.ECMAScriptModuleSource(node, source)
+	if spec == "" {
+		return facts
 	}
-	args := n.ChildByFieldName("arguments")
-	if args == nil || args.NamedChildCount() != 1 {
-		return "", false
+	prefix := "mod:"
+	if require && !esm {
+		prefix = "mod:require:"
 	}
-	arg := args.NamedChild(0)
-	if arg == nil || arg.Type() != "string" {
-		return "", false
-	}
-	source := strings.Trim(getText(arg), "\"'`")
-	return source, source != ""
+	return append(facts, Fact{
+		Predicate: "dependency_link",
+		Args:      []any{path, prefix + spec, spec},
+	})
 }

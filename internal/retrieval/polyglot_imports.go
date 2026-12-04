@@ -24,14 +24,8 @@ import (
 // the workspace are followed, for the reason the Go expander gives: a package
 // from npm or crates.io cannot be edited, which is what this context is for.
 
-// importScanLimit bounds how much of a file the regex expanders read: imports
-// sit at the top, and a minified bundle must not be scanned line by line.
+// importScanLimit bounds how much of a file a dependency expander reads.
 const importScanLimit = 256 << 10
-
-// jsSpecifierPattern matches the module specifier of an ES import or export
-// (`import x from "./a"`, `import "./a"`, `export * from "./a"`), a dynamic
-// `import("./a")` and a CommonJS `require("./a")`.
-var jsSpecifierPattern = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*|\b(require)\s*\(\s*)["']([^"']+)["']`)
 
 func isJSLike(path string) bool {
 	switch codemodel.LanguageOf(path) {
@@ -65,8 +59,17 @@ func (b *TieredContextBuilder) jsImportNeighbors(filePath string, mem *workspace
 	}
 	var out []string
 	seen := map[string]bool{filePath: true}
-	scanImportMatches(filePath, jsSpecifierPattern, func(match []string) {
-		target := codemodel.ResolveRelativeECMAScriptImport(filePath, root, match[2], match[1] != "", config, admitted)
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	source, err := io.ReadAll(io.LimitReader(file, importScanLimit))
+	if err != nil {
+		return nil
+	}
+	codemodel.ScanECMAScriptModuleSources(ctx, filePath, source, func(specifier string, viaRequire bool) {
+		target := codemodel.ResolveRelativeECMAScriptImport(filePath, root, specifier, viaRequire, config, admitted)
 		if target != "" && !seen[target] {
 			seen[target] = true
 			out = append(out, target)
@@ -179,28 +182,22 @@ func rustCrateRoot(filePath string) string {
 // scanSubmatches returns the first capture group of every line of the head of
 // path that pattern matches.
 func scanSubmatches(path string, pattern *regexp.Regexp) []string {
-	var out []string
-	scanImportMatches(path, pattern, func(match []string) {
-		if len(match) > 1 && match[1] != "" {
-			out = append(out, match[1])
-		}
-	})
-	return out
-}
-
-func scanImportMatches(path string, pattern *regexp.Regexp, visit func([]string)) {
 	f, err := os.Open(path)
 	if err != nil {
-		return
+		return nil
 	}
 	defer f.Close()
+	var out []string
 	scanner := bufio.NewScanner(io.LimitReader(f, importScanLimit))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		for _, match := range pattern.FindAllStringSubmatch(scanner.Text(), -1) {
-			visit(match)
+			if len(match) > 1 && match[1] != "" {
+				out = append(out, match[1])
+			}
 		}
 	}
+	return out
 }
 
 // insideWorkspace reports whether path lies under the builder's workspace, so

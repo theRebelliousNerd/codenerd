@@ -178,15 +178,7 @@ func parseScriptAt(path, absPath, root, src string, structure bool, readConfig M
 	rootNode := tree.RootNode()
 	sc := newScrape(path, absPath, root, src, lang)
 	sc.readConfig = readConfig
-	if lang == LangJavaScript {
-		for i := 0; i < int(rootNode.NamedChildCount()); i++ {
-			kind := rootNode.NamedChild(i).Type()
-			if kind == "import_statement" || kind == "export_statement" {
-				sc.esmSyntax = true
-				break
-			}
-		}
-	}
+	sc.esmSyntax = lang == LangJavaScript && ECMAScriptHasModuleSyntax(rootNode)
 	switch lang {
 	case LangPython:
 		sc.walkPy(rootNode)
