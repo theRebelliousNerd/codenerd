@@ -301,10 +301,17 @@ func serverDiagnostics(ctx context.Context, workspace string, ls languageServer,
 		logging.SessionDebug("%s did not initialize; skipping its diagnostics (%v)", ls.binary, err)
 		return nil
 	}
-	var lines []string
+	type report struct {
+		absolute, relative string
+		notice             string
+	}
+	reports := make([]report, 0, len(files))
+	omit := func(paths []string, why string) {
+		reports = append(reports, report{notice: filesNotDiagnosed(paths, why)})
+	}
 	for i, p := range files {
 		if runCtx.Err() != nil || diagnosticOwnerStopped(ctx) {
-			lines = append(lines, filesNotDiagnosed(files[i:], diagnosticIncompleteReason(runCtx, ls.binary, timeout)))
+			omit(files[i:], diagnosticIncompleteReason(runCtx, ls.binary, timeout))
 			break
 		}
 		abs := p
@@ -313,35 +320,55 @@ func serverDiagnostics(ctx context.Context, workspace string, ls languageServer,
 		}
 		data, err := os.ReadFile(abs)
 		if err != nil {
-			lines = append(lines, filesNotDiagnosed([]string{p}, err.Error()))
+			omit([]string{p}, err.Error())
 			continue
 		}
 		if diagnosticOwnerStopped(ctx) || runCtx.Err() != nil {
-			lines = append(lines, filesNotDiagnosed(files[i:], ls.binary+" stopped before opening "+p))
+			omit(files[i:], ls.binary+" stopped before opening "+p)
 			break
 		}
 		if err := client.DidOpen(abs, ls.ids[strings.ToLower(filepath.Ext(p))], string(data)); err != nil {
-			lines = append(lines, filesNotDiagnosed(files[i:], err.Error()))
+			omit(files[i:], err.Error())
 			break
 		}
-		diags, err := client.WaitForDiagnostics(runCtx, abs)
-		if err != nil {
+		if _, err := client.WaitForDiagnostics(runCtx, abs); err != nil {
 			why := ls.binary + " diagnostics unavailable (" + err.Error() + ")"
 			if runCtx.Err() != nil {
 				why = diagnosticIncompleteReason(runCtx, ls.binary, timeout)
 			}
 			logging.Get(logging.CategorySession).Warn("%s for %s; naming the files not yet diagnosed", why, p)
-			lines = append(lines, filesNotDiagnosed(files[i:], why))
+			omit(files[i:], why)
 			break
 		}
 		rel := filepath.ToSlash(p)
 		if r, err := filepath.Rel(workspace, abs); err == nil {
 			rel = filepath.ToSlash(r)
 		}
-		for _, d := range diags {
+		reports = append(reports, report{absolute: abs, relative: rel})
+	}
+
+	// A server can revise earlier documents while we wait on later ones.
+	// Sample what has arrived without adding a wait or claiming completion.
+	paths := make([]string, len(reports))
+	for i, r := range reports {
+		paths[i] = r.absolute
+	}
+	snapshots := client.DiagnosticSnapshots(paths)
+	var lines []string
+	for i, r := range reports {
+		if r.notice != "" {
+			lines = append(lines, r.notice)
+			continue
+		}
+		reportStart := len(lines)
+		for _, d := range snapshots[i] {
 			if word, ok := lsp.SeverityWord(d.Severity); ok {
-				lines = append(lines, fmt.Sprintf("%s:%d: %s: %s", rel, d.Line, word, d.Message))
+				lines = append(lines, fmt.Sprintf("%s:%d: %s: %s", r.relative, d.Line, word, d.Message))
 			}
+		}
+		if len(lines) == reportStart {
+			lines = append(lines, types.DroppedNotice(1, 1,
+				fmt.Sprintf("diagnostic completeness unconfirmed for %s (%s published no reportable diagnostics)", r.relative, ls.binary), ""))
 		}
 	}
 	return lines

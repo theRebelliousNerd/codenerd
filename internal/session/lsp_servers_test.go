@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"codenerd/internal/mangle"
 	"codenerd/internal/types"
 	"codenerd/internal/world/lsp"
 )
@@ -244,6 +245,57 @@ func TestLSPDiagnostics_DisconnectedServerNamesUncheckedFiles(t *testing.T) {
 		`server.mts:3: error: "undefined_name" is not defined`,
 		"typescript-language-server diagnostics unavailable (lsp client closed)",
 		"config.cjs, worker.cts",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("diagnostics %q lack %q", got, want)
+		}
+	}
+}
+
+func TestLSPDiagnostics_UsesLatestObservedPublications(t *testing.T) {
+	ws := t.TempDir()
+	paths := []string{"server.mts", "config.cjs", "unconfirmed.cts"}
+	for _, path := range paths {
+		if err := os.WriteFile(filepath.Join(ws, path), []byte("export {};\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := startLanguageServer
+	startLanguageServer = func(_ context.Context, lang, _ string, _ ...string) (*lsp.Client, error) {
+		clientSide, serverSide := net.Pipe()
+		send := func(path string, diagnostics []any) {
+			body, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+				"params": map[string]any{
+					"uri": mangle.FileURI(filepath.Join(ws, path)), "diagnostics": diagnostics,
+				},
+			})
+			_, _ = fmt.Fprintf(serverSide, "Content-Length: %d\r\n\r\n%s", len(body), body)
+		}
+		go serveLanguageServer(t, serverSide, func(opened int) bool {
+			switch opened {
+			case 0, 2:
+				send(paths[opened], []any{})
+				return false
+			default:
+				send(paths[0], []any{map[string]any{
+					"range":    map[string]any{"start": map[string]any{"line": 0}},
+					"severity": 1, "message": "later semantic error",
+				}})
+				return true
+			}
+		})
+		t.Cleanup(func() { _ = serverSide.Close() })
+		return lsp.NewClient(lang, clientSide), nil
+	}
+	t.Cleanup(func() { startLanguageServer = previous })
+
+	got := lspDiagnostics(withDiagnosticTimeout(t.Context(), 2*time.Second), ws, paths)
+	for _, want := range []string{
+		"server.mts:1: error: later semantic error",
+		`config.cjs:3: error: "undefined_name" is not defined`,
+		"diagnostic completeness unconfirmed",
+		"unconfirmed.cts",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("diagnostics %q lack %q", got, want)

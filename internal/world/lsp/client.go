@@ -431,6 +431,23 @@ func (c *Client) WaitForDiagnostics(ctx context.Context, path string) ([]Diagnos
 	return nil, err
 }
 
+// DiagnosticSnapshots returns the latest received publication for each path
+// at one cache observation. It never waits for a server update. Callers must
+// treat the returned diagnostic slices as read-only.
+func (c *Client) DiagnosticSnapshots(paths []string) [][]Diagnostic {
+	uris := make([]string, len(paths))
+	for i, path := range paths {
+		uris[i] = pathToURI(path)
+	}
+	snapshots := make([][]Diagnostic, len(uris))
+	c.diagsMu.Lock()
+	for i, uri := range uris {
+		snapshots[i] = c.diags[uri]
+	}
+	c.diagsMu.Unlock()
+	return snapshots
+}
+
 func (c *Client) handleDiagnostics(params json.RawMessage) {
 	var payload struct {
 		URI         string `json:"uri"`
