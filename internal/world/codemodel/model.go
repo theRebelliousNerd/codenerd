@@ -65,6 +65,10 @@ const (
 	KindCSSRule   Kind = "css_rule"
 	KindCSSAtRule Kind = "css_at_rule"
 
+	KindVueTemplate Kind = "vue_template"
+	KindVueScript   Kind = "vue_script"
+	KindVueStyle    Kind = "vue_style"
+
 	KindDecl  Kind = "decl"
 	KindRule  Kind = "rule"
 	KindFact  Kind = "fact"
@@ -108,6 +112,7 @@ const (
 	LangPowerShell = "powershell"
 	LangCSS        = "css"
 	LangHTML       = "html"
+	LangVue        = "vue"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -124,7 +129,7 @@ func IsScriptLang(lang string) bool {
 // but without general CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest, LangVue:
 		return true
 	}
 	return false
@@ -355,6 +360,8 @@ func LanguageOf(path string) string {
 		return LangSwift
 	case ".kt", ".kts":
 		return LangKotlin
+	case ".vue":
+		return LangVue
 	case ".sql":
 		return LangSQL
 	case ".bash":
@@ -407,6 +414,8 @@ func Parse(path, src string) (f *File, ok bool) {
 		return parseHTML(path, src, false), true
 	case LangNPMManifest:
 		return parseNPMManifest(path, src, false), true
+	case LangVue:
+		return parseVue(path, src, false), true
 	}
 	return nil, false
 }
@@ -447,6 +456,8 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 		return parseHTML(path, src, structure), true
 	case LangNPMManifest:
 		return parseNPMManifest(path, src, structure), true
+	case LangVue:
+		return parseVue(path, src, structure), true
 	}
 	return nil, false
 }

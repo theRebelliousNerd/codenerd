@@ -465,7 +465,11 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 		fmt.Fprintf(&sb, ", %d lines", model.LineCount())
 	}
 	if model.Parsed {
-		sb.WriteString(", parses):\n")
+		if model.Language == codemodel.LangVue {
+			sb.WriteString(", block boundaries scanned):\n")
+		} else {
+			sb.WriteString(", parses):\n")
+		}
 	} else {
 		sb.WriteString(", DOES NOT PARSE):\n")
 		for _, se := range model.Errors {
@@ -493,6 +497,8 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	if !model.Parsed {
 		label := model.Language + " declaration"
 		switch model.Language {
+		case codemodel.LangVue:
+			label = "Vue block"
 		case codemodel.LangSQL:
 			label = "SQL declaration"
 		case codemodel.LangHTML:
