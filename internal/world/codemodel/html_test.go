@@ -1,9 +1,11 @@
 package codemodel
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/html"
 )
 
 func TestHTMLSourceRanges(t *testing.T) {
@@ -56,4 +58,33 @@ func TestHTMLIncompleteTokenKeepsCompleteTags(t *testing.T) {
 	require.Equal(t, "<P>ready</P>", f.Text(f.Element("p")))
 	require.Empty(t, f.Lookup("img"))
 	require.Equal(t, "<img alt='unfinished", f.Text(&f.Elements[len(f.Elements)-1]))
+}
+
+func TestHTMLRawTextOpeningSlashDoesNotInventTags(t *testing.T) {
+	const source = "<script/>const s = '<img id=fake-script>'; </script>" +
+		"<style/>/* <span id=fake-style> */</style>" +
+		"<textarea/><input id=fake-textarea></textarea><p>real</p>"
+	document, err := html.Parse(strings.NewReader(source))
+	require.NoError(t, err)
+	var authored []string
+	for node := range document.Descendants() {
+		if node.Type == html.ElementNode {
+			switch node.Data {
+			case "html", "head", "body":
+			default:
+				authored = append(authored, node.Data)
+			}
+		}
+	}
+	require.Equal(t, []string{"script", "style", "textarea", "p"}, authored)
+	f, ok := Parse("page.html", source)
+	require.True(t, ok)
+	require.True(t, f.Parsed)
+	var inventory []string
+	for i := range f.Elements {
+		e := &f.Elements[i]
+		inventory = append(inventory, e.Name)
+		require.True(t, strings.HasSuffix(f.Text(e), "</"+e.Name+">"), f.Text(e))
+	}
+	require.Equal(t, authored, inventory)
 }

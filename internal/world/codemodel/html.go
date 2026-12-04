@@ -47,9 +47,10 @@ func parseHTML(path, raw string, structure bool) *File {
 			tag, attrs := tokenizer.TagName()
 			name := string(tag)
 			index := f.addHTMLTag(start, offset, name, htmlTagID(tokenizer, attrs))
-			if kind == htmltoken.SelfClosingTagToken {
-				tokenizer.NextIsNotRawText()
-			} else if !voidHTMLTag(name) {
+			// A trailing slash cannot end an HTML raw-text or RCDATA
+			// opening tag. Keep the tokenizer in that mode and retain
+			// the matching written close when there is one.
+			if !voidHTMLTag(name) && (kind == htmltoken.StartTagToken || rawHTMLTag(name)) {
 				stack = append(stack, openHTMLTag{name: name, element: index, prior: latest[name]})
 				latest[name] = len(stack)
 			}
@@ -132,6 +133,15 @@ func (f *File) finishHTMLRanges() {
 		e.EndLine = f.LineOf(e.End - 1)
 		e.Revision = Revision(f.Text(e))
 	}
+}
+
+func rawHTMLTag(name string) bool {
+	switch name {
+	case "iframe", "noembed", "noframes", "noscript", "plaintext",
+		"script", "style", "textarea", "title", "xmp":
+		return true
+	}
+	return false
 }
 
 func voidHTMLTag(name string) bool {
