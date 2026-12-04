@@ -6,6 +6,7 @@ import (
 	"codenerd/internal/tools"
 	"codenerd/internal/types"
 	"codenerd/internal/workspace"
+	"codenerd/internal/world/codemodel"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -687,45 +688,39 @@ func detectLanguage(ext, path string) string {
 // isTestFile determines if a file is a test file.
 func isTestFile(path string) bool {
 	base := filepath.Base(path)
-	dir := filepath.Dir(path)
+	ext := filepath.Ext(path)
 
-	// Go tests
 	if strings.HasSuffix(path, "_test.go") {
 		return true
 	}
-
-	// Python tests
 	if strings.HasSuffix(base, ".py") && (strings.HasSuffix(base, "_test.py") || strings.HasPrefix(base, "test_")) {
 		return true
 	}
-
-	dirParts := strings.Split(filepath.ToSlash(dir), "/")
-	inTestDir := false
-	for _, part := range dirParts {
-		if part == "tests" || part == "test" || part == "__tests__" {
-			inTestDir = true
-			break
-		}
+	if (ext == ".py" || ext == ".rs") && inTestDirectory(path) {
+		return true
 	}
+	if isScriptTestFile(path) {
+		return true
+	}
+	return strings.HasSuffix(path, "Test.java") || strings.HasSuffix(path, "Tests.java")
+}
 
-	if inTestDir {
-		ext := filepath.Ext(path)
-		if ext == ".py" || ext == ".js" || ext == ".ts" || ext == ".tsx" || ext == ".rs" {
+// isScriptTestFile shares the supported source suffixes and naming rule
+// between the world scanner and the test dependency builder.
+func isScriptTestFile(path string) bool {
+	if !codemodel.IsScriptPath(path) {
+		return false
+	}
+	base := filepath.Base(path)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	return strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec") || inTestDirectory(path)
+}
+
+func inTestDirectory(path string) bool {
+	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Dir(path)), "/") {
+		if part == "tests" || part == "test" || part == "__tests__" {
 			return true
 		}
 	}
-
-	// JavaScript/TypeScript tests
-	if strings.HasSuffix(path, ".test.js") || strings.HasSuffix(path, ".test.ts") ||
-		strings.HasSuffix(path, ".spec.js") || strings.HasSuffix(path, ".spec.ts") ||
-		strings.HasSuffix(path, ".test.tsx") || strings.HasSuffix(path, ".spec.tsx") {
-		return true
-	}
-
-	// Java tests
-	if strings.HasSuffix(path, "Test.java") || strings.HasSuffix(path, "Tests.java") {
-		return true
-	}
-
 	return false
 }

@@ -418,9 +418,8 @@ func TestIsTestFile_WhenEdgeCases_ShouldHandle(t *testing.T) {
 		{"go_test_in_nested_dir", "a/b/c/d_test.go", true},
 		{"py_test_prefix", "test_module.py", true},
 		{"py_test_suffix", "module_test.py", true},
-		// .jsx not in supported extensions for test/spec detection
-		{"jsx_test_not_supported", "component.test.jsx", false},
-		{"jsx_spec_not_supported", "component.spec.jsx", false},
+		{"jsx_test", "component.test.jsx", true},
+		{"jsx_spec", "component.spec.jsx", true},
 		{"test_directory", "tests/something.py", true},
 		// spec/ directory not detected as test directory by implementation
 		{"spec_directory_not_supported", "spec/test.rb", false},

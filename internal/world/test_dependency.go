@@ -50,7 +50,6 @@ var _ codedom.TestDependencyAnalyzer = (*TestDependencyBuilder)(nil)
 var (
 	goTestPattern   = regexp.MustCompile(`_test\.go$`)
 	pyTestPattern   = regexp.MustCompile(`(^test_.*\.py$|_test\.py$)`)
-	tsTestPattern   = regexp.MustCompile(`\.(test|spec)\.(ts|tsx|js|jsx)$`)
 	rustTestPattern = regexp.MustCompile(`/tests/.*\.rs$`)
 
 	pyTestFuncPattern = regexp.MustCompile(`^test(_|$)`)
@@ -172,7 +171,7 @@ func (b *TestDependencyBuilder) isTestFile(path string) bool {
 		return true
 	case pyTestPattern.MatchString(basename):
 		return true
-	case tsTestPattern.MatchString(path):
+	case isScriptTestFile(path):
 		return true
 	case rustTestPattern.MatchString(path):
 		return true
@@ -222,7 +221,7 @@ func (b *TestDependencyBuilder) identifyTestFunctions(ctx context.Context) error
 
 // isTestFunction applies the same bare-name convention as CodeElement.
 func (b *TestDependencyBuilder) isTestFunction(ref, file string) bool {
-	return isTestFuncName(SymbolBareName(ref), filepath.Ext(file))
+	return isTestFuncName(SymbolBareName(ref), file)
 }
 
 // buildDependencyEdges records what each test depends on.

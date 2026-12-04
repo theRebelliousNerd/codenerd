@@ -4,6 +4,7 @@ import (
 	"codenerd/internal/core"
 	"codenerd/internal/logging"
 	"codenerd/internal/testfacts"
+	"codenerd/internal/world/codemodel"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -156,17 +157,20 @@ func (e *CodeElement) IsTestFunction() bool {
 	if !isTestFile(e.File) {
 		return false
 	}
-	return isTestFuncName(e.Name, filepath.Ext(e.File))
+	return isTestFuncName(e.Name, e.File)
 }
 
 // isTestFuncName matches a bare symbol name against the test-entrypoint
 // convention for the file's language. Callers pass CodeElement.Name, which the
 // parsers set to the unqualified symbol.
-func isTestFuncName(name, ext string) bool {
+func isTestFuncName(name, file string) bool {
 	if name == "" {
 		return false
 	}
-	switch ext {
+	if codemodel.IsScriptPath(file) {
+		return tsTestFuncPattern.MatchString(name)
+	}
+	switch filepath.Ext(file) {
 	case ".go":
 		for _, prefix := range [...]string{"Test", "Benchmark", "Fuzz", "Example"} {
 			if testfacts.GoTestNameHasPrefix(name, prefix) {
@@ -176,8 +180,6 @@ func isTestFuncName(name, ext string) bool {
 		return false
 	case ".py":
 		return pyTestFuncPattern.MatchString(name)
-	case ".ts", ".tsx", ".js", ".jsx":
-		return tsTestFuncPattern.MatchString(name)
 	case ".rs":
 		return rsTestFuncPattern.MatchString(name)
 	}
