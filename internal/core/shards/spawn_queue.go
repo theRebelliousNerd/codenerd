@@ -229,16 +229,24 @@ func (sq *SpawnQueue) Stop() error {
 // Submit submits a spawn request to the queue.
 // Returns immediately with a channel that will receive the result.
 func (sq *SpawnQueue) Submit(ctx context.Context, typeName, task string, sessionCtx *types.SessionContext, priority types.SpawnPriority, deadline time.Time, detached bool) (<-chan SpawnResult, error) {
-	sq.mu.RLock()
+	submittedAt := time.Now()
+	if deadline.IsZero() {
+		var hasDeadline bool
+		deadline, hasDeadline = ctx.Deadline()
+		if !hasDeadline {
+			deadline = time.Now().Add(sq.config.DefaultTimeout)
+		}
+	}
+
+	// Once Stop closes admission it must be able to drain every published
+	// request. Hold the same lock through checking state, reserving capacity
+	// across all priorities and sending to the nonblocking channel.
+	sq.mu.Lock()
+	defer sq.mu.Unlock()
 	if !sq.isRunning {
-		sq.mu.RUnlock()
 		return nil, ErrQueueStopped
 	}
-	sq.mu.RUnlock()
-
-	// Check capacity
-	can, reason := sq.CanAccept(priority)
-	if !can {
+	if can, reason := sq.CanAccept(priority); !can {
 		atomic.AddInt64(&sq.totalRejected, 1)
 		return nil, fmt.Errorf("%w: %s", ErrQueueFull, reason)
 	}
@@ -250,21 +258,11 @@ func (sq *SpawnQueue) Submit(ctx context.Context, typeName, task string, session
 		Task:        task,
 		SessionCtx:  sessionCtx,
 		Priority:    priority,
-		SubmittedAt: time.Now(),
+		SubmittedAt: submittedAt,
 		ResultCh:    make(chan SpawnResult, 1),
 		Ctx:         ctx,
 		Detached:    detached,
 		Deadline:    deadline,
-	}
-
-	// Apply default timeout if not set
-	if req.Deadline.IsZero() {
-		deadline, ok := ctx.Deadline()
-		if ok {
-			req.Deadline = deadline
-		} else {
-			req.Deadline = time.Now().Add(sq.config.DefaultTimeout)
-		}
 	}
 
 	// Submit to appropriate priority queue

@@ -88,3 +88,57 @@ func TestSpawnQueueBackpressureHighWaterMark(t *testing.T) {
 		t.Fatalf("expected backpressure reason, got %q", status.Reason)
 	}
 }
+
+type delayedSpawnDeadline struct {
+	context.Context
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (ctx delayedSpawnDeadline) Deadline() (time.Time, bool) {
+	close(ctx.entered)
+	<-ctx.release
+	return time.Time{}, false
+}
+
+func TestSpawnQueueSubmitRacingStopCannotLeaveOrphan(t *testing.T) {
+	queue := NewSpawnQueue(nil, nil, SpawnQueueConfig{WorkerCount: 1})
+	if err := queue.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := queue.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := delayedSpawnDeadline{Context: t.Context(), entered: make(chan struct{}), release: make(chan struct{})}
+	type admission struct {
+		result <-chan SpawnResult
+		err    error
+	}
+	submitted := make(chan admission, 1)
+	go func() {
+		ch, err := queue.Submit(ctx, "coder", "task", nil, types.PriorityNormal, time.Time{}, false)
+		submitted <- admission{ch, err}
+	}()
+	select {
+	case <-ctx.entered:
+	case <-time.After(5 * time.Second):
+		close(ctx.release)
+		t.Fatal("submission never reached deadline preparation")
+	}
+	stopErr := queue.Stop()
+	close(ctx.release)
+	if stopErr != nil {
+		t.Fatal(stopErr)
+	}
+	select {
+	case got := <-submitted:
+		if !errors.Is(got.err, ErrQueueStopped) || got.result != nil || queue.GetQueueDepth() != 0 {
+			t.Fatalf("stopped queue admitted unserviceable request: channel=%v error=%v depth=%d",
+				got.result, got.err, queue.GetQueueDepth())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("submission did not return after shutdown")
+	}
+}
