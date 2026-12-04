@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"codenerd/internal/logging"
+	"codenerd/internal/tools"
 	"codenerd/internal/workspace"
 )
 
@@ -464,6 +465,15 @@ func (b *TieredContextBuilder) expandImportGraph(ctx context.Context, existingFi
 		logging.Context("TieredContextBuilder: import membership unavailable: %v", err)
 		return nil
 	}
+	// Earlier tiers and import readers can spell the same file through
+	// different workspace aliases. Compare physical paths, while preserving
+	// display paths in the returned rows.
+	seen := make(map[string]bool, len(addedFiles))
+	for selected, added := range addedFiles {
+		if physical, err := b.importPhysicalPath(ctx, selected); added && err == nil {
+			seen[physical] = true
+		}
+	}
 	var newFiles []ContextFile
 
 	// Collect imports for each existing file
@@ -477,9 +487,11 @@ func (b *TieredContextBuilder) expandImportGraph(ctx context.Context, existingFi
 				break
 			}
 
-			if addedFiles[resolvedPath] {
+			physical, err := b.importPhysicalPath(ctx, resolvedPath)
+			if err != nil || seen[physical] || addedFiles[resolvedPath] {
 				continue
 			}
+			seen[physical] = true
 			addedFiles[resolvedPath] = true
 
 			newFiles = append(newFiles, ContextFile{
@@ -508,9 +520,30 @@ func (b *TieredContextBuilder) importNeighbors(filePath string) []string {
 	return b.importNeighborsWithMembership(filePath, mem)
 }
 
+// Paths produced by an earlier tier already include the workspace prefix.
+// A caller may also supply a bare workspace-relative import seed.
+func (b *TieredContextBuilder) importSeedPath(filePath string) string {
+	if filepath.IsAbs(filePath) {
+		return filePath
+	}
+	if rel, err := filepath.Rel(b.workDir, filePath); err == nil && filepath.IsLocal(rel) {
+		return filePath
+	}
+	return filepath.Join(b.workDir, filePath)
+}
+
+func (b *TieredContextBuilder) importPhysicalPath(ctx context.Context, path string) (string, error) {
+	abs, err := filepath.Abs(b.importSeedPath(path))
+	if err != nil {
+		return "", err
+	}
+	return tools.ResolveWorkspacePath(ctx, b.workDir, abs)
+}
+
 // One refreshed membership serves the whole expansion. Check the seed before
 // parsing it and every resolved target before it can spend tier capacity.
 func (b *TieredContextBuilder) importNeighborsWithMembership(filePath string, mem *workspace.Membership) []string {
+	filePath = b.importSeedPath(filePath)
 	if ok, err := mem.Admit(filePath, false); err != nil || !ok {
 		return nil
 	}

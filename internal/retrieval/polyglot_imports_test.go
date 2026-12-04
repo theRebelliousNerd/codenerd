@@ -1,9 +1,11 @@
 package retrieval
 
 import (
+	"codenerd/internal/types"
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -24,9 +26,17 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 
 func relAll(t *testing.T, root string, paths []string) []string {
 	t.Helper()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := make([]string, 0, len(paths))
 	for _, p := range paths {
-		rel, err := filepath.Rel(root, p)
+		physical, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, err := filepath.Rel(root, physical)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,5 +248,55 @@ func TestImportNeighborsDoNotCompleteTruncatedModuleRequests(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: imports at observation bound = %v, want %v", tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestBuildContextDeduplicatesImportsUnderAliasedWorkspace(t *testing.T) {
+	root := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(root, alias); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("host could not create a directory symlink: %v", err)
+		}
+		t.Fatal(err)
+	}
+	writeTree(t, root, map[string]string{
+		".nerdignore":    "hidden.ts\n",
+		"src/app.ts":     "import './already.js'; import './fresh.js'; import '../hidden.js';",
+		"src/already.ts": "export {};",
+		"src/fresh.ts":   "export {};",
+		"hidden.ts":      "export {};",
+	})
+	cfg := DefaultTieredContextConfig(alias)
+	cfg.Tier2Budget, cfg.Tier4Budget = 0, 0
+	b := NewTieredContextBuilder(cfg)
+	result, err := b.BuildContext(t.Context(), "src/app.ts and src/already.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Tier1Count != 2 {
+		t.Fatalf("fixture did not select both relative mentions: %+v", result.ResolvedMentions)
+	}
+	var third []ContextFile
+	for _, file := range result.Files {
+		if file.Tier == 3 {
+			third = append(third, file)
+		}
+	}
+	if len(third) != 1 || third[0].FilePath != filepath.Join(alias, "src", "fresh.ts") ||
+		!slices.Equal(third[0].ImportedBy, []string{filepath.Join(alias, "src", "app.ts")}) {
+		t.Errorf("aliased build returned wrong Tier 3 rows: %+v", third)
+	}
+	found := false
+	for _, fact := range TieredContextFacts("alias-issue", result, alias) {
+		if fact.Predicate == "tiered_context_file" && types.ExtractString(fact.Args[1]) == "src/fresh.ts" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Tier 3 did not publish a workspace-relative file fact: %+v", third)
+	}
+	if got := relAll(t, root, b.importNeighbors("src/app.ts")); !slices.Equal(got, []string{"src/already.ts", "src/fresh.ts"}) {
+		t.Errorf("relative Tier 3 seed: got %v", got)
 	}
 }

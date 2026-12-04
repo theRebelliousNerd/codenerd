@@ -43,11 +43,12 @@ func (b *TieredContextBuilder) jsImportNeighbors(filePath string, mem *workspace
 		return nil
 	}
 	ctx := context.Background()
-	filePath, err = tools.ResolveWorkspacePath(ctx, root, filePath)
+	filePath, err = b.importPhysicalPath(ctx, filePath)
 	if err != nil {
 		return nil
 	}
 	config := tools.CodeDOMModuleConfigReader(ctx, root, mem)
+	observed := make(map[string]string)
 	admitted := func(path string) bool {
 		resolved, err := tools.ResolveWorkspacePath(ctx, root, path)
 		if err != nil || tools.IsSecretPath(path) || tools.IsSecretPath(resolved) || !isRegularFile(resolved) {
@@ -55,7 +56,11 @@ func (b *TieredContextBuilder) jsImportNeighbors(filePath string, mem *workspace
 		}
 		originalOK, originalErr := mem.Admit(path, false)
 		resolvedOK, resolvedErr := mem.Admit(resolved, false)
-		return originalErr == nil && resolvedErr == nil && originalOK && resolvedOK
+		if originalErr != nil || resolvedErr != nil || !originalOK || !resolvedOK {
+			return false
+		}
+		observed[path] = resolved
+		return true
 	}
 	var out []string
 	seen := map[string]bool{filePath: true}
@@ -71,9 +76,13 @@ func (b *TieredContextBuilder) jsImportNeighbors(filePath string, mem *workspace
 	completeSource := len(source) <= importScanLimit
 	codemodel.ScanECMAScriptModuleSources(ctx, filePath, source[:min(len(source), importScanLimit)], completeSource, func(specifier string, viaRequire bool) {
 		target := codemodel.ResolveRelativeECMAScriptImport(filePath, root, specifier, viaRequire, config, admitted)
-		if target != "" && !seen[target] {
-			seen[target] = true
-			out = append(out, target)
+		physical := observed[target]
+		if physical == "" || seen[physical] {
+			return
+		}
+		if rel, err := filepath.Rel(root, physical); err == nil {
+			seen[physical] = true
+			out = append(out, filepath.Join(b.workDir, rel))
 		}
 	})
 	return out
