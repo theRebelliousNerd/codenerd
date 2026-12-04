@@ -38,9 +38,14 @@ module.exports = { listInventory };
 		}
 		return string(data)
 	}
-	for path, name := range map[string]string{view: "Inventory", server: "listInventory", schema: "inventory"} {
+	for _, symbol := range []struct{ path, name, ref string }{
+		{view, "Inventory", "web.Inventory"},
+		{server, "listInventory", "api.listInventory"},
+		{schema, "inventory", schema + ":inventory"},
+	} {
+		path, name := symbol.path, symbol.name
 		out := run(t, reg, "find_symbol", map[string]any{"path": path, "name": name})
-		if !strings.Contains(out, path) || !strings.Contains(out, name) {
+		if !strings.Contains(out, "  "+symbol.ref+"  rev ") {
 			t.Fatalf("missing %s in %s: %s", name, path, out)
 		}
 	}
