@@ -9,6 +9,7 @@ import (
 
 	"codenerd/internal/config"
 	"codenerd/internal/workspace"
+	"codenerd/internal/world/codemodel"
 
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +25,7 @@ func TestCodeDOMModuleConfigReaderEnforcesWorkspaceAndReadLimits(t *testing.T) {
 	data := []byte(`{"type":"module"}`)
 	pkg := write("package.json", data)
 	secret := write("secret-package.json", data)
-	big := write("big-package.json", bytes.Repeat([]byte(" "), maxModuleConfigBytes+1))
+	big := write("big-package.json", bytes.Repeat([]byte(" "), codemodel.MaxModuleConfigBytes+1))
 	outside := filepath.Join(t.TempDir(), "outside.json")
 	require.NoError(t, os.WriteFile(outside, data, 0o600))
 	SetSecretPathPatterns(append(config.DefaultSecretPaths(), "secret-package.json"))

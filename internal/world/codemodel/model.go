@@ -431,8 +431,8 @@ func Parse(path, src string) (f *File, ok bool) {
 }
 
 // ModuleConfigReader reads a project compiler or package manifest under the
-// caller's workspace path policy. A nil reader leaves config-based resolution
-// unavailable to standalone source parses.
+// caller's workspace path policy. A nil reader explicitly disables config
+// reads. Rooted parses with no override use the bounded root reader.
 type ModuleConfigReader func(path string) ([]byte, error)
 
 // ParseRoot is Parse that resolves imports as if the source lived at absPath
@@ -465,6 +465,10 @@ func parseRoot(path, absPath, root, src string, structure bool, configReaders []
 		var readConfig ModuleConfigReader
 		if len(configReaders) > 0 {
 			readConfig = configReaders[0]
+		} else if root != "" && LanguageOf(path) != LangPython {
+			readConfig = func(configPath string) ([]byte, error) {
+				return ReadRootedModuleConfig(root, configPath)
+			}
 		}
 		return parseScriptAt(path, absPath, root, src, structure, readConfig), true
 	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangSvelte:
