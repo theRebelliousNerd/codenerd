@@ -13,15 +13,27 @@ import (
 
 const compiledFingerprintCSource = "const char* message(void) { return \"two  spaces\"; }\n"
 
+type compiledLiteralFixture struct {
+	name, file, source, legacy, language string
+}
+
+var compiledLiteralExpansionFixtures = []compiledLiteralFixture{
+	{"Kotlin", "src/Message.kt", "fun message(): String = \"\"\"two  spaces\"\"\"\nfun main() { print(message()) }\n", "a3a64a955784651b", codemodel.LangKotlin},
+	{"Swift", "src/message.swift", "func message() -> String { #\"two  spaces\"# }\nprint(message(), terminator: \"\")\n", "8d03a23459024503", codemodel.LangSwift},
+	{"Ruby", "src/message.rb", "def message\n  'two  spaces'\nend\nprint message\n", "6bcd4f2c91c3b861", codemodel.LangRuby},
+	{"PHP", "src/message.php", "<?php\nfunction message(): string {\n    return 'two  spaces';\n}\necho message();\n", "cee2dc0699671af8", codemodel.LangPHP},
+}
+
 func TestStructureIndexSpecSnapshotCompiledLiteralWhitespace(t *testing.T) {
-	for _, fixture := range []struct{ name, file, source string }{
-		{"Rust string", "src/module.rs", "pub fn message() -> &'static str { \"two  spaces\" }\n"},
-		{"Rust raw", "src/module.rs", "pub fn message() -> &'static str { r#\"first\ntwo  spaces\"# }\n"},
-		{"C string", "src/module.c", compiledFingerprintCSource},
-		{"C++ raw", "src/module.cpp", "const char* message() { return R\"TEXT(first\ntwo  spaces)TEXT\"; }\n"},
-		{"CSharp verbatim", "src/module.cs", "public class Sample { public static string message() { return @\"first\ntwo  spaces\"; } }\n"},
-		{"Java text block", "src/Sample.java", "public class Sample { public static String message() { return \"\"\"\n    first\n    two  spaces\n    \"\"\"; } }\n"},
-	} {
+	fixtures := []compiledLiteralFixture{
+		{name: "Rust string", file: "src/module.rs", source: "pub fn message() -> &'static str { \"two  spaces\" }\n"},
+		{name: "Rust raw", file: "src/module.rs", source: "pub fn message() -> &'static str { r#\"first\ntwo  spaces\"# }\n"},
+		{name: "C string", file: "src/module.c", source: compiledFingerprintCSource},
+		{name: "C++ raw", file: "src/module.cpp", source: "const char* message() { return R\"TEXT(first\ntwo  spaces)TEXT\"; }\n"},
+		{name: "CSharp verbatim", file: "src/module.cs", source: "public class Sample { public static string message() { return @\"first\ntwo  spaces\"; } }\n"},
+		{name: "Java text block", file: "src/Sample.java", source: "public class Sample { public static String message() { return \"\"\"\n    first\n    two  spaces\n    \"\"\"; } }\n"},
+	}
+	for _, fixture := range append(fixtures, compiledLiteralExpansionFixtures...) {
 		t.Run(fixture.name, func(t *testing.T) {
 			stamp := time.Now().Add(-time.Hour)
 			root := specWorkspace(t, map[string]string{fixture.file: fixture.source}, stamp, stamp)
@@ -109,20 +121,36 @@ func TestStructureIndexCompiledRawRangesAndPreprocessorLayout(t *testing.T) {
 }
 
 func TestSpecCompiledFingerprintVersionRetainsHistoricalConfirmation(t *testing.T) {
-	for _, changedSpec := range []bool{false, true} {
+	c := compiledLiteralFixture{"C", "src/module.c", compiledFingerprintCSource, "98c905997698b844", codemodel.LangC}
+	type migrationCase struct {
+		compiledLiteralFixture
+		changedSpec bool
+	}
+	cases := []migrationCase{{c, false}, {c, true}}
+	for _, fixture := range compiledLiteralExpansionFixtures {
+		cases = append(cases, migrationCase{fixture, false})
+	}
+	for _, fixture := range cases {
 		name := "unchanged spec"
-		if changedSpec {
+		if fixture.changedSpec {
 			name = "changed spec"
 		}
+		if fixture.language != codemodel.LangC {
+			name = fixture.name + "/" + name
+		}
 		t.Run(name, func(t *testing.T) {
-			const codeFile = "src/module.c"
+			codeFile, legacyPrint := fixture.file, fixture.legacy
 			const doc = "Docs/guide.md"
-			const guide = "# Guide\n\n## Message\nThe return value of `src/module.c:message`.\n"
-			const legacyPrint = "98c905997698b844"
+			guide := "# Guide\n\n## Message\n"
+			if fixture.language == codemodel.LangC {
+				guide += "The return value of `" + codeFile + ":message`.\n"
+			} else {
+				guide += "<!-- implements: " + codeFile + ":message -->\nDescribe the message.\n"
+			}
 			link := specs.LinkKey{Spec: doc + ":Guide > Message", Code: codeFile + ":message"}
 			row := link.Spec + "|" + link.Code
 			stamp := time.Now().Add(-time.Hour)
-			root := specWorkspace(t, map[string]string{codeFile: compiledFingerprintCSource, doc: guide}, stamp, stamp)
+			root := specWorkspace(t, map[string]string{codeFile: fixture.source, doc: guide}, stamp, stamp)
 			kernel, err := core.NewRealKernelWithWorkspace(root)
 			if err != nil {
 				t.Fatal(err)
@@ -152,7 +180,7 @@ func TestSpecCompiledFingerprintVersionRetainsHistoricalConfirmation(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if changedSpec {
+			if fixture.changedSpec {
 				writeSpecFile(t, root, doc, guide+"Independent documentation change.\n", stamp, stamp)
 			}
 			scanner = NewScanner()
@@ -165,11 +193,11 @@ func TestSpecCompiledFingerprintVersionRetainsHistoricalConfirmation(t *testing.
 				t.Fatal(err)
 			}
 			persisted, err = store.Load()
-			if err != nil || persisted[link].CodeFingerprint == "" || persisted[link].CodeFingerprint == legacyPrint ||
+			if err != nil || !strings.HasPrefix(persisted[link].CodeFingerprint, codemodel.CompiledFingerprintV1Prefix+fixture.language+":") ||
 				hasRow(factRows(t, kernel, "spec_drift"), row) {
 				t.Fatalf("explicit review did not persist new native source evidence: %+v, %v", persisted[link], err)
 			}
-			edited := strings.Replace(compiledFingerprintCSource, "two  spaces", "two spaces", 1)
+			edited := strings.Replace(fixture.source, "two  spaces", "two spaces", 1)
 			writeSpecFile(t, root, codeFile, edited, stamp, stamp)
 			scan()
 			if !hasRow(factRows(t, kernel, "spec_drift"), row) {

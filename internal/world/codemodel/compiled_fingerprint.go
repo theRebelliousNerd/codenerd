@@ -14,7 +14,7 @@ const CompiledFingerprintV1Prefix = "compiled1:"
 // source instead of unproven layout equivalence across native grammars.
 func UsesExactCompiledFingerprint(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangKotlin, LangSwift, LangRuby, LangPHP:
 		return true
 	default:
 		return false
