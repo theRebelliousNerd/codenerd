@@ -495,13 +495,34 @@ func workspaceRootOf(fsPath, canonical string) string {
 // ("RealKernel.evaluate"), a package-qualified name ("core.NewRealKernel"),
 // a Cartographer ID, or for Mangle a predicate name or pred/arity.
 func (sym *StructSymbol) matchSymbol(query string) bool {
-	if query == sym.Ref || query == sym.ID || query == sym.name || query == sym.Key {
+	return sym.matchesRef(query) || sym.matchesName(query)
+}
+
+// Only a discriminator introduced by the ref formatter can be omitted.
+// Both workspace paths and quoted declaration names can themselves contain @.
+func (sym *StructSymbol) matchesRef(query string) bool {
+	if query == sym.Ref {
 		return true
 	}
-	if base, _, ok := strings.Cut(sym.Ref, "@"); ok && query == base {
-		return true
+	if tail, ok := strings.CutPrefix(query, sym.File); ok && strings.HasPrefix(tail, ":") {
+		key := tail[1:]
+		if key == sym.Key {
+			return true
+		}
+		if sym.lang == codemodel.LangMangle {
+			base, _, found := strings.Cut(sym.Key, "@")
+			return found && key == base
+		}
 	}
-	if query == sym.File+":"+sym.Key {
+	if dirRefs(sym.lang) && !fileScopedKey(sym.Key) {
+		tail, ok := strings.CutPrefix(sym.Ref, query)
+		return ok && strings.HasPrefix(tail, "@") && tail[1:] == filepath.Base(sym.File)
+	}
+	return false
+}
+
+func (sym *StructSymbol) matchesName(query string) bool {
+	if query == sym.ID || query == sym.name || query == sym.Key {
 		return true
 	}
 	if sym.lang == codemodel.LangHTML {
@@ -658,11 +679,10 @@ func (s *StructureIndex) resolveAnyLocked(query string) []StructSymbol {
 			if sym.Kind == string(codemodel.KindSyntaxError) {
 				continue
 			}
-			base, _, _ := strings.Cut(sym.Ref, "@")
 			switch {
-			case query == sym.Ref || query == base || query == sym.File+":"+sym.Key:
+			case sym.matchesRef(query):
 				exact = append(exact, *sym)
-			case sym.matchSymbol(query):
+			case sym.matchesName(query):
 				loose = append(loose, *sym)
 			}
 		}
