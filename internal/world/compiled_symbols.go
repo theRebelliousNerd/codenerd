@@ -202,8 +202,9 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 			// The previous fast manifest is not evidence of what the deep
 			// mapper saw. Only a matching, current deep fingerprint proves
 			// these rows describe the observed bytes.
-			stamp, current := strings.CutPrefix(old.Fingerprint, deepProjectionStamp(codemodel.LanguageOf(canonical)))
-			if current {
+			lang := codemodel.LanguageOf(canonical)
+			stamp, current := strings.CutPrefix(old.Fingerprint, deepProjectionStamp(lang))
+			if current && (lang != codemodel.LangNPMManifest || !tools.IsSecretPath(canonical)) {
 				if deep, ok := parseContentFingerprint(stamp); ok && deep.hash == hashes[canonical] {
 					continue
 				}

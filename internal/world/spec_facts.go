@@ -235,6 +235,9 @@ func (s *Scanner) specCensus(ctx context.Context, root string) (*specCensus, err
 			return infoErr
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
+			if codemodel.LanguageOf(canonical) == codemodel.LangNPMManifest {
+				return nil
+			}
 			resolved, resolveErr := tools.ResolveWorkspacePath(ctx, root, path)
 			if resolveErr != nil {
 				return nil // the declaration index excludes out-of-workspace targets

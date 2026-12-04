@@ -7,14 +7,14 @@ import (
 	"strings"
 )
 
-// CompiledFingerprintV1Prefix identifies exact source for supported compiled languages.
+// CompiledFingerprintV1Prefix identifies exact source for supported declaration models.
 const CompiledFingerprintV1Prefix = "compiled1:"
 
-// UsesExactCompiledFingerprint reports which compiled languages use exact
-// source instead of unproven layout equivalence across native grammars.
+// UsesExactCompiledFingerprint reports which declaration models use exact
+// source instead of unproven layout equivalence.
 func UsesExactCompiledFingerprint(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangKotlin, LangSwift, LangRuby, LangPHP, LangCSS, LangHTML:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangKotlin, LangSwift, LangRuby, LangPHP, LangCSS, LangHTML, LangNPMManifest:
 		return true
 	default:
 		return false

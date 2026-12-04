@@ -21,12 +21,15 @@ const (
 // parseNPMManifest models written string members of the five npm maps. It
 // validates the entire JSON document before collecting declarations, and keeps
 // duplicate keys as separate source locations.
-func parseNPMManifest(path, src string) *File {
+func parseNPMManifest(path, src string, structure bool) *File {
 	if len(src) > MaxNPMManifestBytes {
 		f := newFile(path, LangNPMManifest, "")
 		return npmManifestError(f, 0, fmt.Errorf("package.json exceeds the %d-byte evidence limit", MaxNPMManifestBytes))
 	}
 	f := newFile(path, LangNPMManifest, Normalize(src))
+	if structure && f.Source != src {
+		f.compiledSource = newCompiledFingerprintSource(src)
+	}
 	if !utf8.ValidString(f.Source) {
 		return npmManifestError(f, 0, errors.New("package.json must contain valid UTF-8"))
 	}

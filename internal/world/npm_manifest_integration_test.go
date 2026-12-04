@@ -3,6 +3,7 @@ package world
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"codenerd/internal/config"
@@ -10,6 +11,7 @@ import (
 	"codenerd/internal/store"
 	"codenerd/internal/tools"
 	"codenerd/internal/types"
+	"codenerd/internal/world/codemodel"
 
 	"github.com/stretchr/testify/require"
 )
@@ -121,4 +123,44 @@ func TestNPMManifestSecretPathIsExcludedFromDeclarations(t *testing.T) {
 	status, err := NewStructureIndex(root).FileStatus(t.Context(), path)
 	require.NoError(t, err)
 	require.False(t, status.Known)
+}
+
+func TestNPMManifestSpecSnapshotHashesRawFileAndMembers(t *testing.T) {
+	root := t.TempDir()
+	const file = "package.json"
+	const scriptRef = file + ":scripts.build"
+	const peerRef = file + ":dependencies.peer"
+	const fileRef = file + ":header"
+	source := "{\r\n\"scripts\":{\"build\":\r\n\"echo a  b\"},\"dependencies\":{\"peer\":\"1\"}}\r\n"
+	writeWorkspaceFile(t, root, file, source)
+	index := NewStructureIndex(root)
+	snapshot := func() map[string]string {
+		t.Helper()
+		elements, files, _, _, err := index.SpecSnapshot(t.Context(), nil)
+		require.NoError(t, err)
+		require.Equal(t, []string{file}, files)
+		out := make(map[string]string)
+		for _, element := range elements {
+			out[element.Ref] = element.Fingerprint
+		}
+		require.Len(t, out, 3)
+		return out
+	}
+	original := snapshot()
+	require.Equal(t, codemodel.Fingerprint(codemodel.LangNPMManifest, source), original[fileRef])
+	require.Equal(t, codemodel.Fingerprint(codemodel.LangNPMManifest, "\"build\":\r\n\"echo a  b\""), original[scriptRef])
+
+	spacing := strings.Replace(source, "a  b", "a b", 1)
+	writeWorkspaceFile(t, root, file, spacing)
+	edited := snapshot()
+	require.NotEqual(t, original[fileRef], edited[fileRef])
+	require.NotEqual(t, original[scriptRef], edited[scriptRef])
+	require.Equal(t, original[peerRef], edited[peerRef])
+
+	escape := strings.Replace(spacing, "a b", `a\u0020b`, 1)
+	writeWorkspaceFile(t, root, file, escape)
+	escaped := snapshot()
+	require.NotEqual(t, edited[fileRef], escaped[fileRef])
+	require.NotEqual(t, edited[scriptRef], escaped[scriptRef])
+	require.Equal(t, edited[peerRef], escaped[peerRef])
 }

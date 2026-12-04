@@ -406,7 +406,7 @@ func Parse(path, src string) (f *File, ok bool) {
 	case LangHTML:
 		return parseHTML(path, src, false), true
 	case LangNPMManifest:
-		return parseNPMManifest(path, src), true
+		return parseNPMManifest(path, src, false), true
 	}
 	return nil, false
 }
@@ -446,7 +446,7 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 	case LangHTML:
 		return parseHTML(path, src, structure), true
 	case LangNPMManifest:
-		return parseNPMManifest(path, src), true
+		return parseNPMManifest(path, src, structure), true
 	}
 	return nil, false
 }
