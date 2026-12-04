@@ -50,6 +50,14 @@ extension_language(".kt", /kotlin).
 extension_language(".swift", /swift).
 extension_language(".mg", /mangle).
 extension_language(".gl", /mangle).
+extension_language(".html", /html).
+extension_language(".htm", /html).
+extension_language(".css", /css).
+extension_language(".vue", /vue).
+extension_language(".svelte", /svelte).
+extension_language(".astro", /astro).
+extension_language(".graphql", /graphql).
+extension_language(".gql", /graphql).
 extension_language(".sql", /sql).
 extension_language(".yaml", /yaml).
 extension_language(".yml", /yaml).

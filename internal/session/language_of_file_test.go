@@ -50,3 +50,23 @@ func TestLanguageOfFile_TheKernelNamesTheLanguage(t *testing.T) {
 		t.Errorf("the extension measurement outlived the question: %v", left)
 	}
 }
+
+func TestWorkStepLanguageForFullStackDocuments(t *testing.T) {
+	t.Parallel()
+	e := NewExecutor(realKernel(t), nil, nil, nil, nil, nil)
+	for path, want := range map[string]string{
+		"pages/index.HTML":           "/html",
+		"pages/legacy.htm":           "/html",
+		"components/Card.module.css": "/css",
+		"components/Card.vue":        "/vue",
+		"components/Badge.svelte":    "/svelte",
+		"pages/welcome.astro":        "/astro",
+		"api/schema.graphql":         "/graphql",
+		"queries/profile.gql":        "/graphql",
+		"assets/profile.graphql.bak": "",
+	} {
+		if got := e.languageOfFile(path); got != want {
+			t.Errorf("work step for %s selects %q, want %q", path, got, want)
+		}
+	}
+}
