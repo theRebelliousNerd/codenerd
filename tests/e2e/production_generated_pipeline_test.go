@@ -278,8 +278,7 @@ func newPipelineFixture(t *testing.T, malformed bool) *pipelineFixture {
 
 func newPipelineFixtureWithCompanion(t *testing.T, malformed bool, companion string) *pipelineFixture {
 	t.Helper()
-	root := t.TempDir()
-	ownGeneratedFixtureWorkspace(t, root)
+	root := ownGeneratedFixtureWorkspace(t, t.TempDir())
 	compiled := filepath.Join(root, ".nerd", "tools", ".compiled")
 	if err := os.MkdirAll(compiled, 0700); err != nil {
 		t.Fatal(err)

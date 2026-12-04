@@ -12,7 +12,9 @@ import (
 // Real Cortex boot binds process-global workspace state. These fixtures are
 // deliberately nonparallel. Register before boot so its cleanup runs only
 // after every later-registered Cortex.Close, including same-workspace reboots.
-func ownGeneratedFixtureWorkspace(t *testing.T, root string) {
+// Return the canonical root so pre-boot artifact identities use the same path
+// spelling as Cortex, even when the host temp directory is an alias.
+func ownGeneratedFixtureWorkspace(t *testing.T, root string) string {
 	t.Helper()
 	owned, err := tools.CanonicalWorkspaceRoot(root)
 	if err != nil {
@@ -35,6 +37,7 @@ func ownGeneratedFixtureWorkspace(t *testing.T, root string) {
 			}
 		}
 	})
+	return owned
 }
 
 func TestGeneratedFixtureWorkspaceRestoration(t *testing.T) {
