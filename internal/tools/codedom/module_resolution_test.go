@@ -1,11 +1,14 @@
 package codedom_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"codenerd/internal/config"
+	"codenerd/internal/tools"
 	"codenerd/internal/tools/codedom"
 	"codenerd/internal/world"
 
@@ -142,14 +145,40 @@ func TestExtensionlessESMCallersNeedBundlerResolutionEvidence(t *testing.T) {
 	}
 	require.Contains(t, callers("nested/feature/index.ts"), "nested/consumer.ts")
 
-	config := filepath.Join(root, "tsconfig.json")
-	require.NoError(t, os.Remove(config))
+	configPath := filepath.Join(root, "tsconfig.json")
+	require.NoError(t, os.Remove(configPath))
 	unknown := callers("feature/index.ts")
 	require.NotContains(t, unknown, "consumer.mts")
 	require.NotContains(t, unknown, "consumer.mjs")
-	require.NoError(t, os.WriteFile(config, []byte(`{"compilerOptions":{"moduleResolution":"Bundler"}}`), 0o600))
+	require.NoError(t, os.WriteFile(configPath, []byte(`{"compilerOptions":{"moduleResolution":"Bundler"}}`), 0o600))
 	bundled := callers("feature/index.ts")
 	for _, name := range []string{"consumer.mts", "consumer.mjs", "module-package.ts", "module-package.js"} {
 		require.Contains(t, bundled, name)
+	}
+	tools.SetSecretPathPatterns(append(config.DefaultSecretPaths(), "tsconfig.json"))
+	t.Cleanup(func() { tools.SetSecretPathPatterns(config.DefaultSecretPaths()) })
+	blocked := callers("feature/index.ts")
+	require.NotContains(t, blocked, "consumer.mts")
+	require.NotContains(t, blocked, "module-package.js")
+}
+
+func TestJavaScriptSyntaxDetectionKeepsStaticAndRequireResolutionSeparate(t *testing.T) {
+	for _, withManifest := range []bool{false, true} {
+		t.Run(fmt.Sprint(withManifest), func(t *testing.T) {
+			files := map[string]string{
+				"feature.js":  "export function load() { return 1; }",
+				"static.js":   "import { load } from './feature';\nexport function run() { return load(); }",
+				"required.js": "const { load } = require('./feature');\nfunction use() { return load(); }",
+				"hybrid.js":   "const { load } = require('./feature');\nexport function use() { return load(); }",
+			}
+			if withManifest {
+				files["package.json"] = `{"name":"untyped"}`
+			}
+			reg, _ := structWorkspace(t, files)
+			result := run(t, reg, "callers_of", map[string]any{"symbol": "feature.js:load"})
+			require.Contains(t, result, "required.js")
+			require.NotContains(t, result, "static.js")
+			require.NotContains(t, result, "hybrid.js")
+		})
 	}
 }

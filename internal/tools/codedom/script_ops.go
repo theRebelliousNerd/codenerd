@@ -209,6 +209,7 @@ func loadScriptModels(ctx context.Context, root string) (map[string]*codemodel.F
 	if err := mem.Refresh(); err != nil {
 		return nil, err
 	}
+	readConfig := tools.CodeDOMModuleConfigReader(ctx, root, mem)
 	out := map[string]*codemodel.File{}
 	err = mem.Walk(ctx, func(rel string, d fs.DirEntry) error {
 		if d.IsDir() || rel == "" || !codemodel.IsScriptPath(rel) {
@@ -223,7 +224,7 @@ func loadScriptModels(ctx context.Context, root string) (map[string]*codemodel.F
 		if err != nil {
 			return err
 		}
-		f, ok := codemodel.ParseRoot(canonical, abs, root, string(data))
+		f, ok := codemodel.ParseRoot(canonical, abs, root, string(data), readConfig)
 		if !ok || f == nil {
 			return nil
 		}

@@ -241,6 +241,7 @@ type Import struct {
 	// Imported are the names bound by a from-import or a named ESM import.
 	// A module import (`import os`, `import * as ns`) leaves it empty and uses Name.
 	Imported []ImportedName
+	require  bool // require can use CommonJS lookup for this source
 }
 
 // Call is one call expression or JSX element use (`<Widget/>` uses Widget).
@@ -428,21 +429,26 @@ func Parse(path, src string) (f *File, ok bool) {
 	return nil, false
 }
 
+// ModuleConfigReader reads a project compiler or package manifest under the
+// caller's workspace path policy. A nil reader leaves config-based resolution
+// unavailable to standalone source parses.
+type ModuleConfigReader func(path string) ([]byte, error)
+
 // ParseRoot is Parse that resolves imports as if the source lived at absPath
 // and reports resolved files relative to root. path is the path stored on the
 // file (the workspace-relative one the structure index addresses). When root
 // is empty, resolved files are absolute if absPath is.
-func ParseRoot(path, absPath, root, src string) (f *File, ok bool) {
-	return parseRoot(path, absPath, root, src, false)
+func ParseRoot(path, absPath, root, src string, readConfig ...ModuleConfigReader) (f *File, ok bool) {
+	return parseRoot(path, absPath, root, src, false, readConfig)
 }
 
 // ParseRootForStructure also captures the token evidence the structure index
 // needs for script, Mangle, and SQL fingerprints.
-func ParseRootForStructure(path, absPath, root, src string) (f *File, ok bool) {
-	return parseRoot(path, absPath, root, src, true)
+func ParseRootForStructure(path, absPath, root, src string, readConfig ...ModuleConfigReader) (f *File, ok bool) {
+	return parseRoot(path, absPath, root, src, true, readConfig)
 }
 
-func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok bool) {
+func parseRoot(path, absPath, root, src string, structure bool, configReaders []ModuleConfigReader) (f *File, ok bool) {
 	if IsMarkdownPath(path) {
 		return ParseMarkdown(path, src), true
 	}
@@ -455,7 +461,11 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 		}
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
-		return parseScriptAt(path, absPath, root, src, structure), true
+		var readConfig ModuleConfigReader
+		if len(configReaders) > 0 {
+			readConfig = configReaders[0]
+		}
+		return parseScriptAt(path, absPath, root, src, structure, readConfig), true
 	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangSvelte:
 		return parseCompiled(path, src, structure), true
 	case LangSQL:

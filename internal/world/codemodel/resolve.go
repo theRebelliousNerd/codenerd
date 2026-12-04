@@ -2,6 +2,7 @@ package codemodel
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,7 +104,7 @@ func isRelativeSpec(spec string) bool {
 // resolveTSImport resolves an ESM or require specifier. Relative specifiers
 // are resolved from the file's directory; bare specifiers go through the
 // nearest tsconfig or jsconfig, including extends.
-func resolveTSImport(absFile, root, spec string) string {
+func resolveTSImport(absFile, root, spec string, viaRequire bool, readConfig ModuleConfigReader) string {
 	if absFile == "" || spec == "" {
 		return ""
 	}
@@ -111,13 +112,13 @@ func resolveTSImport(absFile, root, spec string) string {
 	lang := LanguageOf(absFile)
 	typed := lang == LangTypeScript || lang == LangTSX
 	if isRelativeSpec(spec) {
-		if filepath.Ext(spec) == "" && !implicitRelativeModuleCandidates(absFile, root) {
+		if filepath.Ext(spec) == "" && !implicitRelativeModuleCandidates(absFile, root, viaRequire, readConfig) {
 			return ""
 		}
 		return resolveRelativeJS(dir, spec, typed)
 	}
-	cfg := loadNearestTSConfig(dir, root)
-	if cfg == nil {
+	cfg, err := loadNearestTSConfig(dir, root, readConfig)
+	if err != nil || cfg == nil {
 		return ""
 	}
 	if rel, ok := matchTSPaths(cfg.paths, spec); ok {
@@ -146,7 +147,7 @@ func resolveTSImport(absFile, root, spec string) string {
 // implicitRelativeModuleCandidates gates extension and index probing where a
 // native ESM mode requires an explicit specifier. An explicit .mts/.mjs file
 // needs evidence for Bundler-style fallback; NodeNext rejects that fallback.
-func implicitRelativeModuleCandidates(absFile, root string) bool {
+func implicitRelativeModuleCandidates(absFile, root string, viaRequire bool, readConfig ModuleConfigReader) bool {
 	ext := strings.ToLower(filepath.Ext(absFile))
 	switch ext {
 	case ".mts", ".mjs", ".ts", ".tsx", ".js":
@@ -154,7 +155,10 @@ func implicitRelativeModuleCandidates(absFile, root string) bool {
 		return true
 	}
 	dir := filepath.Dir(absFile)
-	cfg := loadNearestTSConfig(dir, root)
+	cfg, err := loadNearestTSConfig(dir, root, readConfig)
+	if err != nil {
+		return false
+	}
 	mode := cfg.resolutionMode()
 	if mode == "bundler" {
 		return true
@@ -163,18 +167,22 @@ func implicitRelativeModuleCandidates(absFile, root string) bool {
 	case ".mts", ".mjs":
 		return false
 	case ".js":
-		return nearestPackageAllowsImplicit(dir, root)
+		// Native Node detects authored ESM syntax without a package type.
+		return viaRequire && nearestPackageAllowsImplicit(dir, root, readConfig)
 	default:
 		if mode == "node16" || mode == "nodenext" {
-			return nearestPackageAllowsImplicit(dir, root)
+			return nearestPackageAllowsImplicit(dir, root, readConfig)
 		}
 		return true
 	}
 }
 
-func nearestPackageAllowsImplicit(dir, root string) bool {
+func nearestPackageAllowsImplicit(dir, root string, readConfig ModuleConfigReader) bool {
+	if readConfig == nil {
+		return false
+	}
 	for current := dir; ; current = filepath.Dir(current) {
-		raw, err := os.ReadFile(filepath.Join(current, "package.json"))
+		raw, err := readConfig(filepath.Join(current, "package.json"))
 		if err == nil {
 			var doc struct{ Type string }
 			return json.Unmarshal(raw, &doc) == nil && (doc.Type == "" || doc.Type == "commonjs")
@@ -189,8 +197,8 @@ func nearestPackageAllowsImplicit(dir, root string) bool {
 	}
 }
 
-func resolvedECMAScriptImport(absFile, root, spec string) string {
-	if file := resolveTSImport(absFile, root, spec); file != "" {
+func resolvedECMAScriptImport(absFile, root, spec string, viaRequire bool, readConfig ModuleConfigReader) string {
+	if file := resolveTSImport(absFile, root, spec, viaRequire, readConfig); file != "" {
 		return displayPath(root, file)
 	}
 	return ""
@@ -204,17 +212,19 @@ type ECMAScriptImportCheck struct {
 
 type ecmascriptImportKey struct {
 	dir, root, extension, spec string
+	require                    bool
 }
 
-func (c *ECMAScriptImportCheck) Current(absFile, root string, imports []Import) bool {
+func (c *ECMAScriptImportCheck) Current(absFile, root string, imports []Import, readConfig ModuleConfigReader) bool {
 	key := ecmascriptImportKey{
 		dir: filepath.Dir(absFile), root: root, extension: strings.ToLower(filepath.Ext(absFile)),
 	}
 	for _, imp := range imports {
 		key.spec = imp.Spec
+		key.require = imp.require
 		target, found := c.targets[key]
 		if !found {
-			target = resolvedECMAScriptImport(absFile, root, imp.Spec)
+			target = resolvedECMAScriptImport(absFile, root, imp.Spec, imp.require, readConfig)
 			if c.targets == nil {
 				c.targets = make(map[ecmascriptImportKey]string)
 			}
@@ -301,7 +311,10 @@ func (c *tsConfig) resolutionMode() string {
 	return ""
 }
 
-func loadNearestTSConfig(dir, root string) *tsConfig {
+func loadNearestTSConfig(dir, root string, readConfig ModuleConfigReader) (*tsConfig, error) {
+	if readConfig == nil {
+		return nil, nil
+	}
 	stop := ""
 	if root != "" {
 		stop = filepath.Clean(root)
@@ -310,8 +323,9 @@ func loadNearestTSConfig(dir, root string) *tsConfig {
 	for i := 0; i < 32; i++ {
 		for _, name := range []string{"tsconfig.json", "jsconfig.json"} {
 			p := filepath.Join(cur, name)
-			if isFile(p) {
-				return loadTSConfig(p, map[string]bool{})
+			cfg, err := loadTSConfig(p, map[string]bool{}, readConfig)
+			if !os.IsNotExist(err) {
+				return cfg, err
 			}
 		}
 		if stop != "" && filepath.Clean(cur) == stop {
@@ -323,22 +337,22 @@ func loadNearestTSConfig(dir, root string) *tsConfig {
 		}
 		cur = parent
 	}
-	return nil
+	return nil, nil
 }
 
-func loadTSConfig(path string, seen map[string]bool) *tsConfig {
+func loadTSConfig(path string, seen map[string]bool, readConfig ModuleConfigReader) (*tsConfig, error) {
 	path = filepath.Clean(path)
 	if seen[path] {
-		return nil
+		return nil, fmt.Errorf("cyclic module configuration")
 	}
 	seen[path] = true
-	data, err := os.ReadFile(path)
+	data, err := readConfig(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stripJSONC(string(data))), &doc); err != nil {
-		return nil
+		return nil, err
 	}
 	cfg := &tsConfig{path: path, paths: map[string][]string{}}
 	if raw, ok := doc["extends"]; ok {
@@ -350,7 +364,7 @@ func loadTSConfig(path string, seen map[string]bool) *tsConfig {
 			} else if !strings.HasSuffix(strings.ToLower(parent), ".json") {
 				parent += ".json"
 			}
-			if p := loadTSConfig(parent, seen); p != nil {
+			if p, err := loadTSConfig(parent, seen, readConfig); err == nil {
 				cfg.base = p.base
 				cfg.paths = p.paths
 				cfg.module = p.module
@@ -385,7 +399,7 @@ func loadTSConfig(path string, seen map[string]bool) *tsConfig {
 			cfg.paths = paths
 		}
 	}
-	return cfg
+	return cfg, nil
 }
 
 // matchTSPaths applies the longest matching paths pattern. A star matches

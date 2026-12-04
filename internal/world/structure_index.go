@@ -252,7 +252,7 @@ func dirRefPrefix(dir string) string {
 }
 
 // parseStructSource builds one file's entry from the bytes the refresh read.
-func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *structFile {
+func parseStructSource(data []byte, modelPath, canonical, fingerprint string, readConfig codemodel.ModuleConfigReader) *structFile {
 	f := &structFile{
 		fingerprint: fingerprint,
 		lang:        codemodel.LanguageOf(canonical),
@@ -264,7 +264,7 @@ func parseStructSource(data []byte, modelPath, canonical, fingerprint string) *s
 		f.contentFP = codemodel.Fingerprint(f.lang, string(data))
 	}
 	if codemodel.IsScriptLang(f.lang) {
-		indexScriptFile(f, modelPath, canonical, string(data))
+		indexScriptFile(f, modelPath, canonical, string(data), readConfig)
 		return f
 	}
 	if compiledWorldLanguage(canonical) {
@@ -405,9 +405,9 @@ func symbolFromElement(e *codemodel.Element, model *codemodel.File, canonical, p
 // element model. Imports are resolved against the file's real directory, and
 // a call is owned by the innermost declaration whose bytes hold it: a method
 // sits inside its class, and the call belongs to the method.
-func indexScriptFile(f *structFile, fsPath, canonical, src string) {
+func indexScriptFile(f *structFile, fsPath, canonical, src string, readConfig codemodel.ModuleConfigReader) {
 	root := workspaceRootOf(fsPath, canonical)
-	model, ok := codemodel.ParseRootForStructure(canonical, fsPath, root, src)
+	model, ok := codemodel.ParseRootForStructure(canonical, fsPath, root, src, readConfig)
 	if !ok || model == nil {
 		f.parsed = false
 		f.errors = append(f.errors, "no element model for "+canonical)

@@ -205,6 +205,7 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		return StructureStats{}, err
 	}
 
+	readConfig := tools.CodeDOMModuleConfigReader(ctx, s.root, mem)
 	walkDir := s.walkDir
 	if walkDir == nil {
 		walkDir = filepath.WalkDir
@@ -311,7 +312,7 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		current := stampFromInfo(fsPath, info, generations.of(filepath.Dir(fsPath)))
 		seen[canonical] = struct{}{}
 		importsChanged := prev != nil && prev.lang != codemodel.LangPython && codemodel.IsScriptLang(prev.lang) &&
-			!importCheck.Current(path, workspaceRootOf(path, canonical), prev.imports)
+			!importCheck.Current(path, workspaceRootOf(path, canonical), prev.imports, readConfig)
 		if !importsChanged && !s.forceContentRead && previous.trusts(current, now) {
 			return nil
 		}
@@ -350,7 +351,7 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 				hash := contentDigest(data)
 				out.fingerprint = formatContentFingerprint(c.stamp, hash)
 				if c.importsChanged || hash != c.previousHash {
-					out.file = parseStructSource(data, c.modelPath, c.canonical, out.fingerprint)
+					out.file = parseStructSource(data, c.modelPath, c.canonical, out.fingerprint, readConfig)
 					out.file.size = len(data)
 					out.file.sourcePath = c.fsPath
 				}

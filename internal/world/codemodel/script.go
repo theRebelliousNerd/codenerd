@@ -93,12 +93,14 @@ type nameLoad struct {
 }
 
 type scrape struct {
-	src  string
-	b    []byte
-	path string // path stored on the file
-	abs  string // filesystem path the source lives at
-	root string // workspace root; resolved imports are relative to it
-	lang string
+	src        string
+	b          []byte
+	path       string // path stored on the file
+	abs        string // filesystem path the source lives at
+	root       string // workspace root; resolved imports are relative to it
+	lang       string
+	readConfig ModuleConfigReader
+	esmSyntax  bool
 
 	module *scope
 	cur    *scope
@@ -150,10 +152,10 @@ func ParseScript(path, src string) *File {
 		f.Errors = []SyntaxError{{Line: 1, Column: 1, Msg: err.Error()}}
 		return f
 	}
-	return parseScriptAt(path, path, "", src, false)
+	return parseScriptAt(path, path, "", src, false, nil)
 }
 
-func parseScriptAt(path, absPath, root, src string, structure bool) *File {
+func parseScriptAt(path, absPath, root, src string, structure bool, readConfig ModuleConfigReader) *File {
 	src = Normalize(src)
 	lang := LanguageOf(path)
 	f := newFile(path, lang, src)
@@ -175,6 +177,16 @@ func parseScriptAt(path, absPath, root, src string, structure bool) *File {
 	defer tree.Close()
 	rootNode := tree.RootNode()
 	sc := newScrape(path, absPath, root, src, lang)
+	sc.readConfig = readConfig
+	if lang == LangJavaScript {
+		for i := 0; i < int(rootNode.NamedChildCount()); i++ {
+			kind := rootNode.NamedChild(i).Type()
+			if kind == "import_statement" || kind == "export_statement" {
+				sc.esmSyntax = true
+				break
+			}
+		}
+	}
 	switch lang {
 	case LangPython:
 		sc.walkPy(rootNode)
