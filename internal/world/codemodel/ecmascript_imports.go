@@ -73,8 +73,9 @@ func ECMAScriptModuleSource(node *sitter.Node, source []byte) (specifier string,
 }
 
 // ScanECMAScriptModuleSources parses the supplied bounded bytes using the
-// source path's grammar. It does not load targets or build lexical bindings.
-func ScanECMAScriptModuleSources(ctx context.Context, path string, source []byte, visit func(specifier string, viaRequire bool)) {
+// source path's grammar. An incomplete JavaScript prefix cannot establish
+// the absence of ESM syntax. The scan does not load targets or build bindings.
+func ScanECMAScriptModuleSources(ctx context.Context, path string, source []byte, completeSource bool, visit func(specifier string, viaRequire bool)) {
 	parser := sitter.NewParser()
 	defer parser.Close()
 	parser.SetLanguage(scriptGrammar(path))
@@ -84,11 +85,11 @@ func ScanECMAScriptModuleSources(ctx context.Context, path string, source []byte
 	}
 	defer tree.Close()
 	root := tree.RootNode()
-	esm := LanguageOf(path) == LangJavaScript && ECMAScriptHasModuleSyntax(root)
+	commonJSLookup := LanguageOf(path) != LangJavaScript || completeSource && !ECMAScriptHasModuleSyntax(root)
 	var walk func(*sitter.Node)
 	walk = func(node *sitter.Node) {
 		if specifier, require := ECMAScriptModuleSource(node, source); specifier != "" {
-			visit(specifier, require && !esm)
+			visit(specifier, require && commonJSLookup)
 		}
 		for i := range int(node.NamedChildCount()) {
 			walk(node.NamedChild(i))

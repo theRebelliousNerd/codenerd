@@ -64,11 +64,12 @@ func (b *TieredContextBuilder) jsImportNeighbors(filePath string, mem *workspace
 		return nil
 	}
 	defer file.Close()
-	source, err := io.ReadAll(io.LimitReader(file, importScanLimit))
+	source, err := io.ReadAll(io.LimitReader(file, importScanLimit+1))
 	if err != nil {
 		return nil
 	}
-	codemodel.ScanECMAScriptModuleSources(ctx, filePath, source, func(specifier string, viaRequire bool) {
+	completeSource := len(source) <= importScanLimit
+	codemodel.ScanECMAScriptModuleSources(ctx, filePath, source[:min(len(source), importScanLimit)], completeSource, func(specifier string, viaRequire bool) {
 		target := codemodel.ResolveRelativeECMAScriptImport(filePath, root, specifier, viaRequire, config, admitted)
 		if target != "" && !seen[target] {
 			seen[target] = true

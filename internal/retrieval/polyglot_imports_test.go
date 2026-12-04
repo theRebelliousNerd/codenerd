@@ -211,15 +211,32 @@ func TestImportNeighborsDoNotCompleteTruncatedModuleRequests(t *testing.T) {
 	before := "import './complete.js';\n"
 	requestAtLimit := "import('./cut.js'"
 	padding := strings.Repeat(" ", importScanLimit-len(before)-len(requestAtLimit))
+	common := "require('./after'); import('./complete.js');\n"
+	beyond := strings.Repeat(" ", importScanLimit)
 	writeTree(t, root, map[string]string{
 		"app.ts":      before + padding + requestAtLimit + ")\nimport './after.js';",
+		"unknown.js":  common + beyond + "export const late = true;",
+		"exact.js":    common + strings.Repeat(" ", importScanLimit-len(common)),
+		"known.cjs":   common + beyond,
+		"known.mjs":   common + beyond,
 		"complete.js": "export {};",
 		"cut.js":      "export {};",
 		"after.js":    "export {};",
 	})
 	b := NewTieredContextBuilder(&TieredContextConfig{WorkDir: root})
-	got := relAll(t, root, b.importNeighbors(filepath.Join(root, "app.ts")))
-	if !slices.Equal(got, []string{"complete.js"}) {
-		t.Fatalf("imports at scan bound = %v, want only complete.js", got)
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{path: "app.ts", want: []string{"complete.js"}},
+		{path: "unknown.js", want: []string{"complete.js"}},
+		{path: "exact.js", want: []string{"after.js", "complete.js"}},
+		{path: "known.cjs", want: []string{"after.js", "complete.js"}},
+		{path: "known.mjs", want: []string{"complete.js"}},
+	} {
+		got := relAll(t, root, b.importNeighbors(filepath.Join(root, tc.path)))
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: imports at observation bound = %v, want %v", tc.path, got, tc.want)
+		}
 	}
 }
