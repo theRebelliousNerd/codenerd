@@ -53,7 +53,7 @@ func Compile(spec Spec, options Options) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		line := clause.String()
+		line := renderClause(clause)
 		lines = append(lines, line)
 		clauses = append(clauses, line)
 	}
@@ -121,7 +121,7 @@ func renderDecl(spec DeclSpec) (string, error) {
 	}
 	var sb strings.Builder
 	sb.WriteString("Decl ")
-	sb.WriteString(head.String())
+	sb.Write(appendSourceTerm(nil, head))
 	if len(spec.Descr) > 0 {
 		sb.WriteString(" descr ")
 		atoms, err := renderAtomList(spec.Descr)
@@ -143,7 +143,7 @@ func renderDecl(spec DeclSpec) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			sb.WriteString(bt.String())
+			sb.Write(appendSourceTerm(nil, bt))
 		}
 		sb.WriteString("]")
 	}
@@ -173,7 +173,7 @@ func renderAtomList(atoms []AtomSpec) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		sb.WriteString(parsed.String())
+		sb.Write(appendSourceTerm(nil, parsed))
 	}
 	sb.WriteString("]")
 	return sb.String(), nil
@@ -198,8 +198,8 @@ func buildClause(spec ClauseSpec) (ast.Clause, error) {
 		}
 	}
 
-	// A transform on a bodyless clause is rejected outright. The AST
-	// renderer cannot even print that shape (it emits a bare fact), so
+	// A transform on a bodyless clause is rejected outright. The native
+	// source syntax does not put a transform on a bare fact, so
 	// attaching it anyway would reproduce the silent drop one layer down,
 	// past a reparse gate that only ever sees the fact.
 	if spec.Transform != nil && len(spec.Body) == 0 {

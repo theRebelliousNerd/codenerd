@@ -2,6 +2,7 @@ package synth
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -293,16 +294,25 @@ func validateNumber(spec ExprSpec, path string) error {
 }
 
 func validateFloat(spec ExprSpec, path string) error {
-	if spec.Float != nil {
-		return nil
-	}
-	if spec.Value != "" {
-		if _, err := strconv.ParseFloat(spec.Value, 64); err != nil {
+	var value float64
+	field := "float"
+	switch {
+	case spec.Float != nil:
+		value = *spec.Float
+	case spec.Value != "":
+		field = "value"
+		var err error
+		value, err = strconv.ParseFloat(spec.Value, 64)
+		if err != nil {
 			return NewSpecError(path+".value", "float value must be numeric")
 		}
-		return nil
+	default:
+		return NewSpecError(path, "float requires float or value")
 	}
-	return NewSpecError(path, "float requires float or value")
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return NewSpecError(path+"."+field, "float value must be finite")
+	}
+	return nil
 }
 
 func validateArity(arity *int, argLen int, path string) error {

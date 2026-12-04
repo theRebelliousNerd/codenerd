@@ -227,10 +227,22 @@ func appendMangleFloat(buf []byte, v float64) []byte {
 		return strconv.AppendFloat(buf, v, 'f', 6, 64)
 	}
 	start := len(buf)
-	buf = strconv.AppendFloat(buf, v, 'f', -1, 64)
+	buf = AppendMangleFloatLiteral(buf, v)
 	decimal := bytes.IndexByte(buf[start:], '.')
 	places := len(buf) - start - decimal - 1
 	return append(buf, "000000"[:max(6-places, 0)]...)
+}
+
+// AppendMangleFloatLiteral appends the shortest fixed-point spelling of a
+// finite Float64 value that round-trips to the same bits. The decimal point
+// keeps whole-valued floats and negative zero distinct from integer tokens.
+func AppendMangleFloatLiteral(buf []byte, value float64) []byte {
+	start := len(buf)
+	buf = strconv.AppendFloat(buf, value, 'f', -1, 64)
+	if bytes.IndexByte(buf[start:], '.') < 0 {
+		buf = append(buf, '.', '0')
+	}
+	return buf
 }
 
 // quoteJSON renders a container as a quoted JSON string constant, matching what
