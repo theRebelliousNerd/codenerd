@@ -729,7 +729,7 @@ func (p *TreeSitterParser) extractJSSymbols(node *sitter.Node, path, content str
 			if source, ok := requireSpecifier(n, getText); ok {
 				facts = append(facts, Fact{
 					Predicate: "dependency_link",
-					Args:      []any{path, fmt.Sprintf("mod:%s", source), source},
+					Args:      []any{path, "mod:require:" + source, source},
 				})
 			}
 		}
@@ -871,7 +871,7 @@ func (p *TreeSitterParser) extractTSSymbols(node *sitter.Node, path, content str
 			if source, ok := requireSpecifier(n, getText); ok {
 				facts = append(facts, Fact{
 					Predicate: "dependency_link",
-					Args:      []any{path, fmt.Sprintf("mod:%s", source), source},
+					Args:      []any{path, "mod:require:" + source, source},
 				})
 			}
 		}

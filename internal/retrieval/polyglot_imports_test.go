@@ -119,3 +119,46 @@ func TestBuildContext_TypeScriptIssueFillsTheImportTier(t *testing.T) {
 		t.Fatalf("Tier 3 = %v, want the file checkout.ts imports", got)
 	}
 }
+
+func TestImportNeighborsRelativeECMAScriptDialect(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"app.ts":         "import './widget.js'; import './x.mjs'; import './y.cjs'; import './wrong.cjs';",
+		"app.js":         "import './widget.js'; import './only-source.js'; import './implicit';",
+		"strict.mts":     "import './implicit'; import './x.mjs';",
+		"common.cts":     "import './implicit'; import './y.cjs';",
+		"require.js":     "require('./implicit');",
+		"widget.js":      "export const widget = 1;",
+		"widget.ts":      "export const widget = 2;",
+		"only-source.ts": "export const root = 3;",
+		"wrong.ts":       "export {};",
+		"x.mts":          "export {};",
+		"x.mjs":          "export {};",
+		"y.cts":          "export {};",
+		"y.cjs":          "module.exports = {};",
+		"implicit.ts":    "export {};",
+	})
+	b := NewTieredContextBuilder(&TieredContextConfig{WorkDir: root})
+	expect := func(path string, want ...string) {
+		t.Helper()
+		got := relAll(t, root, b.importNeighbors(filepath.Join(root, path)))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", path, got, want)
+		}
+	}
+	expect("app.ts", "widget.ts", "x.mts", "y.cts")
+	expect("app.js", "widget.js")
+	expect("strict.mts", "x.mts")
+	expect("common.cts", "implicit.ts", "y.cts")
+	expect("require.js", "implicit.ts")
+	writeTree(t, root, map[string]string{
+		".nerdignore":         "config/\n",
+		"tsconfig.json":       `{"extends":"./config/options"}`,
+		"config/options.json": `{"compilerOptions":{"moduleResolution":"bundler"}}`,
+	})
+	expect("strict.mts", "x.mts")
+	writeTree(t, root, map[string]string{
+		"tsconfig.json": `{"compilerOptions":{"moduleResolution":"bundler"}}`,
+	})
+	expect("strict.mts", "implicit.ts", "x.mts")
+}

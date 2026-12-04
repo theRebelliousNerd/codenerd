@@ -20,6 +20,17 @@ func pathWithinScanRoot(root, p string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// Compiler configuration can extend any admitted JSON source in the graph.
+// Compare its freshly resolved edges even when no importer source changed.
+func hasScriptModuleConfigChange(paths []string) bool {
+	for _, p := range paths {
+		if strings.EqualFold(filepath.Ext(p), ".json") {
+			return true
+		}
+	}
+	return false
+}
+
 // Without prior facts, a full replacement is needed only when resolution
 // changes or a removed importer/changed module prevents proving it unchanged.
 // Ordinary additions (including non-importing tests) keep the delta contract.
@@ -29,6 +40,9 @@ func needsImportReplacement(root string, prior map[string]CacheEntry, facts []co
 			if canonicalScanPath(root, p) == "go.mod" {
 				return true
 			}
+		}
+		if hasScriptModuleConfigChange(paths) {
+			return true
 		}
 	}
 	for _, p := range deleted {

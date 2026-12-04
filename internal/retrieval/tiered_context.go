@@ -519,7 +519,7 @@ func (b *TieredContextBuilder) importNeighborsWithMembership(filePath string, me
 	}
 	var out []string
 	if isJSLike(filePath) {
-		out = b.jsImportNeighbors(filePath)
+		out = b.jsImportNeighbors(filePath, mem)
 	} else if strings.EqualFold(filepath.Ext(filePath), ".rs") {
 		out = b.rustImportNeighbors(filePath)
 	} else {

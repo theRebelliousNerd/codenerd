@@ -112,10 +112,7 @@ func resolveTSImport(absFile, root, spec string, viaRequire bool, readConfig Mod
 	lang := LanguageOf(absFile)
 	typed := lang == LangTypeScript || lang == LangTSX
 	if isRelativeSpec(spec) {
-		if filepath.Ext(spec) == "" && !implicitRelativeModuleCandidates(absFile, root, viaRequire, readConfig) {
-			return ""
-		}
-		return resolveRelativeJS(dir, spec, typed)
+		return ResolveRelativeECMAScriptImport(absFile, root, spec, viaRequire, readConfig, isFile)
 	}
 	cfg, err := loadNearestTSConfig(dir, root, readConfig)
 	if err != nil || cfg == nil {
@@ -126,22 +123,36 @@ func resolveTSImport(absFile, root, spec string, viaRequire bool, readConfig Mod
 		if base == "" {
 			base = filepath.Dir(cfg.path)
 		}
-		if file := resolveRelativeJS(base, rel, typed); file != "" {
+		if file := resolveRelativeJS(base, rel, typed, isFile); file != "" {
 			return file
 		}
-		if file := resolveRelativeJS(base, "./"+rel, typed); file != "" {
+		if file := resolveRelativeJS(base, "./"+rel, typed, isFile); file != "" {
 			return file
 		}
 	}
 	if cfg.base != "" {
-		if file := resolveRelativeJS(cfg.base, spec, typed); file != "" {
+		if file := resolveRelativeJS(cfg.base, spec, typed, isFile); file != "" {
 			return file
 		}
-		if file := resolveRelativeJS(cfg.base, "./"+spec, typed); file != "" {
+		if file := resolveRelativeJS(cfg.base, "./"+spec, typed, isFile); file != "" {
 			return file
 		}
 	}
 	return ""
+}
+
+// ResolveRelativeECMAScriptImport selects the same relative target as the
+// CodeDOM reader, with the caller deciding which absolute file candidates it
+// can observe. It never reads module configuration outside readConfig.
+func ResolveRelativeECMAScriptImport(absFile, root, spec string, viaRequire bool, readConfig ModuleConfigReader, admitted func(string) bool) string {
+	if absFile == "" || !isRelativeSpec(spec) || admitted == nil {
+		return ""
+	}
+	if filepath.Ext(spec) == "" && !implicitRelativeModuleCandidates(absFile, root, viaRequire, readConfig) {
+		return ""
+	}
+	lang := LanguageOf(absFile)
+	return resolveRelativeJS(filepath.Dir(absFile), spec, lang == LangTypeScript || lang == LangTSX, admitted)
 }
 
 // implicitRelativeModuleCandidates gates extension and index probing where a
@@ -237,7 +248,7 @@ func (c *ECMAScriptImportCheck) Current(absFile, root string, imports []Import, 
 	return true
 }
 
-func resolveRelativeJS(dir, spec string, typed bool) string {
+func resolveRelativeJS(dir, spec string, typed bool, admitted func(string) bool) string {
 	base := filepath.Clean(filepath.Join(dir, filepath.FromSlash(spec)))
 	ext := filepath.Ext(spec)
 	if ext != "" {
@@ -246,27 +257,27 @@ func resolveRelativeJS(dir, spec string, typed bool) string {
 		if typed {
 			stem := strings.TrimSuffix(base, ext)
 			for _, candidate := range typedModuleExtensions(ext) {
-				if path := stem + candidate; isFile(path) {
+				if path := stem + candidate; admitted(path) {
 					return path
 				}
 			}
 		}
-		if isFile(base) {
+		if admitted(base) {
 			return base
 		}
 		return ""
 	}
-	if isFile(base) {
+	if admitted(base) {
 		return base
 	}
 	for _, e := range jsSourceExts {
-		if isFile(base + e) {
+		if admitted(base + e) {
 			return base + e
 		}
 	}
 	for _, e := range jsSourceExts {
 		p := filepath.Join(base, "index"+e)
-		if isFile(p) {
+		if admitted(p) {
 			return p
 		}
 	}

@@ -234,9 +234,10 @@ func TestTypeScriptSignatureFastVersionsRespectSizeLimit(t *testing.T) {
 	}
 	for _, file := range []string{"api.d.mts", "api.d.cts"} {
 		require.Equal(t, typeScriptSignatureFastVersion, s.fastSymbolProjectionVersion(file, 64))
-		require.Equal(t, scriptAliasFastVersion, s.fastSymbolProjectionVersion(file, 65))
+		require.Equal(t, scriptImportAliasFastVersion, s.fastSymbolProjectionVersion(file, 65))
 	}
-	for _, file := range []string{"api.pyi", "script.mjs", "script.cjs"} {
-		require.Equal(t, scriptAliasFastVersion, s.fastSymbolProjectionVersion(file, 65))
+	for _, file := range []string{"script.mjs", "script.cjs"} {
+		require.Equal(t, scriptImportAliasFastVersion, s.fastSymbolProjectionVersion(file, 65))
 	}
+	require.Equal(t, scriptAliasFastVersion, s.fastSymbolProjectionVersion("api.pyi", 65))
 }

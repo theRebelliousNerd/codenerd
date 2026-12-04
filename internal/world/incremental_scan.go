@@ -363,7 +363,8 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			deleted = append(deleted, path)
 		}
 	}
-	if db == nil && (len(newFiles) > 0 || len(deleted) > 0) {
+	moduleConfigChanged := hasScriptModuleConfigChange(changed)
+	if db == nil && (len(newFiles) > 0 || len(deleted) > 0 || moduleConfigChanged) {
 		// A manifest has file identities, not the previous import facts to
 		// retract. Stage the census to prove whether imports need replacement;
 		// otherwise retain the ordinary delta contract.
@@ -453,9 +454,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	for p := range currentFiles {
 		canonicalAll = append(canonicalAll, canonicalScanPath(root, p))
 	}
-	importIndex := newRepoFileIndex(root, canonicalAll)
+	importIndex := newRepoFileIndex(root, canonicalAll, tools.CodeDOMModuleConfigReader(ctx, root, mem))
 	var importDependents []string
-	if len(newFiles) > 0 || len(deleted) > 0 {
+	if len(newFiles) > 0 || len(deleted) > 0 || moduleConfigChanged {
 		var err error
 		importDependents, err = importRefreshPaths(ctx, root, db, currentFiles, importIndex, pathsToParse)
 		if err != nil {

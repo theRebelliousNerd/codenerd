@@ -2,11 +2,16 @@ package retrieval
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"codenerd/internal/tools"
+	"codenerd/internal/workspace"
+	"codenerd/internal/world/codemodel"
 )
 
 // =============================================================================
@@ -26,69 +31,48 @@ const importScanLimit = 256 << 10
 // jsSpecifierPattern matches the module specifier of an ES import or export
 // (`import x from "./a"`, `import "./a"`, `export * from "./a"`), a dynamic
 // `import("./a")` and a CommonJS `require("./a")`.
-var jsSpecifierPattern = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']`)
-
-// jsResolveExtensions are tried, in order, for a specifier without one.
-var jsResolveExtensions = []string{".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs"}
+var jsSpecifierPattern = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*|\b(require)\s*\(\s*)["']([^"']+)["']`)
 
 func isJSLike(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs":
+	switch codemodel.LanguageOf(path) {
+	case codemodel.LangTypeScript, codemodel.LangTSX, codemodel.LangJavaScript:
 		return true
 	}
 	return false
 }
 
-// jsImportNeighbors resolves a TS/JS file's relative specifiers to workspace
-// files. Bare specifiers ("react", "@scope/pkg") name node_modules packages and
-// are not followed; path aliases from tsconfig are not resolved either.
-func (b *TieredContextBuilder) jsImportNeighbors(filePath string) []string {
+// jsImportNeighbors follows relative files only. The shared resolver owns
+// source substitution and dialect, while this tier owns membership.
+func (b *TieredContextBuilder) jsImportNeighbors(filePath string, mem *workspace.Membership) []string {
+	root, err := tools.CanonicalWorkspaceRoot(b.workDir)
+	if err != nil {
+		return nil
+	}
+	ctx := context.Background()
+	filePath, err = tools.ResolveWorkspacePath(ctx, root, filePath)
+	if err != nil {
+		return nil
+	}
+	config := tools.CodeDOMModuleConfigReader(ctx, root, mem)
+	admitted := func(path string) bool {
+		resolved, err := tools.ResolveWorkspacePath(ctx, root, path)
+		if err != nil || tools.IsSecretPath(path) || tools.IsSecretPath(resolved) || !isRegularFile(resolved) {
+			return false
+		}
+		originalOK, originalErr := mem.Admit(path, false)
+		resolvedOK, resolvedErr := mem.Admit(resolved, false)
+		return originalErr == nil && resolvedErr == nil && originalOK && resolvedOK
+	}
 	var out []string
 	seen := map[string]bool{filePath: true}
-	for _, spec := range scanSubmatches(filePath, jsSpecifierPattern) {
-		if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
-			continue
+	scanImportMatches(filePath, jsSpecifierPattern, func(match []string) {
+		target := codemodel.ResolveRelativeECMAScriptImport(filePath, root, match[2], match[1] != "", config, admitted)
+		if target != "" && !seen[target] {
+			seen[target] = true
+			out = append(out, target)
 		}
-		if resolved := b.resolveJSSpecifier(filepath.Dir(filePath), spec); resolved != "" && !seen[resolved] {
-			seen[resolved] = true
-			out = append(out, resolved)
-		}
-	}
+	})
 	return out
-}
-
-// resolveJSSpecifier applies the resolution a bundler or tsc applies to a
-// relative specifier: the path as written, then with each extension, then as
-// a directory with an index file.
-func (b *TieredContextBuilder) resolveJSSpecifier(dir, spec string) string {
-	base := filepath.Join(dir, filepath.FromSlash(spec))
-	if !b.insideWorkspace(base) {
-		return ""
-	}
-	if isRegularFile(base) {
-		return base
-	}
-	// A TS source imported with a .js suffix (the ESM convention) lives in a
-	// .ts file of the same stem.
-	stem := strings.TrimSuffix(base, filepath.Ext(base))
-	candidates := make([]string, 0, 2*len(jsResolveExtensions))
-	for _, ext := range jsResolveExtensions {
-		candidates = append(candidates, base+ext)
-	}
-	if stem != base {
-		for _, ext := range jsResolveExtensions {
-			candidates = append(candidates, stem+ext)
-		}
-	}
-	for _, ext := range jsResolveExtensions {
-		candidates = append(candidates, filepath.Join(base, "index"+ext))
-	}
-	for _, c := range candidates {
-		if isRegularFile(c) {
-			return c
-		}
-	}
-	return ""
 }
 
 // rustModPattern matches an out-of-line module declaration, `mod name;`
@@ -195,22 +179,28 @@ func rustCrateRoot(filePath string) string {
 // scanSubmatches returns the first capture group of every line of the head of
 // path that pattern matches.
 func scanSubmatches(path string, pattern *regexp.Regexp) []string {
+	var out []string
+	scanImportMatches(path, pattern, func(match []string) {
+		if len(match) > 1 && match[1] != "" {
+			out = append(out, match[1])
+		}
+	})
+	return out
+}
+
+func scanImportMatches(path string, pattern *regexp.Regexp, visit func([]string)) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return
 	}
 	defer f.Close()
-	var out []string
 	scanner := bufio.NewScanner(io.LimitReader(f, importScanLimit))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		for _, m := range pattern.FindAllStringSubmatch(scanner.Text(), -1) {
-			if len(m) > 1 && m[1] != "" {
-				out = append(out, m[1])
-			}
+		for _, match := range pattern.FindAllStringSubmatch(scanner.Text(), -1) {
+			visit(match)
 		}
 	}
-	return out
 }
 
 // insideWorkspace reports whether path lies under the builder's workspace, so

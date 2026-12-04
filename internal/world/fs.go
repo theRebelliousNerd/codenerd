@@ -584,7 +584,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 	// whole file set: an import path only becomes a file->file edge once we
 	// know which scanned files implement it. Emitted here (rather than only on
 	// the incremental path) so `nerd scan` and chat rescan agree.
-	result.Facts = append(result.Facts, ResolveDependencyLinks(root, result.Facts)...)
+	result.Facts = append(result.Facts, ResolveDependencyLinks(root, result.Facts, tools.CodeDOMModuleConfigReader(ctx, root, mem))...)
 
 	// The majority language is defined by the complete source census.
 	result.ProjectLanguage = detectProjectLanguage(result.Facts)

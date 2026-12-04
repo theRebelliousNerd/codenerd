@@ -1,13 +1,20 @@
 package world
 
 import (
+	"context"
+	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"codenerd/internal/core"
+	"codenerd/internal/tools"
 	"codenerd/internal/types"
+	"codenerd/internal/workspace"
+	"codenerd/internal/world/codemodel"
 )
 
 // Import-edge resolution.
@@ -66,14 +73,62 @@ type repoFileIndex struct {
 	// all is the canonical file set, for exact-file resolution.
 	all map[string]struct{}
 	// goModule is the module path from go.mod, "" when absent.
-	goModule string
+	goModule         string
+	root             string
+	readModuleConfig codemodel.ModuleConfigReader
 }
 
-func newRepoFileIndex(root string, canonicalFiles []string) *repoFileIndex {
+func newRepoFileIndex(root string, canonicalFiles []string, configReaders ...codemodel.ModuleConfigReader) *repoFileIndex {
+	root, _ = filepath.Abs(root)
+	var readConfig codemodel.ModuleConfigReader
+	if len(configReaders) > 0 {
+		readConfig = configReaders[0]
+	} else {
+		// Standalone and partial-scan callers do not hold a scan membership.
+		open := sync.OnceValues(func() (codemodel.ModuleConfigReader, error) {
+			mem, err := workspace.For(root)
+			if err != nil {
+				return nil, err
+			}
+			if err := mem.Refresh(); err != nil {
+				return nil, err
+			}
+			return tools.CodeDOMModuleConfigReader(context.Background(), root, mem), nil
+		})
+		readConfig = func(file string) ([]byte, error) {
+			read, err := open()
+			if err != nil {
+				return nil, err
+			}
+			return read(file)
+		}
+	}
+	type configObservation struct {
+		data []byte
+		err  error
+	}
+	var configMu sync.Mutex
+	configs := make(map[string]configObservation)
+	readOnce := func(file string) ([]byte, error) {
+		if readConfig == nil {
+			return nil, fs.ErrPermission
+		}
+		configMu.Lock()
+		defer configMu.Unlock()
+		if cached, ok := configs[file]; ok {
+			return cached.data, cached.err
+		}
+		data, err := readConfig(file)
+		configs[file] = configObservation{data: data, err: err}
+		return data, err
+	}
+
 	idx := &repoFileIndex{
-		goFilesByDir: make(map[string][]string),
-		all:          make(map[string]struct{}, len(canonicalFiles)),
-		goModule:     ReadGoModulePath(root),
+		goFilesByDir:     make(map[string][]string),
+		all:              make(map[string]struct{}, len(canonicalFiles)),
+		goModule:         ReadGoModulePath(root),
+		root:             root,
+		readModuleConfig: readOnce,
 	}
 	for _, f := range canonicalFiles {
 		c := types.SlashClean(f)
@@ -121,7 +176,7 @@ func ReadGoModulePath(root string) string {
 // file_topology facts in facts, so this is the full-scan entry point; the
 // incremental scanner uses resolveDependencyLinksWithIndex because its fact
 // slice only covers changed files.
-func ResolveDependencyLinks(root string, facts []core.Fact) []core.Fact {
+func ResolveDependencyLinks(root string, facts []core.Fact, configReaders ...codemodel.ModuleConfigReader) []core.Fact {
 	files := make([]string, 0, len(facts))
 	for _, f := range facts {
 		if f.Predicate == "file_topology" && len(f.Args) > 0 {
@@ -130,7 +185,7 @@ func ResolveDependencyLinks(root string, facts []core.Fact) []core.Fact {
 			}
 		}
 	}
-	return ResolveDependencyLinksAgainst(root, files, facts)
+	return ResolveDependencyLinksAgainst(root, files, facts, configReaders...)
 }
 
 // ResolveDependencyLinksAgainst is ResolveDependencyLinks with the workspace
@@ -139,8 +194,8 @@ func ResolveDependencyLinks(root string, facts []core.Fact) []core.Fact {
 // an import from a file in hand into a package that was not rescanned still
 // has to resolve, so the index must span every file the kernel knows, not just
 // the ones whose facts are in the slice.
-func ResolveDependencyLinksAgainst(root string, workspaceFiles []string, facts []core.Fact) []core.Fact {
-	idx := newRepoFileIndex(root, workspaceFiles)
+func ResolveDependencyLinksAgainst(root string, workspaceFiles []string, facts []core.Fact, configReaders ...codemodel.ModuleConfigReader) []core.Fact {
+	idx := newRepoFileIndex(root, workspaceFiles, configReaders...)
 	return append(resolveDependencyLinksWithIndex(idx, facts), fileUnitFacts(idx, facts)...)
 }
 
@@ -254,7 +309,7 @@ func (idx *repoFileIndex) goUnitOfDir(dir string) string {
 // exactUnitExtensions are the languages whose import names one file, so the
 // file is its own unit.
 var exactUnitExtensions = map[string]struct{}{
-	".py": {}, ".js": {}, ".jsx": {}, ".ts": {}, ".tsx": {}, ".mjs": {}, ".cjs": {}, ".rs": {},
+	".py": {}, ".js": {}, ".jsx": {}, ".ts": {}, ".tsx": {}, ".mts": {}, ".cts": {}, ".mjs": {}, ".cjs": {}, ".rs": {},
 }
 
 // unitOfFile is the unit a canonical file path belongs to, "" for none.
@@ -308,7 +363,7 @@ func (idx *repoFileIndex) resolve(from, token, imp string) []string {
 		if DetectLanguage(from) == "python" {
 			return idx.resolvePythonModule(from, imp)
 		}
-		return idx.resolveJSModule(from, imp)
+		return idx.resolveJSModule(from, imp, strings.HasPrefix(token, "mod:require:"))
 	case strings.HasPrefix(token, "crate:"):
 		return idx.resolveRustPath(from, imp)
 	}
@@ -352,28 +407,39 @@ func (idx *repoFileIndex) resolvePythonModule(from, module string) []string {
 	return idx.firstExisting(candidates)
 }
 
-func (idx *repoFileIndex) resolveJSModule(from, source string) []string {
-	if source == "" {
-		return nil
-	}
-	// Bare specifiers are npm packages; only relative/rooted ones can name a
-	// workspace file.
-	if !strings.HasPrefix(source, ".") && !strings.HasPrefix(source, "/") {
-		return nil
-	}
-	base := path.Join(canonicalDir(from), source)
+func (idx *repoFileIndex) resolveJSModule(from, source string, viaRequire bool) []string {
 	if strings.HasPrefix(source, "/") {
-		base = types.SlashClean(strings.TrimPrefix(source, "/"))
+		// World also records project-root source imports as a graph
+		// convention. They are not native relative module specifiers.
+		base := types.SlashClean(strings.TrimPrefix(source, "/"))
+		candidates := []string{base}
+		extensions := []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+		for _, ext := range extensions {
+			candidates = append(candidates, base+ext)
+		}
+		for _, ext := range extensions {
+			candidates = append(candidates, path.Join(base, "index"+ext))
+		}
+		return idx.firstExisting(candidates)
 	}
-	exts := []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
-	candidates := []string{base}
-	for _, e := range exts {
-		candidates = append(candidates, base+e)
+	admitted := func(absolute string) bool {
+		rel, err := filepath.Rel(idx.root, absolute)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		_, exists := idx.all[filepath.ToSlash(rel)]
+		return exists
 	}
-	for _, e := range exts {
-		candidates = append(candidates, path.Join(base, "index"+e))
+	target := codemodel.ResolveRelativeECMAScriptImport(filepath.Join(idx.root, filepath.FromSlash(from)),
+		idx.root, source, viaRequire, idx.readModuleConfig, admitted)
+	if target == "" {
+		return nil
 	}
-	return idx.firstExisting(candidates)
+	rel, err := filepath.Rel(idx.root, target)
+	if err != nil {
+		return nil
+	}
+	return []string{filepath.ToSlash(rel)}
 }
 
 func (idx *repoFileIndex) resolveRustPath(from, usePath string) []string {

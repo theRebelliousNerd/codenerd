@@ -17,9 +17,10 @@ const mangleFastSymbolVersion = 1
 // for these paths even when the file was too large to extract symbols.
 const scriptAliasFastVersion = 1
 
-// TypeScript's second fast projection adds source signatures. Version 1
-// already indexed alias topology and used the TSX grammar.
-const typeScriptSignatureFastVersion = 2
+// Version 3 distinguishes require from ESM in the cached raw import tokens.
+const scriptImportFastVersion = 3
+const scriptImportAliasFastVersion = 2
+const typeScriptSignatureFastVersion = scriptImportFastVersion
 const typeScriptDeepProjectionStamp = "ts-signatures1|"
 
 // Python's second stamp retires symbols inferred from recovered headers.
@@ -38,13 +39,16 @@ func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
 			return scriptAliasFastVersion
 		}
 		return pythonRecoveryFastVersion
-	case ".mjs", ".cjs":
-		return scriptAliasFastVersion
-	case ".mts", ".cts":
+	case ".mjs", ".cjs", ".mts", ".cts":
 		if tooLarge {
-			return scriptAliasFastVersion
+			return scriptImportAliasFastVersion
 		}
-		return typeScriptSignatureFastVersion
+		return scriptImportFastVersion
+	case ".js", ".jsx", ".ts", ".tsx":
+		if tooLarge {
+			return 0
+		}
+		return scriptImportFastVersion
 	}
 	if tooLarge {
 		return 0
