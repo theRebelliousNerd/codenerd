@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"codenerd/internal/ownerstop"
 	"codenerd/internal/session"
 
 	"github.com/spf13/cobra"
@@ -625,5 +626,42 @@ func TestChatLifecycle_RequestTimeoutDoesNotCancelCommand(test *testing.T) {
 				subtest.Fatalf("result = %v, admitted = %d", outcome, admitted)
 			}
 		})
+	}
+}
+
+func TestChatLifecycle_SignalReachesOwnerAfterWorkDeadline(test *testing.T) {
+	command := chatLifecycleCommand(test, context.Background(), 100*time.Millisecond)
+	var notify chan<- os.Signal
+	ownerStopped := false
+	stoppedSignals := false
+	dependencies := chatLifecycleDependencies(func(context.Context) (*chatRuntime, error) {
+		return &chatRuntime{process: func(turnCtx context.Context, _ string) (*session.ExecutionResult, error) {
+			<-turnCtx.Done()
+			if !errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("soft work deadline: %w", turnCtx.Err())
+			}
+			ownerDone := ownerstop.Done(turnCtx)
+			select {
+			case <-ownerDone:
+				return nil, errors.New("owner stopped at the soft work deadline")
+			default:
+			}
+			notify <- os.Interrupt
+			select {
+			case <-ownerDone:
+				ownerStopped = true
+				return &session.ExecutionResult{}, nil
+			case <-time.After(time.Second):
+				return nil, errors.New("late operator stop was lost")
+			}
+		}}, nil
+	})
+	dependencies.notifySignals = func(ch chan<- os.Signal) func() {
+		notify = ch
+		return func() { stoppedSignals = true }
+	}
+	outcome := runChatWith(command, []string{"verify"}, dependencies)
+	if !errors.Is(outcome, context.DeadlineExceeded) || !ownerStopped || !stoppedSignals {
+		test.Fatalf("work=%v, owner stopped=%v, signal monitoring stopped=%v", outcome, ownerStopped, stoppedSignals)
 	}
 }

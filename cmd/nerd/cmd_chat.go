@@ -166,7 +166,15 @@ func bootChatRuntime(processCtx context.Context) (*chatRuntime, error) {
 }
 
 func runChatWith(cmd *cobra.Command, args []string, dependencies chatDependencies) (outcome error) {
-	processCtx, cancel := commandContext(cmd)
+	parent := context.Background()
+	if cmd != nil && cmd.Context() != nil {
+		parent = cmd.Context()
+	}
+	// Keep the signal owner alive through a soft command timeout. Settlement
+	// and verification can still be running under their independent budgets.
+	owner, stopOwner := context.WithCancel(parent)
+	defer stopOwner()
+	processCtx, cancel := operationContext(owner)
 	defer cancel()
 	if dependencies.notifySignals != nil {
 		notifications := make(chan os.Signal, 1)
@@ -176,12 +184,12 @@ func runChatWith(cmd *cobra.Command, args []string, dependencies chatDependencie
 			defer close(signalsDone)
 			select {
 			case <-notifications:
-				cancel()
-			case <-processCtx.Done():
+				stopOwner()
+			case <-owner.Done():
 			}
 		}()
 		defer func() {
-			cancel()
+			stopOwner()
 			stopSignals()
 			<-signalsDone
 		}()
