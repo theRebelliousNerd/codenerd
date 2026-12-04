@@ -476,19 +476,27 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	for _, r := range rows {
 		sb.WriteString(r + "\n")
 	}
-	switch {
-	case model.Language == codemodel.LangSQL && !model.Parsed:
-		fmt.Fprintf(&sb, "-- %d rows, partial SQL declaration evidence\n", len(rows))
-	case model.Language == codemodel.LangPython && !model.Parsed:
-		fmt.Fprintf(&sb, "-- %d rows, partial Python declaration evidence\n", len(rows))
-	case len(rows) > 0:
-		fmt.Fprintf(&sb, "-- %d rows, complete\n", len(rows))
-	}
 	if !model.Parsed {
-		sb.WriteString(lastGoodNote(ctx, lf.rel, model))
-		if model.Language != codemodel.LangJava {
-			sb.WriteString("-- repair: get_element ref=" + lf.rel + ":syntax_error shows the broken region; replace_element with that ref replaces it.\n")
+		label := model.Language
+		switch label {
+		case codemodel.LangSQL:
+			label = "SQL"
+		case codemodel.LangPython:
+			label = "Python"
 		}
+		fmt.Fprintf(&sb, "-- %d rows, partial %s declaration evidence\n", len(rows), label)
+		sb.WriteString(lastGoodNote(ctx, lf.rel, model))
+		if !codemodel.IsDeclarationOnlyLang(model.Language) {
+			for i := range model.Elements {
+				e := &model.Elements[i]
+				if e.Kind == codemodel.KindSyntaxError {
+					fmt.Fprintf(&sb, "-- repair: inspect %s with get_element and replace that region with replace_element.\n", RefOf(lf.rel, e, refs))
+					break
+				}
+			}
+		}
+	} else if len(rows) > 0 {
+		fmt.Fprintf(&sb, "-- %d rows, complete\n", len(rows))
 	}
 	logging.Tools("get_elements completed: %s (%d elements, parsed=%v)", lf.rel, len(rows), model.Parsed)
 	return sb.String(), nil
@@ -514,7 +522,7 @@ func lastGoodNote(ctx context.Context, rel string, model *codemodel.File) string
 	if len(missing) == 0 {
 		return ""
 	}
-	return "-- the last clean parse also had: " + strings.Join(missing, ", ") + "; they are inside the broken region now\n"
+	return "-- the last clean parse also had: " + strings.Join(missing, ", ") + "\n"
 }
 
 func regexElementList(lf *loadedFile, kind string) string {
