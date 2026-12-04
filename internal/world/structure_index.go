@@ -544,10 +544,22 @@ func (sym *StructSymbol) matchesName(query string) bool {
 
 func sortSymbols(symbols []StructSymbol) {
 	sort.Slice(symbols, func(i, j int) bool {
-		if symbols[i].File != symbols[j].File {
-			return symbols[i].File < symbols[j].File
+		a, b := &symbols[i], &symbols[j]
+		if a.File != b.File {
+			return a.File < b.File
 		}
-		return symbols[i].StartLine < symbols[j].StartLine
+		if a.StartLine != b.StartLine {
+			return a.StartLine < b.StartLine
+		}
+		// Several declarations can share a physical line. Pagination reruns
+		// the query, so their order must be independent of map iteration.
+		if a.startByte != b.startByte {
+			return a.startByte < b.startByte
+		}
+		if a.endByte != b.endByte {
+			return a.endByte > b.endByte
+		}
+		return a.Ref < b.Ref
 	})
 }
 
