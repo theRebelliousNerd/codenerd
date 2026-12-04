@@ -99,6 +99,11 @@ treatment_source_extension(".mjs").
 treatment_source_extension(".cjs").
 treatment_source_extension(".ts").
 treatment_source_extension(".tsx").
+treatment_source_extension(".mts").
+treatment_source_extension(".cts").
+treatment_source_extension(".vue").
+treatment_source_extension(".svelte").
+treatment_source_extension(".astro").
 treatment_source_extension(".rs").
 treatment_source_extension(".java").
 treatment_source_extension(".kt").

@@ -279,6 +279,62 @@ func TestTreatmentInferenceAndConflicts(t *testing.T) {
 	}
 }
 
+func TestTreatmentSourceFormatsContestDataLikeClaims(t *testing.T) {
+	t.Parallel()
+	const module = "export const count = 1;\n"
+	root := treatmentTree(t, map[string]string{
+		"ts/fixtures/value.ts":             module,
+		"mts/fixtures/value.mts":           module,
+		"cts/fixtures/value.cts":           module,
+		"vue/fixtures/Counter.vue":         `<template><strong>{{ count }}</strong></template><script setup>const count = 1</script>`,
+		"svelte/fixtures/Counter.svelte":   `<script>let count = 1</script><strong>{count}</strong>`,
+		"astro/fixtures/Counter.astro":     "---\nconst count = 1;\n---\n<strong>{count}</strong>",
+		"mixed-above/fixtures/value.mts":   module,
+		"mixed-above/fixtures/value.cts":   module,
+		"mixed-above/fixtures/sample.json": "{}",
+		"mixed-below/fixtures/value.cts":   module,
+		"mixed-below/fixtures/sample.json": "{}",
+		"data/fixtures/input.json":         "{}",
+		"data/fixtures/input.yaml":         "input: example",
+		"src/main.mts":                     module,
+		"vendor/main.mts":                  module,
+		"restricted/fixtures/value.cts":    module,
+		"operator/fixtures/value.mts":      module,
+	})
+	art := deriveFor(t, root, config.OrientTreatmentConfig{Overrides: []config.TreatmentOverride{
+		{Path: "restricted", Treatment: config.TreatmentExclude, Basis: config.TreatmentBasisAccessRestriction},
+		{Path: "operator/fixtures", Treatment: config.TreatmentIndexNamesOnly, Basis: config.TreatmentBasisOperational},
+	}})
+	rows, conflicts := rowsOf(art), conflictsOf(art)
+	for _, dir := range []string{"ts/fixtures", "mts/fixtures", "cts/fixtures", "vue/fixtures",
+		"svelte/fixtures", "astro/fixtures", "mixed-above/fixtures"} {
+		c, ok := conflicts[dir]
+		if !ok || c.Scope != dir || len(c.Treatments) != 2 {
+			t.Errorf("%s conflict = %+v, want source evidence to contest the data-like claim", dir, c)
+		}
+		if row, ok := rows[dir]; ok {
+			t.Errorf("%s has a treatment despite conflict: %+v", dir, row)
+		}
+	}
+	for _, dir := range []string{"data/fixtures", "vendor", "mixed-below/fixtures"} {
+		if row := rows[dir]; row.Treatment != workspace.TreatmentIndexNamesOnly || row.Authority != "/inferred" {
+			t.Errorf("%s = %+v, want inferred names-only", dir, row)
+		}
+		if conflict, ok := conflicts[dir]; ok {
+			t.Errorf("%s unexpectedly contested: %+v", dir, conflict)
+		}
+	}
+	if _, ok := rows["src"]; ok {
+		t.Errorf("source evidence alone produced a treatment: %+v", rows["src"])
+	}
+	if row := rows["restricted/fixtures"]; row.Treatment != workspace.TreatmentExclude || row.Authority != "/access_restriction" {
+		t.Errorf("access restriction lost to source evidence: %+v", row)
+	}
+	if row := rows["operator/fixtures"]; row.Treatment != workspace.TreatmentIndexNamesOnly || row.Authority != "/operator" {
+		t.Errorf("operator override lost to source evidence: %+v", row)
+	}
+}
+
 func writeTreatmentConfig(t *testing.T, root string, policy *config.OrientTreatmentConfig) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"orient": map[string]any{"treatment": policy}})
@@ -424,7 +480,10 @@ func TestRefreshPublishesTreatmentArtifact(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	runGit(t, root, "init")
-	for rel, body := range map[string]string{"DESIGN.md": "# Design\n", "pkg/testdata/case.json": "{}", "pkg/lib.go": "package pkg\n"} {
+	for rel, body := range map[string]string{
+		"DESIGN.md": "# Design\n", "pkg/testdata/case.json": "{}", "pkg/lib.go": "package pkg\n",
+		"web/fixtures/authored.mts": "export const title = 'Fixture';\n",
+	} {
 		p := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -458,8 +517,12 @@ func TestRefreshPublishesTreatmentArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := rowsOf(mustArtifact(t, m.Root()))["pkg/testdata"]; r.Treatment != workspace.TreatmentIndexNamesOnly {
+	artifact := mustArtifact(t, m.Root())
+	if r := rowsOf(artifact)["pkg/testdata"]; r.Treatment != workspace.TreatmentIndexNamesOnly {
 		t.Fatalf("pkg/testdata = %+v", r)
+	}
+	if c := conflictsOf(artifact)["web/fixtures"]; c.Scope != "web/fixtures" || len(c.Treatments) != 2 {
+		t.Fatalf("published source-versus-fixture conflict = %+v", c)
 	}
 	second, err := Refresh(ctx, root, nil)
 	if err != nil {
