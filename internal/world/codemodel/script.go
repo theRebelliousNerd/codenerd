@@ -799,7 +799,6 @@ func (s *scrape) resolveProp(l nameLoad, byObj map[int]int) int {
 }
 
 func (s *scrape) finish(f *File, root *sitter.Node) *File {
-	s.resolveImports()
 	s.assignBindIDs()
 	for _, a := range s.aliasUses {
 		if a.file == "" || a.name == "" {

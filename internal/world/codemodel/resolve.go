@@ -7,31 +7,6 @@ import (
 	"strings"
 )
 
-// resolveImports fills Import.Resolved and the import binds' files. Python
-// and TS/JS both record the specifier during the walk, before any path is
-// known, so the bind ids that name an export can only be assigned after this.
-func (s *scrape) resolveImports() {
-	if s.lang == LangPython {
-		// Python imports were resolved during the walk: the filesystem
-		// answers don't depend on other imports in the file.
-		return
-	}
-	for i := range s.imports {
-		imp := &s.imports[i]
-		if imp.Resolved != "" || imp.Spec == "" {
-			continue
-		}
-		if isRelativeSpec(imp.Spec) {
-			if file := resolveRelativeJS(filepath.Dir(s.abs), imp.Spec); file != "" {
-				imp.Resolved = displayPath(s.root, file)
-				imp.Path = imp.Resolved
-			}
-		}
-	}
-	// Bind files were set from the resolved path at walk time for JS, because
-	// resolveTSImport ran then. Nothing more to copy.
-}
-
 func displayPath(root, abs string) string {
 	abs = filepath.Clean(abs)
 	if root == "" {
@@ -133,8 +108,10 @@ func resolveTSImport(absFile, root, spec string) string {
 		return ""
 	}
 	dir := filepath.Dir(absFile)
+	lang := LanguageOf(absFile)
+	typed := lang == LangTypeScript || lang == LangTSX
 	if isRelativeSpec(spec) {
-		return resolveRelativeJS(dir, spec)
+		return resolveRelativeJS(dir, spec, typed)
 	}
 	cfg := loadNearestTSConfig(dir, root)
 	if cfg == nil {
@@ -145,43 +122,40 @@ func resolveTSImport(absFile, root, spec string) string {
 		if base == "" {
 			base = filepath.Dir(cfg.path)
 		}
-		if file := resolveRelativeJS(base, rel); file != "" {
+		if file := resolveRelativeJS(base, rel, typed); file != "" {
 			return file
 		}
-		if file := resolveRelativeJS(base, "./"+rel); file != "" {
+		if file := resolveRelativeJS(base, "./"+rel, typed); file != "" {
 			return file
 		}
 	}
 	if cfg.base != "" {
-		if file := resolveRelativeJS(cfg.base, spec); file != "" {
+		if file := resolveRelativeJS(cfg.base, spec, typed); file != "" {
 			return file
 		}
-		if file := resolveRelativeJS(cfg.base, "./"+spec); file != "" {
+		if file := resolveRelativeJS(cfg.base, "./"+spec, typed); file != "" {
 			return file
 		}
 	}
 	return ""
 }
 
-func resolveRelativeJS(dir, spec string) string {
+func resolveRelativeJS(dir, spec string, typed bool) string {
 	base := filepath.Clean(filepath.Join(dir, filepath.FromSlash(spec)))
 	ext := filepath.Ext(spec)
 	if ext != "" {
-		if isFile(base) {
-			return base
-		}
-		// A `.js` specifier in a TypeScript tree usually names the `.ts` source.
-		switch ext {
-		case ".js":
-			for _, alt := range []string{".ts", ".tsx", ".d.ts"} {
-				if isFile(strings.TrimSuffix(base, ext) + alt) {
-					return strings.TrimSuffix(base, ext) + alt
+		// TypeScript substitutes within the named emitted extension's
+		// family before checking the actual JavaScript output file.
+		if typed {
+			stem := strings.TrimSuffix(base, ext)
+			for _, candidate := range typedModuleExtensions(ext) {
+				if path := stem + candidate; isFile(path) {
+					return path
 				}
 			}
-		case ".jsx":
-			if isFile(strings.TrimSuffix(base, ext) + ".tsx") {
-				return strings.TrimSuffix(base, ext) + ".tsx"
-			}
+		}
+		if isFile(base) {
+			return base
 		}
 		return ""
 	}
@@ -200,6 +174,22 @@ func resolveRelativeJS(dir, spec string) string {
 		}
 	}
 	return ""
+}
+
+// typedModuleExtensions lists source candidates for an explicit emitted
+// specifier. Other explicit extensions name their existing file directly.
+func typedModuleExtensions(ext string) []string {
+	switch ext {
+	case ".js":
+		return []string{".ts", ".tsx", ".d.ts"}
+	case ".jsx":
+		return []string{".tsx", ".ts", ".d.ts"}
+	case ".mjs":
+		return []string{".mts", ".d.mts"}
+	case ".cjs":
+		return []string{".cts", ".d.cts"}
+	}
+	return nil
 }
 
 type tsConfig struct {
