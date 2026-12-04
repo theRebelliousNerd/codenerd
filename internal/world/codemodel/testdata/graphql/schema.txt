@@ -1,0 +1,19 @@
+"""Catalog 🪐
+  lookup"""
+type Query implements & Node @audit { id: ID! catalog(filter: Filter = {inStock: true}): [Search!]! }
+# this comment belongs to neither declaration
+interface Node { id: ID! }
+input Filter { inStock: Boolean = false }
+enum State { READY SOLD }
+union Search = Query | Product
+scalar Date """Individual item é""" type Product { id: ID! }
+"Report reads" directive @audit(note: String) repeatable on | OBJECT | FIELD_DEFINITION
+extend schema @link(url: "https://example.test/graphql")
+extend scalar Date @audit
+extend type Query { publishedAt: Date }
+extend type Query @audit
+extend interface Node { publishedAt: Date }
+extend input Filter { cursor: String }
+extend enum State { PAUSED }
+extend union Search = Query
+type Query { duplicate: String }

@@ -157,3 +157,16 @@ func TestNPMManifestRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
 	}
 }
+
+func TestGraphQLDeclarationModelRefusesStructuralEdits(t *testing.T) {
+	const source = "type Query { list: [String!]! }\n"
+	ctx, path := writeElementFixture(t, "schema.graphql", source)
+	_, err := executeReplaceElement(ctx, map[string]any{"path": path, "ref": "Query", "source": "type Query { price: Int }"})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for graphql") {
+		t.Fatalf("expected read-only GraphQL declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
+	}
+}

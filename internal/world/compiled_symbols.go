@@ -59,6 +59,8 @@ func versionedSymbolProjection(lang string) (int, string) {
 		return htmlSymbolVersion, htmlSymbolStamp
 	case codemodel.LangNPMManifest:
 		return 1, "npm_manifest1|"
+	case codemodel.LangGraphQL:
+		return 1, "graphql1|"
 	}
 	if codemodel.IsDeclarationOnlyLang(lang) {
 		return compiledSymbolVersion, compiledSymbolStamp

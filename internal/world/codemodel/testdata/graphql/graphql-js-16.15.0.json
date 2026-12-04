@@ -1,0 +1,146 @@
+[
+  {
+    "kind": "ObjectTypeDefinition",
+    "name": "Query",
+    "start": 0,
+    "end": 129,
+    "nameStart": 33,
+    "nameEnd": 38,
+    "body": "\"\"\"Catalog 🪐\n  lookup\"\"\"\ntype Query implements & Node @audit { id: ID! catalog(filter: Filter = {inStock: true}): [Search!]! }"
+  },
+  {
+    "kind": "InterfaceTypeDefinition",
+    "name": "Node",
+    "start": 176,
+    "end": 202,
+    "nameStart": 186,
+    "nameEnd": 190,
+    "body": "interface Node { id: ID! }"
+  },
+  {
+    "kind": "InputObjectTypeDefinition",
+    "name": "Filter",
+    "start": 203,
+    "end": 244,
+    "nameStart": 209,
+    "nameEnd": 215,
+    "body": "input Filter { inStock: Boolean = false }"
+  },
+  {
+    "kind": "EnumTypeDefinition",
+    "name": "State",
+    "start": 245,
+    "end": 270,
+    "nameStart": 250,
+    "nameEnd": 255,
+    "body": "enum State { READY SOLD }"
+  },
+  {
+    "kind": "UnionTypeDefinition",
+    "name": "Search",
+    "start": 271,
+    "end": 301,
+    "nameStart": 277,
+    "nameEnd": 283,
+    "body": "union Search = Query | Product"
+  },
+  {
+    "kind": "ScalarTypeDefinition",
+    "name": "Date",
+    "start": 302,
+    "end": 313,
+    "nameStart": 309,
+    "nameEnd": 313,
+    "body": "scalar Date"
+  },
+  {
+    "kind": "ObjectTypeDefinition",
+    "name": "Product",
+    "start": 314,
+    "end": 363,
+    "nameStart": 344,
+    "nameEnd": 351,
+    "body": "\"\"\"Individual item é\"\"\" type Product { id: ID! }"
+  },
+  {
+    "kind": "DirectiveDefinition",
+    "name": "audit",
+    "start": 364,
+    "end": 451,
+    "nameStart": 390,
+    "nameEnd": 395,
+    "body": "\"Report reads\" directive @audit(note: String) repeatable on | OBJECT | FIELD_DEFINITION"
+  },
+  {
+    "kind": "ScalarTypeExtension",
+    "name": "Date",
+    "start": 509,
+    "end": 534,
+    "nameStart": 523,
+    "nameEnd": 527,
+    "body": "extend scalar Date @audit"
+  },
+  {
+    "kind": "ObjectTypeExtension",
+    "name": "Query",
+    "start": 535,
+    "end": 574,
+    "nameStart": 547,
+    "nameEnd": 552,
+    "body": "extend type Query { publishedAt: Date }"
+  },
+  {
+    "kind": "ObjectTypeExtension",
+    "name": "Query",
+    "start": 575,
+    "end": 599,
+    "nameStart": 587,
+    "nameEnd": 592,
+    "body": "extend type Query @audit"
+  },
+  {
+    "kind": "InterfaceTypeExtension",
+    "name": "Node",
+    "start": 600,
+    "end": 643,
+    "nameStart": 617,
+    "nameEnd": 621,
+    "body": "extend interface Node { publishedAt: Date }"
+  },
+  {
+    "kind": "InputObjectTypeExtension",
+    "name": "Filter",
+    "start": 644,
+    "end": 682,
+    "nameStart": 657,
+    "nameEnd": 663,
+    "body": "extend input Filter { cursor: String }"
+  },
+  {
+    "kind": "EnumTypeExtension",
+    "name": "State",
+    "start": 683,
+    "end": 711,
+    "nameStart": 695,
+    "nameEnd": 700,
+    "body": "extend enum State { PAUSED }"
+  },
+  {
+    "kind": "UnionTypeExtension",
+    "name": "Search",
+    "start": 712,
+    "end": 739,
+    "nameStart": 725,
+    "nameEnd": 731,
+    "body": "extend union Search = Query"
+  },
+  {
+    "kind": "ObjectTypeDefinition",
+    "name": "Query",
+    "start": 740,
+    "end": 772,
+    "nameStart": 745,
+    "nameEnd": 750,
+    "body": "type Query { duplicate: String }"
+  }
+]

@@ -220,6 +220,7 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 		{language: codemodel.LangKotlin, extensions: []string{".kt", ".kts"}},
 		{language: codemodel.LangVue, extensions: []string{".vue"}},
 		{language: codemodel.LangSQL, extensions: []string{".sql"}},
+		{language: codemodel.LangGraphQL, extensions: []string{".graphql", ".gql"}},
 		{language: codemodel.LangBash, extensions: []string{".bash"}},
 		{language: codemodel.LangLua, extensions: []string{".lua"}},
 		{language: codemodel.LangScala, extensions: []string{".scala"}},
