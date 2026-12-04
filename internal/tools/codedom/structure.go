@@ -207,7 +207,7 @@ func FindSymbolTool() *tools.Tool {
 	return &tools.Tool{
 		Name:          "find_symbol",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral, tools.CategoryResearch},
-		Description: "Find declarations across Go, Python, TypeScript/TSX, JavaScript/JSX, C, C++, C#, Java, Rust, Ruby, PHP, Swift and Mangle, and find written rules in CSS. Results include source file, line span, declaration kind, ref and revision. " +
+		Description: "Find named source elements in the workspace, including code declarations, JSX components, database schema objects, HTML tags, CSS rules, Vue blocks and npm manifest entries. Results include source file, line span, declaration kind, ref and revision. " +
 			"Ask for one or several names at once (name: \"A|B|C\"), a regular expression over the name (pattern), and narrow by kind and path. Use this instead of grep to locate code.",
 		Category: tools.CategoryCode,
 		Priority: 95,
@@ -267,7 +267,7 @@ func executeFindSymbol(ctx context.Context, args map[string]any) (string, error)
 		header = strings.TrimSuffix(header, ":") + " under " + q.Path + ":"
 	}
 	return page.render(ctx, symbolRows(symbols), header, obs,
-		"none. A name is case-sensitive and must be the identifier as declared; pattern takes a regular expression; package_outline lists what a directory declares.")
+		"none. Use a ref from get_elements or a pattern over the written name. package_outline lists indexed elements in a directory.")
 }
 
 // PackageOutlineTool lists every declaration in a directory or file.
@@ -309,7 +309,7 @@ func executePackageOutline(ctx context.Context, args map[string]any) (string, er
 	}
 	logging.Tools("package_outline: %s -> %d declarations", path, len(symbols))
 	return page.render(ctx, symbolRows(symbols), fmt.Sprintf("declarations in %s:", path), obs,
-		"none. The path holds no Go, Mangle, Python, TypeScript or JavaScript file the index parsed; it is workspace-relative and a directory is not searched recursively.")
+		"none. No indexed elements matched this workspace-relative path. A directory outline covers its immediate files.")
 }
 
 // CallersOfTool lists the call sites of a function or method.

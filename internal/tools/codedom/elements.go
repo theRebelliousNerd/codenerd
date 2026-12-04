@@ -385,8 +385,8 @@ func GetElementsTool() *tools.Tool {
 	return &tools.Tool{
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
-		Description: "List every element of one file with its line span, kind, ref, rev, signature and doc line: for Go the header (package clause, file doc, build tags, imports) and every func, method, type, const and var; for Mangle every Decl, rule, fact and query; for Markdown every section (a heading with its body and nested sections, ref \"docs/guide.md:Install > Linux\"), fenced code block and table; for standalone HTML, authored tags and explicit closing spans (ref \"index.html:main#content\"). " +
-			"A file with parse errors is listed with diagnostics. Supported repairable regions are labeled syntax_error. Pass a row's ref to get_element to see the source. Java supports revision-bound method body replacement with replace_element body_only=true. C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, SQL, Bash (.bash), Lua, Scala, R and PowerShell (.ps1, .psm1) have read-only declaration models. CSS (.css, including .module.css) exposes written rules and at-rules for reading.",
+		Description: "List source elements with their line spans, kinds, refs, revisions and signatures. Go, Mangle, Python, TypeScript/TSX and JavaScript/JSX support structural reads and edits. Markdown exposes sections, fences and tables. Java supports revision-bound method-body replacement. " +
+			"Read-only projections include declarations in C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, Bash, Lua, Scala, R and PowerShell, named SQL schema declarations, authored HTML tags, CSS rules and at-rules, Vue component blocks, and npm scripts and dependency entries in package.json. Pass a listed ref to get_element to inspect its source. A partial parse includes diagnostics.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
@@ -395,7 +395,7 @@ func GetElementsTool() *tools.Tool {
 			Required: []string{"path"},
 			Properties: map[string]tools.Property{
 				"path": {Type: "string", Description: "Workspace-relative file path"},
-				"kind": {Type: "string", Description: "Optional filter: header, function, method, hook, component, class, struct, interface, type, enum, namespace, field, variant, const, var, decl, rule, fact, query, section, code_block, table, syntax_error"},
+				"kind": {Type: "string", Description: "Optional element kind as printed in the listing, e.g. function, component, section, table, html_element, css_rule, vue_script, npm_dependency or syntax_error"},
 			},
 		},
 	}
