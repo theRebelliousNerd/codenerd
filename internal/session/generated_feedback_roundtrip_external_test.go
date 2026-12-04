@@ -2,12 +2,11 @@ package session_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -27,45 +26,41 @@ import (
 
 const sessionGeneratedFixtureName = "session_generated_fixture"
 
-// The copied test executable is a real generated-tool binary. It accepts the
-// generated stdin protocol, mutates its target once, and returns a JSON output
-// envelope that the Process-level LLM must receive in its paired tool result.
-func init() {
-	if filepath.Base(os.Args[0]) != sessionGeneratedFixtureName+".exe" {
-		return
-	}
-	var envelope struct {
-		Input string `json:"input"`
-	}
-	if err := json.NewDecoder(os.Stdin).Decode(&envelope); err != nil {
-		os.Exit(9)
-	}
+// Build a separate tool using the production compiler and its stdin wrapper.
+// Copying the test runner can carry CGO runtime dependencies that the child
+// cannot resolve in its filtered environment.
+const sessionGeneratedFixtureSource = `package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+)
+
+func Execute(_ context.Context, input string) (string, error) {
 	var args struct {
 		Path      string
 		Content   string
 		CountPath string
 	}
-	if err := json.Unmarshal([]byte(envelope.Input), &args); err != nil {
-		os.Exit(8)
+	if err := json.Unmarshal([]byte(input), &args); err != nil {
+		return "", err
 	}
 	if err := os.WriteFile(args.Path, []byte(args.Content), 0600); err != nil {
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"error": err.Error()})
-		os.Exit(2)
+		return "", err
 	}
 	count, err := os.OpenFile(args.CountPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
-		os.Exit(7)
+		return "", err
 	}
-	if _, err := count.WriteString("effect\n"); err != nil {
-		_ = count.Close()
-		os.Exit(6)
+	_, err = count.WriteString("effect\n")
+	if err := errors.Join(err, count.Close()); err != nil {
+		return "", err
 	}
-	if err := count.Close(); err != nil {
-		os.Exit(5)
-	}
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"output": "fixture output: wrote " + args.Content})
-	os.Exit(0)
+	return "fixture output: wrote " + args.Content, nil
 }
+`
 
 type generatedRoundTripModel struct {
 	mu       sync.Mutex
@@ -158,31 +153,26 @@ func (m *generatedRoundTripModel) CompleteWithToolResults(_ context.Context, _ s
 
 func installSessionGeneratedFixture(t *testing.T, workspace string) types.GeneratedToolIdentity {
 	t.Helper()
-	toolsDir := filepath.Join(workspace, ".nerd", "tools")
-	compiledDir := filepath.Join(toolsDir, ".compiled")
-	if err := os.MkdirAll(compiledDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	executable, err := os.Executable()
+	cfg := autopoiesis.DefaultOuroborosConfig(workspace)
+	cfg.TargetOS, cfg.TargetArch = runtime.GOOS, runtime.GOARCH
+	compiler := autopoiesis.NewToolCompiler(cfg)
+	result, err := compiler.Compile(t.Context(), &autopoiesis.GeneratedTool{
+		Name: sessionGeneratedFixtureName,
+		Code: sessionGeneratedFixtureSource,
+	})
 	if err != nil {
+		t.Fatalf("compile generated session fixture: %v", err)
+	}
+	if !result.Success {
+		t.Fatalf("compile generated session fixture: %v", result.Errors)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.ToolsDir, sessionGeneratedFixtureName+".go"), []byte(sessionGeneratedFixtureSource), 0600); err != nil {
 		t.Fatal(err)
 	}
-	binaryBytes, err := os.ReadFile(executable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binaryPath := filepath.Join(compiledDir, sessionGeneratedFixtureName+".exe")
-	if err := os.WriteFile(binaryPath, binaryBytes, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(toolsDir, sessionGeneratedFixtureName+".go"), []byte("package main\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(binaryBytes)
 	identity := types.GeneratedToolIdentity{
 		Name:       sessionGeneratedFixtureName,
-		BinaryPath: binaryPath,
-		BinaryHash: hex.EncodeToString(digest[:]),
+		BinaryPath: result.OutputPath,
+		BinaryHash: result.Hash,
 		Protocol:   types.GeneratedStdinV1,
 		Workspace:  workspace,
 	}
@@ -190,7 +180,7 @@ func installSessionGeneratedFixture(t *testing.T, workspace string) types.Genera
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(binaryPath+".identity.json", encoded, 0600); err != nil {
+	if err := os.WriteFile(identity.BinaryPath+".identity.json", encoded, 0600); err != nil {
 		t.Fatal(err)
 	}
 	return identity
