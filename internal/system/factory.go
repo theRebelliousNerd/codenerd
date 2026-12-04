@@ -3135,12 +3135,11 @@ func openProjectPromptCorpus(path string, profile sqlpragmas.PragmaProfile) (*sq
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sqlpragmas.OpenWithPragmas("sqlite3", dsn, profile)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	sqlpragmas.ApplyDefaultPragmas(db, profile)
 	return db, nil
 }
 
