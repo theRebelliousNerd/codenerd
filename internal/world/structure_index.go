@@ -132,8 +132,10 @@ type structFile struct {
 // StructureIndex holds the parsed structure of every Go, Mangle, Python,
 // TypeScript and JavaScript file under a root.
 type StructureIndex struct {
-	root    string
-	walkDir func(string, fs.WalkDirFunc) error
+	// A bounded confirmation must re-read bytes even with stable metadata.
+	forceContentRead bool
+	root             string
+	walkDir          func(string, fs.WalkDirFunc) error
 
 	mu       sync.Mutex
 	files    map[string]*structFile // canonical path -> parsed file

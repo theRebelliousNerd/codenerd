@@ -14,7 +14,7 @@ type fakeConfirmer struct {
 	err   error
 }
 
-func (f *fakeConfirmer) ConfirmSpecLink(spec, code string) (string, error) {
+func (f *fakeConfirmer) ConfirmSpecLinkContext(_ context.Context, spec, code string) (string, error) {
 	f.calls = append(f.calls, [2]string{spec, code})
 	if f.err != nil {
 		return "", f.err

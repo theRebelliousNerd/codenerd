@@ -305,7 +305,7 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		}
 		current := stampFromInfo(fsPath, info, generations.of(filepath.Dir(fsPath)))
 		seen[canonical] = struct{}{}
-		if previous.trusts(current, now) {
+		if !s.forceContentRead && previous.trusts(current, now) {
 			return nil
 		}
 		stale = append(stale, candidate{fsPath: fsPath, modelPath: path, canonical: canonical, stamp: current, previousHash: previous.hash})

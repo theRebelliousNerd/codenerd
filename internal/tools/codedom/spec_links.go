@@ -13,9 +13,8 @@ import (
 // SpecLinkConfirmer is implemented by world.SpecLinkConfirmer. It is an
 // interface here because internal/world imports this package.
 type SpecLinkConfirmer interface {
-	// ConfirmSpecLink records that the section and the element agree as they
-	// now say, and answers what it confirmed.
-	ConfirmSpecLink(specRef, codeRef string) (string, error)
+	// ConfirmSpecLinkContext records the reviewed pair if it can still be observed.
+	ConfirmSpecLinkContext(ctx context.Context, specRef, codeRef string) (string, error)
 }
 
 // Guarded like the structure provider: a process can hold more than one
@@ -60,7 +59,7 @@ func ConfirmSpecLinkTool() *tools.Tool {
 	}
 }
 
-func executeConfirmSpecLink(_ context.Context, args map[string]any) (string, error) {
+func executeConfirmSpecLink(ctx context.Context, args map[string]any) (string, error) {
 	get := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	specRef, codeRef := get("spec_ref"), get("code_ref")
 	if specRef == "" || codeRef == "" {
@@ -72,7 +71,7 @@ func executeConfirmSpecLink(_ context.Context, args map[string]any) (string, err
 	if c == nil {
 		return "", fmt.Errorf("confirm_spec_link: spec links are not tracked in this process (no workspace)")
 	}
-	out, err := c.ConfirmSpecLink(specRef, codeRef)
+	out, err := c.ConfirmSpecLinkContext(ctx, specRef, codeRef)
 	if err != nil {
 		return "", err
 	}
