@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -314,8 +315,9 @@ func read(kernel types.Kernel, id string) (Selection, error) {
 		if len(f.Args) < 3 || types.ExtractString(f.Args[0]) != id {
 			continue
 		}
-		if n, ok := needs[agentKey(f.Args[1])]; ok {
-			n.Files = appendUnique(n.Files, types.ExtractString(f.Args[2]))
+		n, file := needs[agentKey(f.Args[1])], types.ExtractString(f.Args[2])
+		if n != nil && file != "" {
+			n.Files = append(n.Files, file)
 		}
 	}
 
@@ -367,6 +369,7 @@ func read(kernel types.Kernel, id string) (Selection, error) {
 	for _, n := range needs {
 		sort.Strings(n.Technologies)
 		sort.Strings(n.Files)
+		n.Files = slices.Compact(n.Files)
 		sel.Needs = append(sel.Needs, *n)
 	}
 	sort.Slice(sel.Needs, func(i, j int) bool {
