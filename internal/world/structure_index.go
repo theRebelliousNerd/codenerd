@@ -544,6 +544,10 @@ func (sym *StructSymbol) matchesName(query string) bool {
 		base, _, _ := strings.Cut(sym.Key, "#")
 		return query == base || query == sym.File+":"+base
 	}
+	if sym.lang == codemodel.LangAstro {
+		base, _, _ := strings.Cut(sym.Key, "#")
+		return query == base || query == sym.File+":"+base
+	}
 	if sym.lang == codemodel.LangMangle {
 		pred, _, _ := strings.Cut(strings.TrimPrefix(sym.Key, sym.Kind+":"), "@")
 		return query == pred
@@ -602,6 +606,12 @@ func (s *StructureIndex) FindSymbol(ctx context.Context, q SymbolFilter) ([]Stru
 	var out []StructSymbol
 	for canonical, f := range s.files {
 		if !scope(canonical, f) {
+			continue
+		}
+		if f.lang == codemodel.LangAstro && !f.parsed {
+			stats.Deficits = append(stats.Deficits, StructDeficit{
+				Path: canonical, Reason: "Astro source structure withheld after parser diagnostics",
+			})
 			continue
 		}
 		for i := range f.symbols {
@@ -674,6 +684,11 @@ func (s *StructureIndex) Outline(ctx context.Context, path string) ([]StructSymb
 	var out []StructSymbol
 	for canonical, f := range s.files {
 		if filepath.ToSlash(canonical) == target || ((dirRefs(f.lang) || codemodel.IsDeclarationOnlyLang(f.lang)) && workspaceDirectory(f.dir) == target) {
+			if f.lang == codemodel.LangAstro && !f.parsed {
+				stats.Deficits = append(stats.Deficits, StructDeficit{
+					Path: canonical, Reason: "Astro source structure withheld after parser diagnostics",
+				})
+			}
 			out = append(out, f.symbols...)
 		}
 	}

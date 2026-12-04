@@ -114,6 +114,7 @@ const (
 	LangHTML       = "html"
 	LangVue        = "vue"
 	LangSvelte     = "svelte"
+	LangAstro      = "astro"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -130,7 +131,7 @@ func IsScriptLang(lang string) bool {
 // but without general CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest, LangVue, LangSvelte, LangGraphQL:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest, LangVue, LangSvelte, LangGraphQL, LangAstro:
 		return true
 	}
 	return false
@@ -386,6 +387,8 @@ func LanguageOf(path string) string {
 		return LangHTML
 	case ".svelte":
 		return LangSvelte
+	case ".astro":
+		return LangAstro
 	}
 	return ""
 }
@@ -426,6 +429,8 @@ func Parse(path, src string) (f *File, ok bool) {
 		return parseVue(path, src, false), true
 	case LangGraphQL:
 		return parseGraphQL(path, src, false), true
+	case LangAstro:
+		return parseAstro(path, src, false), true
 	}
 	return nil, false
 }
@@ -483,6 +488,8 @@ func parseRoot(path, absPath, root, src string, structure bool, configReaders []
 		return parseVue(path, src, structure), true
 	case LangGraphQL:
 		return parseGraphQL(path, src, structure), true
+	case LangAstro:
+		return parseAstro(path, src, structure), true
 	}
 	return nil, false
 }

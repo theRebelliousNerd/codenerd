@@ -1,0 +1,15 @@
+---
+import Widget from "./Widget.astro";
+const count = 1;
+const text = '<ghost>';
+---
+<!-- <ghost> -->
+<section class="main" title="a  b">
+  <header>café</header>
+  <Widget count={count} />
+  <p>One</p><p>Two</p>
+  <input type="text"><br>
+  {count > 0 && <span>{count}</span>}
+  <style>.main { display: grid }</style>
+  <script>const raw = '<ghost>';</script>
+</section>

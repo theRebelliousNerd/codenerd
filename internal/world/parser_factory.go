@@ -229,6 +229,7 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 		{language: codemodel.LangCSS, extensions: []string{".css"}},
 		{language: codemodel.LangHTML, extensions: []string{".html", ".htm"}},
 		{language: codemodel.LangSvelte, extensions: []string{".svelte"}},
+		{language: codemodel.LangAstro, extensions: []string{".astro"}},
 	} {
 		parser.scopePathIdentity = factory.scopePathIdentity
 		factory.Register(&parser)

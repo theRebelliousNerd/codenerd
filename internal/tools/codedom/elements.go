@@ -386,7 +386,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List source elements with their line spans, kinds, refs, revisions and signatures. Go, Mangle, Python, TypeScript/TSX and JavaScript/JSX support structural reads and edits. Markdown exposes sections, fences and tables. Java supports revision-bound method body replacement with replace_element body_only=true. The same mode replaces declaration-only blocks of qualified CSS rules. " +
-			"Read-only projections include declarations in C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, Bash, Lua, Scala, R and PowerShell, named SQL and GraphQL schema declarations, authored HTML tags, CSS at-rules, Vue component blocks, Svelte script, style and markup regions, and npm scripts and dependency entries in package.json. Pass a listed ref to get_element to inspect its source. A partial parse includes diagnostics.",
+			"Read-only projections include declarations in C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, Bash, Lua, Scala, R and PowerShell, named SQL and GraphQL schema declarations, authored HTML tags, CSS at-rules, Vue component blocks, Svelte script, style and markup regions, Astro frontmatter and authored tags, and npm scripts and dependency entries in package.json. Pass a listed ref to get_element to inspect its source. A partial parse includes diagnostics.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
@@ -395,7 +395,7 @@ func GetElementsTool() *tools.Tool {
 			Required: []string{"path"},
 			Properties: map[string]tools.Property{
 				"path": {Type: "string", Description: "Workspace-relative file path"},
-				"kind": {Type: "string", Description: "Optional element kind as printed in the listing, e.g. function, component, section, table, html_element, css_rule, vue_script, svelte_element, npm_dependency or syntax_error"},
+				"kind": {Type: "string", Description: "Optional element kind as printed in the listing, e.g. function, component, section, table, html_element, css_rule, vue_script, svelte_element, astro_frontmatter, npm_dependency or syntax_error"},
 			},
 		},
 	}
@@ -464,7 +464,16 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	if model.Language != codemodel.LangNPMManifest || model.Source != "" {
 		fmt.Fprintf(&sb, ", %d lines", model.LineCount())
 	}
-	if model.Parsed {
+	if model.Language == codemodel.LangAstro && !model.Parsed {
+		sb.WriteString(", source structure withheld):\n")
+		for _, se := range model.Errors {
+			fmt.Fprintf(&sb, "-- source parser diagnostic at line %d:%d: %s\n", se.Line, se.Column, se.Msg)
+		}
+		return sb.String(), nil
+	}
+	if model.Language == codemodel.LangAstro {
+		sb.WriteString(", source inventory):\n")
+	} else if model.Parsed {
 		if model.Language == codemodel.LangVue {
 			sb.WriteString(", block boundaries scanned):\n")
 		} else {
@@ -722,6 +731,9 @@ func resolveElement(ctx context.Context, ref, path string) (*resolvedElement, er
 	model, ok := codemodel.Parse(lf.rel, string(lf.data))
 	if !ok {
 		return nil, fmt.Errorf("%s is not a file CodeDOM parses; it has no elements to address by ref", lf.rel)
+	}
+	if model.Language == codemodel.LangAstro && !model.Parsed {
+		return nil, fmt.Errorf("%s: %w", lf.rel, model.Err)
 	}
 	refs := canonicalRefs(ctx, lf.rel, model)
 	matches := lookupInFile(model, lf.rel, ref, refs)
