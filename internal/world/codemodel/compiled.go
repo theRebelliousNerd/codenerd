@@ -13,6 +13,7 @@ import (
 	cgrammar "github.com/smacker/go-tree-sitter/c"
 	"github.com/smacker/go-tree-sitter/cpp"
 	"github.com/smacker/go-tree-sitter/csharp"
+	"github.com/smacker/go-tree-sitter/css"
 	"github.com/smacker/go-tree-sitter/java"
 	"github.com/smacker/go-tree-sitter/kotlin"
 	"github.com/smacker/go-tree-sitter/php"
@@ -74,6 +75,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return scala.GetLanguage(), scalaDeclarations
 	case LangR:
 		return sitter.NewLanguage(rgrammar.Language()), rDeclarations
+	case LangCSS:
+		return css.GetLanguage(), nil
 	case LangPowerShell:
 		return sitter.NewLanguage(powershell.Language()), powerShellDeclarations
 	}
@@ -132,7 +135,11 @@ func parseCompiled(path, raw string, structure bool) *File {
 		f.Package = kotlinPackage(root, bytes)
 	}
 	scan := compiledScan{file: f, source: bytes, classify: classify, declarationEnds: declarationEnds}
-	scan.walk(root, "")
+	if f.Language == LangCSS {
+		collectCSSRules(f, root, "")
+	} else {
+		scan.walk(root, "")
+	}
 	if !f.Parsed {
 		scan.errors(root)
 		if len(f.Errors) == 0 {

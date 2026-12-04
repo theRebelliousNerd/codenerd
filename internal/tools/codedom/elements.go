@@ -384,7 +384,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List every element of one file with its line span, kind, ref, rev, signature and doc line: for Go the header (package clause, file doc, build tags, imports) and every func, method, type, const and var; for Mangle every Decl, rule, fact and query; for Markdown every section (a heading with its body and nested sections, ref \"docs/guide.md:Install > Linux\"), fenced code block and table. " +
-			"A file with parse errors is listed with diagnostics. Supported repairable regions are labeled syntax_error. Pass a row's ref to get_element to see the source. Java supports revision-bound method body replacement with replace_element body_only=true. C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, SQL, Bash (.bash), Lua, Scala, R and PowerShell (.ps1, .psm1) have read-only declaration models.",
+			"A file with parse errors is listed with diagnostics. Supported repairable regions are labeled syntax_error. Pass a row's ref to get_element to see the source. Java supports revision-bound method body replacement with replace_element body_only=true. C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, SQL, Bash (.bash), Lua, Scala, R and PowerShell (.ps1, .psm1) have read-only declaration models. CSS (.css, including .module.css) exposes written rules and at-rules for reading.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,

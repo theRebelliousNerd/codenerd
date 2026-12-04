@@ -18,6 +18,7 @@ const luaSymbolVersion = 1
 const scalaSymbolVersion = 1
 const rSymbolVersion = 1
 const powerShellSymbolVersion = 1
+const cssSymbolVersion = 1
 
 var compiledSymbolStamp = "codemodel" + strconv.Itoa(compiledSymbolVersion) + "|"
 var cppSymbolStamp = "codemodel" + strconv.Itoa(cppSymbolVersion) + "|"
@@ -26,6 +27,7 @@ var luaSymbolStamp = "lua" + strconv.Itoa(luaSymbolVersion) + "|"
 var scalaSymbolStamp = "scala" + strconv.Itoa(scalaSymbolVersion) + "|"
 var rSymbolStamp = "r" + strconv.Itoa(rSymbolVersion) + "|"
 var powerShellSymbolStamp = "powershell" + strconv.Itoa(powerShellSymbolVersion) + "|"
+var cssSymbolStamp = "css" + strconv.Itoa(cssSymbolVersion) + "|"
 
 // Fast manifest versions and deep fingerprint prefixes describe the same
 // projection. Bump only the language whose emitted facts changed.
@@ -45,6 +47,8 @@ func versionedSymbolProjection(lang string) (int, string) {
 		return scalaSymbolVersion, scalaSymbolStamp
 	case codemodel.LangR:
 		return rSymbolVersion, rSymbolStamp
+	case codemodel.LangCSS:
+		return cssSymbolVersion, cssSymbolStamp
 	case codemodel.LangPowerShell:
 		return powerShellSymbolVersion, powerShellSymbolStamp
 	}

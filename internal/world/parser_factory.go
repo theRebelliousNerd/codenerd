@@ -216,6 +216,7 @@ func DefaultParserFactory(projectRoot string) *ParserFactory {
 		{language: codemodel.LangScala, extensions: []string{".scala"}},
 		{language: codemodel.LangR, extensions: []string{".r"}},
 		{language: codemodel.LangPowerShell, extensions: []string{".ps1", ".psm1"}},
+		{language: codemodel.LangCSS, extensions: []string{".css"}},
 	} {
 		parser.scopePathIdentity = factory.scopePathIdentity
 		factory.Register(&parser)
