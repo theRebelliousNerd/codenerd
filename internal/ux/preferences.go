@@ -108,13 +108,27 @@ func (pm *PreferencesManager) Load() error {
 		return fmt.Errorf("failed to read preferences: %w", err)
 	}
 
-	var prefs UserPreferences
-	if err := json.Unmarshal(data, &prefs); err != nil {
+	prefs, err := decodePreferencesObject[UserPreferences](data)
+	if err != nil {
 		return fmt.Errorf("failed to parse preferences: %w", err)
 	}
 
 	pm.preferences = &prefs
 	return nil
+}
+
+// Decode into a pointer so JSON null stays distinguishable from an empty
+// object for both the typed preferences and the preserving merge maps.
+func decodePreferencesObject[T any](data []byte) (T, error) {
+	var object *T
+	var zero T
+	if err := json.Unmarshal(data, &object); err != nil {
+		return zero, err
+	}
+	if object == nil {
+		return zero, fmt.Errorf("expected a preferences JSON object, got null")
+	}
+	return *object, nil
 }
 
 // Save writes preferences to disk.
@@ -143,16 +157,21 @@ func (pm *PreferencesManager) Save() error {
 		return fmt.Errorf("failed to create preferences directory: %w", err)
 	}
 
-	merged := make(map[string]json.RawMessage)
+	var merged map[string]json.RawMessage
 	if existing, err := os.ReadFile(pm.path); err == nil && len(existing) > 0 {
-		if jerr := json.Unmarshal(existing, &merged); jerr != nil {
-			merged = make(map[string]json.RawMessage)
+		var jerr error
+		merged, jerr = decodePreferencesObject[map[string]json.RawMessage](existing)
+		if jerr != nil {
 			if rerr := os.Rename(pm.path, pm.path+".corrupt"); rerr != nil {
 				return fmt.Errorf("preferences.json does not parse (%v) and could not be moved aside: %w", jerr, rerr)
 			}
 		}
 	} else if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to read preferences before saving: %w", err)
+	}
+
+	if merged == nil {
+		merged = make(map[string]json.RawMessage)
 	}
 
 	owned, err := json.Marshal(pm.preferences)

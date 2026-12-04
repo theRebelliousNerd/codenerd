@@ -92,6 +92,7 @@ func TestMigratePreferences_WhenOldSchemaHasHistory_ShouldPreserveIt(t *testing.
 	writePrefsFile(t, ws, `{
   "version": "1.0",
   "metrics": {"sessions_count": 42, "commands_executed": 310},
+  "test_style": "table_driven",
   "learned_patterns": {"intent_corrections": [
     {"original_parse": "fix", "user_correction": "refactor", "learned_at": "2026-01-01T00:00:00Z", "reinforcement_count": 3}
   ]}
@@ -113,7 +114,11 @@ func TestMigratePreferences_WhenOldSchemaHasHistory_ShouldPreserveIt(t *testing.
 	if prefs.Metrics.SessionsCount != 42 || prefs.Metrics.CommandsExecuted != 310 {
 		t.Errorf("metrics were reset by the migration: %+v", prefs.Metrics)
 	}
-	if _, ok := readPrefsMap(t, filepath.Join(ws, ".nerd", "preferences.json"))["learned_patterns"]; ok {
+	saved := readPrefsMap(t, filepath.Join(ws, ".nerd", "preferences.json"))
+	if saved["test_style"] != "table_driven" {
+		t.Errorf("migration removed the non-UX preference: %+v", saved)
+	}
+	if _, ok := saved["learned_patterns"]; ok {
 		t.Error("the migration carried the retired learned_patterns block")
 	}
 }

@@ -207,3 +207,19 @@ func TestSetJourneyState_WhenNilPreferences_ShouldInitDefaults(t *testing.T) {
 		t.Fatalf("SetJourneyState should stamp the transition time")
 	}
 }
+
+func TestLoad_WhenRootIsNull_ShouldKeepCurrentPreferences(t *testing.T) {
+	ws := t.TempDir()
+	writePrefsFile(t, ws, `{"version":"2.0","metrics":{"sessions_count":17}}`)
+	pm := NewPreferencesManager(ws)
+	if err := pm.Load(); err != nil {
+		t.Fatal(err)
+	}
+	writePrefsFile(t, ws, "null")
+	if err := pm.Load(); err == nil {
+		t.Fatal("Load accepted a null preferences document")
+	}
+	if got := pm.Get(); got.Version != PreferencesVersion || got.Metrics.SessionsCount != 17 {
+		t.Fatalf("failed Load replaced existing preferences: %+v", got)
+	}
+}

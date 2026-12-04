@@ -133,3 +133,31 @@ func TestHelpRenderer_WhenGuidanceIsNone_ShouldShowTheMinimalReference(t *testin
 		t.Fatalf("guidance none did not collapse help:\n%s", minimal)
 	}
 }
+
+func TestOnboardingCheck_RecoversNullPreferencesAndRecordsSession(t *testing.T) {
+	t.Parallel()
+	const original = " \nnull\t\n"
+	ws := uxWorkspace(t, original)
+	prefs := ux.NewPreferencesManager(ws)
+	msg, ok := checkFirstRun(ws, prefs)().(onboardingCheckMsg)
+	if !ok || msg.IsFirstRun {
+		t.Fatalf("opening = %+v, want an existing workspace", msg)
+	}
+	if o := msg.opening; o.migErr != nil || o.loadErr != nil || o.recordErr != nil || o.migration == nil || !o.migration.WasMigrated {
+		t.Fatalf("session did not recover its preferences: %+v", o)
+	}
+
+	path := filepath.Join(ws, ".nerd", "preferences.json")
+	if backup, err := os.ReadFile(path + ".corrupt"); err != nil || string(backup) != original {
+		t.Fatalf("recovery backup = %q, %v, want %q", backup, err, original)
+	}
+	reloaded := ux.NewPreferencesManager(ws)
+	if err := reloaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got := reloaded.Get()
+	if got.Version != ux.PreferencesVersion || got.UserJourney.State != ux.StateProductive ||
+		!got.UserJourney.OnboardingCompleted || got.Metrics.SessionsCount != 21 || got.Metrics.LastSession == "" {
+		t.Fatalf("recovered preferences did not record an existing-user session: %+v", got)
+	}
+}

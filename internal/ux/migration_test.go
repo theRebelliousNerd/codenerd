@@ -296,3 +296,28 @@ func TestGetUserJourneyState_WhenFileIsCorrupt_ShouldReturnNew(t *testing.T) {
 		t.Fatalf("corrupt preferences journey state = %q, want new", got)
 	}
 }
+
+func TestMigratePreferences_WhenRootIsNull_ShouldUseCorruptionRecovery(t *testing.T) {
+	ws := t.TempDir()
+	const original = " \nnull \n"
+	path := writePrefsFile(t, ws, original)
+	migration, err := MigratePreferences(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !migration.WasMigrated || len(migration.DefaultsApplied) != 1 || migration.DefaultsApplied[0] != "existing_user_productive_state" {
+		t.Fatalf("migration did not apply existing-user recovery: %+v", migration)
+	}
+	if backup, err := os.ReadFile(path + ".corrupt"); err != nil || string(backup) != original {
+		t.Fatalf("recovery backup = %q, %v, want %q", backup, err, original)
+	}
+	pm := NewPreferencesManager(ws)
+	if err := pm.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got := pm.Get()
+	if got.UserJourney.State != StateProductive || !got.UserJourney.OnboardingCompleted ||
+		got.Metrics.SessionsCount != 20 || got.Metrics.CommandsExecuted != 50 {
+		t.Fatalf("unexpected recovered defaults: %+v", got)
+	}
+}

@@ -53,9 +53,9 @@ func MigratePreferences(workspace string) (*MigrationResult, error) {
 	}
 
 	// Parse existing preferences
-	var rawPrefs map[string]any
-	if err := json.Unmarshal(data, &rawPrefs); err != nil {
-		// Invalid JSON - recreate with existing user settings
+	rawPrefs, err := decodePreferencesObject[map[string]any](data)
+	if err != nil {
+		// Invalid preferences document - recreate with existing user settings
 		return createExistingUserPreferences(workspace)
 	}
 
