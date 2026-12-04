@@ -62,6 +62,13 @@ shard_context_atom(ShardID, ToolDesc, 65) :-
     relevant_tool(ShardType, ToolName),
     tool_description(ToolName, ToolDesc).
 
+# A managed shard can have a different intent from the surrounding turn.
+shard_context_atom(ShardID, ToolDesc, 65) :-
+    active_shard(ShardID, _),
+    shard_route_intent(ShardID, Verb),
+    shard_route_intent_tool(Verb, ToolName),
+    tool_description(ToolName, ToolDesc).
+
 # --- Injectable Context Selection (Threshold Filtering) ---
 
 # Select injectable context based on relevance threshold (> 50)

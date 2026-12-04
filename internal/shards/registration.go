@@ -173,6 +173,7 @@ func DefaultShardPredicateManifests() []ShardPredicateManifest {
 				"user_agent_declared_tool",
 				"tool_exists", "tool_usage_stats", "tool_description",
 				"tool_available", "tool_binary_path",
+				"shard_route_base_tool", "shard_route_intent_tool", "shard_route_intent", "tool_base_relevance",
 
 				// tool_generation_blocked is derived (autopoiesis.mg) and no Go
 				// asserts it, so it is not owned: an owner would make the

@@ -157,22 +157,29 @@ tool_recency_relevance(ToolName, 0) :-
 # Note: Mangle doesn't support arithmetic in rule bodies, so we use approximation
 #       The Go implementation will compute exact scores
 
-# Simplified relevance threshold: tool is relevant if it has base affinity >= 30
-relevant_tool(ShardType, ToolName) :-
+# Route discovery may bind persona and verb without changing shared context.
+shard_route_base_tool(ShardType, ToolName) :-
     tool_base_relevance(ShardType, ToolName, BaseScore),
     BaseScore >= 30.
 
-# Also relevant if intent matches strongly (>= 70)
-# current_shard_type is a singleton - bind it first to avoid cross-product
-relevant_tool(ShardType, ToolName) :-
-    current_shard_type(ShardType),
-    tool_intent_relevance(ToolName, IntentScore),
-    IntentScore >= 70,
+shard_route_base_tool(/system, ToolName) :-
     tool_registered(ToolName, _).
 
-# System shards see all tools (Type S gets full visibility)
-relevant_tool(/system, ToolName) :-
+shard_route_intent_tool(Verb, ToolName) :-
+    intent_requires_capability(Verb, Cap, Weight),
+    Weight >= 70,
+    tool_capability(ToolName, Cap),
     tool_registered(ToolName, _).
+
+# The shared-context policy remains available for callers that own it.
+relevant_tool(ShardType, ToolName) :-
+    shard_route_base_tool(ShardType, ToolName).
+
+relevant_tool(ShardType, ToolName) :-
+    current_shard_type(ShardType),
+    current_intent(IntentID),
+    user_intent(IntentID, _, Verb, _, _),
+    shard_route_intent_tool(Verb, ToolName).
 
 # Helper Predicates
 

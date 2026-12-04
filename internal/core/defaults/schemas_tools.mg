@@ -208,6 +208,11 @@ Decl tool_combined_score(ShardType, ToolName, TotalScore) bound [/name, /string,
 # Derived: tool is relevant for this shard type (above threshold)
 Decl relevant_tool(ShardType, ToolName) bound [/name, /string].
 
+# Read-only selectors used by shard admission and scoped prompt context.
+Decl shard_route_base_tool(ShardType, ToolName) bound [/name, /string].
+Decl shard_route_intent_tool(Verb, ToolName) bound [/name, /string].
+Decl shard_route_intent(ShardID, Verb) bound [/string, /name].
+
 # tool_priority_rank(ShardType, ToolName, Rank)
 # Integer rank for ordering (higher = more relevant)
 Decl tool_priority_rank(ShardType, ToolName, Rank) bound [/name, /string, /number].

@@ -239,27 +239,26 @@ func (sm *ShardManager) SpawnAsyncWithContext(ctx context.Context, typeName, tas
 		}
 	}
 
-	if sm.kernel != nil {
+	kernel := sm.kernel
+	var routingIntent types.MangleAtom
+	if kernel != nil {
 		query := ToolRelevanceQuery{
 			ShardType:   typeName,
 			TokenBudget: 2000,
 		}
 
-		if sessionCtx != nil && sessionCtx.UserIntent != nil && sessionCtx.UserIntent.Verb != "" {
-			verb := sessionCtx.UserIntent.Verb
-			if len(verb) > 0 && verb[0] == '/' {
-				verb = verb[1:]
-			}
-			query.IntentVerb = verb
-			query.TargetFile = sessionCtx.UserIntent.Target
+		if cfgCtx := config.SessionContext; cfgCtx != nil && cfgCtx.UserIntent != nil {
+			query.IntentVerb = normalizeMangleAtom(cfgCtx.UserIntent.Verb)
+			routingIntent = types.MangleAtom(query.IntentVerb)
 		}
 
-		tools := sm.queryRelevantTools(query)
-		if len(tools) > 0 {
-			if config.SessionContext == nil {
-				config.SessionContext = &types.SessionContext{}
+		if tools := sm.queryRelevantTools(query); len(tools) > 0 {
+			local := types.SessionContext{}
+			if config.SessionContext != nil {
+				local = *config.SessionContext
 			}
-			config.SessionContext.AvailableTools = tools
+			local.AvailableTools = tools
+			config.SessionContext = &local
 		}
 	}
 
@@ -335,19 +334,22 @@ func (sm *ShardManager) SpawnAsyncWithContext(ctx context.Context, typeName, tas
 		}
 	}
 
-	shardTypeAtom := shardTypeName(typeName)
-	if sm.kernel != nil {
-		// Handle kernel assertion errors
-		if err := sm.kernel.Assert(types.Fact{
+	var routingFacts []types.Fact
+	if kernel != nil {
+		routingFacts = append(routingFacts, types.Fact{
 			Predicate: "active_shard",
-			Args:      []any{id, shardTypeAtom},
-		}); err != nil {
-			logging.Get(logging.CategoryShards).Error("Failed to assert active_shard for %s: %v", id, err)
+			Args:      []any{id, shardTypeName(typeName)},
+		})
+		if routingIntent != "" {
+			routingFacts = append(routingFacts, types.Fact{
+				Predicate: "shard_route_intent",
+				Args:      []any{id, routingIntent},
+			})
 		}
-	}
-
-	if sm.kernel != nil {
-		agent.SetParentKernel(sm.kernel)
+		if err := kernel.AssertBatch(routingFacts); err != nil {
+			logging.Get(logging.CategoryShards).Error("Failed to assert context for active shard %s: %v", id, err)
+		}
+		agent.SetParentKernel(kernel)
 	}
 	// Use locked variant: SpawnAsyncWithContext already holds sm.mu write lock.
 	if client := sm.clientForShardTypeLocked(typeName); client != nil {
@@ -359,8 +361,8 @@ func (sm *ShardManager) SpawnAsyncWithContext(ctx context.Context, typeName, tas
 			vsc.SetVirtualStore(sm.virtualStore)
 		}
 	}
-	if sessionCtx != nil {
-		agent.SetSessionContext(sessionCtx)
+	if config.SessionContext != nil {
+		agent.SetSessionContext(config.SessionContext)
 	}
 
 	// Inject chat-specific dependencies (GlassBox, ToolEventBus, ToolStore, etc.)
@@ -435,6 +437,13 @@ func (sm *ShardManager) SpawnAsyncWithContext(ctx context.Context, typeName, tas
 			close(run.done)
 		}()
 		defer func() {
+			if kernel != nil {
+				if err := kernel.RetractExactFactsBatch(routingFacts); err != nil {
+					logging.Get(logging.CategoryShards).Error("Failed to retract context for active shard %s: %v", id, err)
+				}
+			}
+		}()
+		defer func() {
 			if r := recover(); r != nil {
 				panicErr := fmt.Errorf("shard %s panicked: %v", id, r)
 				logging.Get(logging.CategoryShards).Error("PANIC RECOVERED in shard %s: %v", id, r)
@@ -453,15 +462,6 @@ func (sm *ShardManager) SpawnAsyncWithContext(ctx context.Context, typeName, tas
 					})
 				}
 
-				if sm.kernel != nil {
-					// Handle kernel retraction errors
-					if err := sm.kernel.RetractFact(types.Fact{
-						Predicate: "active_shard",
-						Args:      []any{id, shardTypeAtom},
-					}); err != nil {
-						logging.Get(logging.CategoryShards).Error("Failed to retract active_shard for %s (panic cleanup): %v", id, err)
-					}
-				}
 				sm.recordResult(id, "", panicErr)
 			}
 		}()
@@ -531,16 +531,6 @@ func (sm *ShardManager) SpawnAsyncWithContext(ctx context.Context, typeName, tas
 
 		// Record the result before cleanup so synchronous callers don't block on kernel churn.
 		sm.recordResult(id, res, err)
-
-		if sm.kernel != nil {
-			// Handle kernel retraction errors
-			if err := sm.kernel.RetractFact(types.Fact{
-				Predicate: "active_shard",
-				Args:      []any{id, shardTypeAtom},
-			}); err != nil {
-				logging.Get(logging.CategoryShards).Error("Failed to retract active_shard for %s: %v", id, err)
-			}
-		}
 	}()
 
 	return id, nil

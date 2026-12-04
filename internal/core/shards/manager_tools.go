@@ -93,51 +93,59 @@ func (sm *ShardManager) queryRelevantTools(query ToolRelevanceQuery) []types.Too
 		return nil
 	}
 
-	sm.assertToolRoutingContext(query)
-
-	shardAtom := normalizeMangleAtom(query.ShardType)
-	relevantFacts, err := sm.kernel.Query("relevant_tool")
-	if err != nil || len(relevantFacts) == 0 {
-		allTools := sm.queryToolsFromKernel()
-		return sm.trimToTokenBudget(allTools, query.TokenBudget)
+	relevant := make(map[string]bool)
+	collect := func(predicate, selector string) {
+		rows, err := routeToolRows(sm.kernel, predicate, 2, selector)
+		if err != nil {
+			logging.Get(logging.CategoryKernel).Warn("Tool discovery query %s failed: %v", predicate, err)
+			return
+		}
+		for _, row := range rows {
+			relevant[types.ExtractString(row.Args[1])] = true
+		}
+	}
+	collect("shard_route_base_tool", query.ShardType)
+	if query.IntentVerb != "" {
+		collect("shard_route_intent_tool", query.IntentVerb)
 	}
 
-	relevantToolNames := make([]string, 0)
-	for _, fact := range relevantFacts {
-		if len(fact.Args) >= 2 {
-			factShardType, _ := fact.Args[0].(string)
-			toolName, _ := fact.Args[1].(string)
-			if factShardType == shardAtom && toolName != "" {
-				relevantToolNames = append(relevantToolNames, toolName)
+	tools := sm.queryToolsFromKernel()
+	if len(relevant) != 0 {
+		selected := tools[:0]
+		for _, tool := range tools {
+			if relevant[tool.Name] {
+				selected = append(selected, tool)
 			}
 		}
+		tools = selected
 	}
+	sm.sortToolsByPriority(tools, query.ShardType)
+	return sm.trimToTokenBudget(tools, query.TokenBudget)
+}
 
-	if len(relevantToolNames) == 0 {
-		allTools := sm.queryToolsFromKernel()
-		return sm.trimToTokenBudget(allTools, query.TokenBudget)
+// routeToolRows uses the Cortex argument index for a known selector. A small
+// custom kernel may only implement bare predicates, which are filtered here.
+func routeToolRows(kernel types.Kernel, predicate string, arity int, selector string) ([]types.Fact, error) {
+	atom := normalizeMangleAtom(selector)
+	if atom == "" {
+		return nil, nil
 	}
-
-	allTools := sm.queryToolsFromKernel()
-	if allTools == nil {
-		return nil
+	if indexed, ok := kernel.(interface {
+		QueryBound(string, int, map[int]any) ([]types.Fact, error)
+	}); ok {
+		return indexed.QueryBound(predicate, arity, map[int]any{0: types.MangleAtom(atom)})
 	}
-
-	relevantSet := make(map[string]bool)
-	for _, name := range relevantToolNames {
-		relevantSet[name] = true
+	rows, err := kernel.Query(predicate)
+	if err != nil {
+		return nil, err
 	}
-
-	tools := make([]types.ToolInfo, 0)
-	for _, tool := range allTools {
-		if relevantSet[tool.Name] {
-			tools = append(tools, tool)
+	matching := make([]types.Fact, 0, len(rows))
+	for _, row := range rows {
+		if len(row.Args) == arity && types.ExtractString(row.Args[0]) == atom {
+			matching = append(matching, row)
 		}
 	}
-
-	sm.sortToolsByPriority(tools, query.ShardType)
-
-	return sm.trimToTokenBudget(tools, query.TokenBudget)
+	return matching, nil
 }
 
 func (sm *ShardManager) assertToolRoutingContext(query ToolRelevanceQuery) {
@@ -185,35 +193,19 @@ func (sm *ShardManager) sortToolsByPriority(tools []types.ToolInfo, shardType st
 		return
 	}
 
-	shardAtom := normalizeMangleAtom(shardType)
-	baseRelevanceFacts, _ := sm.kernel.Query("tool_base_relevance")
-
-	scores := make(map[string]float64)
+	baseRelevanceFacts, _ := routeToolRows(sm.kernel, "tool_base_relevance", 3, shardType)
+	scores := make(map[string]float64, len(baseRelevanceFacts))
 	for _, fact := range baseRelevanceFacts {
-		if len(fact.Args) >= 3 {
-			factShardType, _ := fact.Args[0].(string)
-			toolName, _ := fact.Args[1].(string)
-			var score float64
-			switch val := fact.Args[2].(type) {
-			case float64:
-				score = val
-			case float32:
-				score = float64(val)
-			case int64:
-				score = float64(val)
-			case int:
-				score = float64(val)
-			}
-			if factShardType == shardAtom {
-				scores[toolName] = score
-			}
-		}
+		tool := types.ExtractString(fact.Args[1])
+		score, _ := types.ExtractFloat64(fact.Args[2])
+		scores[tool] = max(scores[tool], score)
 	}
-
 	sort.Slice(tools, func(i, j int) bool {
-		scoreI := scores[tools[i].Name]
-		scoreJ := scores[tools[j].Name]
-		return scoreI > scoreJ
+		scoreI, scoreJ := scores[tools[i].Name], scores[tools[j].Name]
+		if scoreI != scoreJ {
+			return scoreI > scoreJ
+		}
+		return tools[i].Name < tools[j].Name
 	})
 }
 
@@ -271,10 +263,14 @@ func (sm *ShardManager) DisableExecutiveBootGuard() {
 
 // QueryRelevantTools exposes queryRelevantTools for testing and external access.
 func (sm *ShardManager) QueryRelevantTools(query ToolRelevanceQuery) []types.ToolInfo {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
 	return sm.queryRelevantTools(query)
 }
 
 // AssertToolRoutingContext exposes assertToolRoutingContext for testing and external access.
 func (sm *ShardManager) AssertToolRoutingContext(query ToolRelevanceQuery) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
 	sm.assertToolRoutingContext(query)
 }
