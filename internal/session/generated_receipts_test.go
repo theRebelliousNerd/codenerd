@@ -155,3 +155,51 @@ func TestGeneratedReceiptsDoNotInventOtherExecution(t *testing.T) {
 		t.Fatal("nil result invented generated evidence")
 	}
 }
+
+func TestGeneratedLiteralWriteRequiresAnObservedCorrelatedProcess(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		started    bool
+		replayed   bool
+		mismatched bool
+		after      string
+		wantWrite  bool
+	}{
+		{name: "new bytes", started: true, after: "approved", wantWrite: true},
+		{name: "unchanged", started: true, after: "original"},
+		{name: "different bytes after validation", started: true, after: "another writer"},
+		{name: "replay", started: true, replayed: true, after: "approved"},
+		{name: "refused", after: "approved"},
+		{name: "different process", started: true, mismatched: true, after: "approved"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			path := filepath.Join(workspace, "literal.txt")
+			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			request := types.GeneratedToolRequest{CallID: "call", Target: path}
+			write := snapshotGeneratedWrite(workspace, request, map[string]any{"path": path, "content": "approved"})
+			if write == nil {
+				t.Fatal("literal target could not be snapshotted")
+			}
+			if err := os.WriteFile(path, []byte(tt.after), 0600); err != nil {
+				t.Fatal(err)
+			}
+			receipt := types.GeneratedToolReceipt{
+				Request: request, ProcessStarted: tt.started, Replayed: tt.replayed, ValidationCompleted: true, ValidationPassed: true,
+			}
+			if tt.mismatched {
+				receipt.Request.CallID = "other"
+			}
+			ctx, log := withGeneratedReceiptLog(context.Background())
+			recordGeneratedReceipt(ctx, workspace, request, receipt, write)
+			if got := log.write != nil; got != tt.wantWrite {
+				t.Fatalf("observed generated write = %t, want %t", got, tt.wantWrite)
+			}
+			if len(log.receipts) != 1 || log.receipts[0] != receipt {
+				t.Fatalf("bridge receipt was altered: %+v", log.receipts)
+			}
+		})
+	}
+}

@@ -1018,8 +1018,10 @@ type ExecutionResult struct {
 	// WriteToolEffects counts the write_file/edit_file (and peer) calls the
 	// turn must account for: every one that completed, and every one that
 	// failed -- in its handler or its post-action validation -- after
-	// observably changing a file (tool_effects.go). It is what "this turn
-	// wrote" means to the gates, the hollow-success check and the verdict.
+	// observably changing a file (tool_effects.go). A generated call
+	// contributes only when the host witnesses its literal target change
+	// (generated_receipts.go). This is the write count consumed by the gates,
+	// the hollow-success check and the verdict.
 	//
 	// It was SuccessfulWriteTools until 2026-10-27 and counted completed
 	// calls only, so a write whose validator rejected the bytes it had

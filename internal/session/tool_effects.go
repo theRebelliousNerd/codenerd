@@ -265,12 +265,7 @@ func (e *Executor) settleToolEffects(ctx context.Context, call types.ToolCall, t
 		return out
 	}
 
-	result.WriteToolEffects++
-	// A run before this write says nothing about what the write left. The
-	// receipt facts stay; the write's seq is what puts them before it.
-	result.TestRunSinceLastWrite = nil
-	result.FinalTestCheck = nil
-	e.noteWrite(result)
+	e.noteWriteEffect(result)
 	if callErr == nil {
 		if err := recordWrittenPaths(result, call.Input, workspace); err != nil {
 			logging.Get(logging.CategorySession).Warn(
@@ -313,6 +308,15 @@ func (e *Executor) settleToolEffects(ctx context.Context, call types.ToolCall, t
 		return out + "\n\n" + note
 	}
 	return out
+}
+
+func (e *Executor) noteWriteEffect(result *ExecutionResult) {
+	result.WriteToolEffects++
+	// A run before this write says nothing about what the write left. The
+	// receipt facts stay; the write's seq is what puts them before it.
+	result.TestRunSinceLastWrite = nil
+	result.FinalTestCheck = nil
+	e.noteWrite(result)
 }
 
 // addWrittenPath adds one canonical path to the turn's write set.

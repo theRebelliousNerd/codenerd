@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,17 +124,35 @@ func (m *generatedRoundTripModel) CompleteWithTools(context.Context, string, str
 
 func (m *generatedRoundTripModel) CompleteWithToolResults(_ context.Context, _ string, history []types.Message, _ []types.ToolDefinition) (*types.LLMToolResponse, error) {
 	callID, toolName, args := m.currentCall()
+	var paired *types.ToolResult
 	for _, message := range history {
 		for _, result := range message.ToolResults {
 			if result.ToolUseID != callID {
 				continue
 			}
-			m.mu.Lock()
-			m.seen = append(m.seen, result)
-			m.mu.Unlock()
-			return &types.LLMToolResponse{Text: "I received the generated tool result."}, nil
+			if paired != nil {
+				return nil, fmt.Errorf("duplicate tool result in one history for %s", callID)
+			}
+			paired = &result
 		}
 	}
+	if paired != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		// A post-write verification round carries the same history. Count a
+		// distinct paired result once, and reject a changed copy.
+		for _, seen := range m.seen {
+			if seen.ToolUseID == callID {
+				if seen != *paired {
+					return nil, fmt.Errorf("tool result changed across histories for %s", callID)
+				}
+				return &types.LLMToolResponse{Text: "I received the generated tool result."}, nil
+			}
+		}
+		m.seen = append(m.seen, *paired)
+		return &types.LLMToolResponse{Text: "I received the generated tool result."}, nil
+	}
+
 	return &types.LLMToolResponse{ToolCalls: []types.ToolCall{{ID: callID, Name: toolName, Input: args}}}, nil
 }
 

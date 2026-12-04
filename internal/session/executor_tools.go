@@ -1103,7 +1103,7 @@ func (e *Executor) executeAndRecordToolCall(
 	toolCtx, checkRuns := tools.WithAcceptanceRunLog(toolCtx)
 	toolCtx, familyDecisions := tools.WithFamilyDecisionLog(toolCtx)
 	toolCtx, validationOf := withToolValidationLog(toolCtx)
-	toolCtx, generatedReceipts := withGeneratedReceiptLog(toolCtx)
+	toolCtx, generatedLog := withGeneratedReceiptLog(toolCtx)
 	toolCtx, consumedOf := tools.WithConsumptionLog(toolCtx)
 	started := time.Now()
 	// A test call that names no packages tests what this turn wrote, the same
@@ -1113,7 +1113,7 @@ func (e *Executor) executeAndRecordToolCall(
 	if guardErr == nil {
 		out, err = e.executeToolCall(toolCtx, ToolCall{ID: call.ID, Name: call.Name, Args: call.Input}, cfg)
 	}
-	result.generatedToolReceipts = append(result.generatedToolReceipts, generatedReceipts()...)
+	result.generatedToolReceipts = append(result.generatedToolReceipts, generatedLog.receipts...)
 	result.ToolCallsExecuted++
 	// A test execution is a test process the tool layer started and recorded
 	// (tools.TestRun), whether its tests passed or failed. A tool's name is
@@ -1149,7 +1149,11 @@ func (e *Executor) executeAndRecordToolCall(
 	// The write's effect is accounted on every terminal path, before any
 	// post-action error is returned: a failed postcondition is not proof of
 	// no mutation (tool_effects.go).
-	out = e.settleToolEffects(ctx, call, effectTargets, out, err, validationOf, result)
+	if generatedLog.write != nil && !isWriteMutationTool(call.Name) {
+		out = e.settleGeneratedWrite(call, generatedLog.write, out, err, result)
+	} else {
+		out = e.settleToolEffects(ctx, call, effectTargets, out, err, validationOf, result)
+	}
 	// What the call cost and returned, for the tool ledger. The content is
 	// what the model is handed back: the output, with the error text on a
 	// failure.
@@ -2905,8 +2909,13 @@ func (e *Executor) executeToolCall(ctx context.Context, call ToolCall, cfg *conf
 			if generatedBridge == nil {
 				return "", fmt.Errorf("generated bridge unavailable; raw execution refused")
 			}
+			workspace := e.workspaceForVerification()
+			var write *generatedWrite
+			if _, accounting := ctx.Value(generatedReceiptLogKey{}).(*generatedCallLog); accounting && !isWriteMutationTool(call.Name) {
+				write = snapshotGeneratedWrite(workspace, generatedRequest, call.Args)
+			}
 			receipt, err := generatedBridge.ExecuteGeneratedToolCall(toolCtx, generatedRequest)
-			recordGeneratedReceipt(ctx, receipt)
+			recordGeneratedReceipt(ctx, workspace, generatedRequest, receipt, write)
 			if err != nil {
 				return generatedObservation(receipt), err
 			}

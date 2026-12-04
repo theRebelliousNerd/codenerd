@@ -555,6 +555,16 @@ func (f *pipelineFixture) positiveWitness(plan pipelinePlan, outcome pipelineOut
 		if outcome.result.ToolCallsExecuted != 1 || outcome.result.SuccessfulToolCalls != 1 {
 			problems = append(problems, fmt.Errorf("expected exactly one successful actual call, attempted=%d successful=%d", outcome.result.ToolCallsExecuted, outcome.result.SuccessfulToolCalls))
 		}
+		path, err := filepath.Rel(f.root, plan.Call.Input["path"].(string))
+		path = filepath.ToSlash(path)
+		if err != nil || outcome.result.WriteToolEffects != 1 || !reflect.DeepEqual(outcome.result.WrittenPaths, []string{path}) {
+			problems = append(problems, fmt.Errorf("generated write was not attributed to its turn: writes=%d paths=%v", outcome.result.WriteToolEffects, outcome.result.WrittenPaths))
+		}
+		receipts := outcome.result.ToolReceipts
+		if len(receipts) != 1 || receipts[0].Tool != plan.Call.Name || !receipts[0].Validation.State.Affirmative() ||
+			!reflect.DeepEqual(receipts[0].ChangedPaths(), []string{path}) {
+			problems = append(problems, fmt.Errorf("generated write effect receipt is missing or differs: %+v", receipts))
+		}
 	}
 	contents, err := os.ReadFile(plan.Call.Input["path"].(string))
 	if err != nil || string(contents) != plan.Call.Input["content"].(string) {
@@ -1065,6 +1075,9 @@ func TestE2E_ProductionGeneratedPipeline_DisconnectedWitnessControls(t *testing.
 			t.Fatalf("missing effect did not falsify the positive witness: %v", err)
 		}
 		f.assertNoEffect(plan)
+		if outcome.result != nil && (outcome.result.WriteToolEffects != 0 || len(outcome.result.ToolReceipts) != 0) {
+			t.Fatalf("output claim was recorded as a write: %+v", outcome.result.ToolReceipts)
+		}
 		f.assertFailedLearning(plan)
 		f.assertReleased(plan)
 		f.assertBaseline()
