@@ -135,3 +135,46 @@ func TestSQLLargeValidSourcesRemainComplete(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLLineCommentsMatchSQLiteAcrossBareCR(t *testing.T) {
+	const source = "CREATE TABLE initial (v TEXT DEFAULT '--\rquoted');\r\n" +
+		"-- comment\rCREATE TABLE phantom (v INTEGER);\r" +
+		"CREATE VIEW hidden AS SELECT 1 AS v;\r\n" +
+		"CREATE TABLE real_table (v INTEGER);\r-- comment at EOF\r" +
+		"CREATE INDEX phantom_index ON real_table(v);"
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	var names string
+	if err := db.QueryRowContext(t.Context(), "SELECT group_concat(name, ',') FROM (SELECT name FROM sqlite_schema ORDER BY name)").Scan(&names); err != nil {
+		t.Fatal(err)
+	}
+	f, ok := ParseRootForStructure("schema.sql", "", "", source)
+	if !ok || !f.Parsed || f.Source != Normalize(source) || len(f.Elements) != 2 {
+		t.Fatalf("SQLite catalog %s, model %+v", names, f)
+	}
+	if want := f.Elements[0].Name + "," + f.Elements[1].Name; names != want {
+		t.Fatalf("SQLite catalog %q differs from model %q", names, want)
+	}
+	if e := f.Element("real_table"); e == nil || e.StartLine != 6 || f.Text(e) != "CREATE TABLE real_table (v INTEGER);" {
+		t.Fatalf("display line and span changed: %+v", e)
+	}
+	reformatted := strings.Replace(source, "CREATE TABLE phantom", "CREATE TABLE phantom_with_other_name", 1)
+	if Fingerprint(LangSQL, source) != Fingerprint(LangSQL, reformatted) {
+		t.Fatal("changing hidden comment text changed the structural source fingerprint")
+	}
+}
+
+func TestSQLDiagnosticsAfterBareCRLineCommentUseDisplayCoordinates(t *testing.T) {
+	const source = "-- hidden\rCREATE TABLE phantom (v INTEGER);\r\nCREATE TABLE [unsupported] (v INTEGER);"
+	f, ok := Parse("schema.sql", source)
+	if !ok || f.Parsed || len(f.Elements) != 0 || len(f.Errors) != 1 || f.Errors[0].Line != 3 {
+		t.Fatalf("diagnostic does not use display coordinates: %+v", f)
+	}
+}

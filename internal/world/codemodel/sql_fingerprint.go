@@ -131,25 +131,15 @@ func sqlToken(text string) (size int, layout bool) {
 		}
 		return i, true
 	case strings.HasPrefix(text, "--"):
-		end := strings.IndexByte(text, '\n')
-		if end < 0 {
-			end = len(text)
-		}
-		// SQLite comments stop at LF. A lone CR can split the normalized
-		// parser's comment into multiple lines, so keep that source exact.
-		comment := text[:end]
-		if end < len(text) {
-			comment = strings.TrimSuffix(comment, "\r")
-		}
-		if strings.ContainsRune(comment, '\r') {
-			return 0, false
-		}
-		return end, true
+		return sqlLineCommentSize(text), true
 	case strings.HasPrefix(text, "/*"):
 		if i := strings.Index(text[2:], "*/"); i >= 0 {
 			return i + 4, true
 		}
-		return 0, false
+		if len(text) > 2 {
+			return len(text), true
+		}
+		return 1, false
 	case c == '"' || c == '\'' || c == '`':
 		return sqlQuotedSize(text, c), false
 	case c == '[':
@@ -162,6 +152,14 @@ func sqlToken(text string) (size int, layout bool) {
 			return i + 3, false
 		}
 		return 0, false
+	case c == '?':
+		i := 1
+		for i < len(text) && sqlDigit(text[i]) {
+			i++
+		}
+		return i, false
+	case c == ':' || c == '@' || c == '$' || c == '#':
+		return sqlNamedParameterSize(text), false
 	case sqlDigit(c) || c == '.' && len(text) > 1 && sqlDigit(text[1]):
 		return sqlNumberSize(text), false
 	case sqlIdent(c):
@@ -176,6 +174,39 @@ func sqlToken(text string) (size int, layout bool) {
 		return 1, false
 	}
 	return 0, false
+}
+
+func sqlLineCommentSize(text string) int {
+	if end := strings.IndexByte(text, '\n'); end >= 0 {
+		return end + 1
+	}
+	return len(text)
+}
+
+func sqlNamedParameterSize(text string) int {
+	i := 1
+	hasName := false
+	for i < len(text) {
+		switch {
+		case sqlIdent(text[i]):
+			hasName = true
+			i++
+		case strings.HasPrefix(text[i:], "::"):
+			i += 2
+		case hasName && text[i] == '(':
+			i++
+			for i < len(text) && text[i] != ')' && !sqlSpace(text[i]) {
+				i++
+			}
+			if i < len(text) && text[i] == ')' {
+				return i + 1
+			}
+			return i
+		default:
+			return i
+		}
+	}
+	return i
 }
 
 func sqlQuotedSize(text string, delimiter byte) int {

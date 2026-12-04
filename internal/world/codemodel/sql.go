@@ -25,7 +25,7 @@ func parseSQL(path, source string, structure bool) *File {
 	parser := sitter.NewParser()
 	defer parser.Close()
 	parser.SetLanguage(sql.GetLanguage())
-	bytes := []byte(file.Source)
+	bytes := sqlProjectionSource(source, file.Source)
 	tree, err := parser.ParseCtx(context.Background(), nil, bytes)
 	if err != nil || tree == nil {
 		sqlDiagnostic(file, 1, 1, "SQL grammar could not parse input")
@@ -77,8 +77,7 @@ func (s *compiledScan) sqlStatement(statement, invalid *sitter.Node, end uint32)
 			}
 			invalid = child
 		}
-		p := invalid.StartPoint()
-		sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "unrecognized or unsupported SQL syntax")
+		sqlNodeDiagnostic(s.file, invalid, "unrecognized or unsupported SQL syntax")
 		return
 	}
 	if statement.Type() != "statement" || statement.NamedChildCount() != 1 {
@@ -108,14 +107,12 @@ func (s *compiledScan) sqlStatement(statement, invalid *sitter.Node, end uint32)
 	default:
 		s.sqlKeepLayout(statement)
 		if sqlDirectChild(node, "keyword_create") != nil {
-			p := node.StartPoint()
-			sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "SQL CREATE form is outside the supported declaration subset")
+			sqlNodeDiagnostic(s.file, node, "SQL CREATE form is outside the supported declaration subset")
 		}
 		return
 	}
 	if !sqlIdentifier(decl.name, s.source) || decl.body == nil {
-		p := node.StartPoint()
-		sqlDiagnostic(s.file, int(p.Row)+1, int(p.Column)+1, "SQL declaration form is outside the supported named subset")
+		sqlNodeDiagnostic(s.file, node, "SQL declaration form is outside the supported named subset")
 		return
 	}
 	if s.file.sqlSource != nil {
@@ -232,6 +229,52 @@ func sqlErrorChild(n *sitter.Node) *sitter.Node {
 		}
 	}
 	return nil
+}
+
+// sqlProjectionSource keeps the display offsets while honoring SQLite's
+// LF-only terminator for double-dash comments. Bare CR stays a line break in
+// File.Source, and is whitespace inside the parser's matching comment.
+func sqlProjectionSource(raw, normalized string) []byte {
+	source := []byte(normalized)
+	if raw == normalized || !strings.Contains(raw, "--") || strings.Count(raw, "\r") == len(raw)-len(normalized) {
+		return source
+	}
+	removed := 0
+	for start := 0; start < len(raw); {
+		text := raw[start:]
+		size, _ := sqlToken(text)
+		if size == 0 {
+			c := text[0]
+			if c == '"' || c == '\'' || c == '`' || c == '[' {
+				break // Unterminated delimited token consumes the rest of the input.
+			}
+			size = 1
+		}
+		lineComment := strings.HasPrefix(text, "--")
+		token := text[:size]
+		for offset := 0; offset < len(token); {
+			cr := strings.IndexByte(token[offset:], '\r')
+			if cr < 0 {
+				break
+			}
+			offset += cr
+			rawOffset := start + offset
+			if rawOffset+1 < len(raw) && raw[rawOffset+1] == '\n' {
+				removed++
+			} else if lineComment {
+				source[rawOffset-removed] = ' '
+			}
+			offset++
+		}
+		start += size
+	}
+	return source
+}
+
+func sqlNodeDiagnostic(file *File, node *sitter.Node, message string) {
+	offset := int(node.StartByte())
+	line := file.LineOf(offset)
+	sqlDiagnostic(file, line, offset-file.LineStart(line)+1, message)
 }
 
 func sqlDiagnostic(file *File, line, column int, message string) {

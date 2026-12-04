@@ -46,3 +46,26 @@ func TestSQLDeclarationsThroughCodeDOMRegistry(t *testing.T) {
 		t.Fatal("same-size edit left stale SQL declarations")
 	}
 }
+
+func TestSQLBareCRInLineCommentThroughCodeDOMRegistry(t *testing.T) {
+	const path = "migrations/schema.sql"
+	const source = "-- audit comment\rCREATE TABLE phantom (id INTEGER);\r\n" +
+		"CREATE TABLE visible (id INTEGER);"
+	registry, _ := structWorkspace(t, map[string]string{path: source})
+	listing := run(t, registry, "get_elements", map[string]any{"path": path})
+	if strings.Contains(listing, "phantom") || !strings.Contains(listing, "visible") {
+		t.Fatalf("get_elements crossed a SQLite line comment:\n%s", listing)
+	}
+	element := run(t, registry, "get_element", map[string]any{"ref": path + ":visible"})
+	if !strings.Contains(element, "3  CREATE TABLE visible (id INTEGER);") {
+		t.Fatalf("get_element lost the normalized display line:\n%s", element)
+	}
+	found := run(t, registry, "find_symbol", map[string]any{"name": "phantom"})
+	if strings.Contains(found, path+":phantom") {
+		t.Fatalf("find_symbol indexed a declaration inside a SQLite line comment:\n%s", found)
+	}
+	found = run(t, registry, "find_symbol", map[string]any{"name": "visible"})
+	if !strings.Contains(found, path+":visible") {
+		t.Fatalf("find_symbol missed an active declaration:\n%s", found)
+	}
+}
