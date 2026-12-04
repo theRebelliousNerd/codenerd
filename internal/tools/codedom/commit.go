@@ -16,7 +16,7 @@ import (
 )
 
 // commitMu serializes every codedom commit: apply_edits, the element verbs,
-// create_file and repoint. The preflight (read, stage, validate) runs
+// create_file and repoint, plus raw search-and-replace edits. The preflight (read, stage, validate) runs
 // concurrently; the optimistic check, the writes and any rollback do not.
 var commitMu sync.Mutex
 
@@ -44,17 +44,17 @@ type plannedWrite struct {
 	mode   os.FileMode
 }
 
-// commitLineEdit publishes one line verb's candidate through commitFiles.
+// CommitExistingSource publishes one existing-file edit through commitFiles.
 //
-// A line verb reads the whole file, checks the caller's precondition, and
-// builds a whole-file candidate from that read. Writing the candidate straight
+// These verbs read the whole file, check the caller's precondition, and
+// build a whole-file candidate from that read. Writing the candidate straight
 // to disk would overwrite anything another codedom writer committed after the
 // read, including a change to a different declaration, since the candidate
 // carries the old copy of the rest of the file. Under commitMu the bytes the
 // verb read are re-checked before the write, so an interleaved codedom commit
 // is a refusal to re-read, not a silent overwrite. Writers outside codedom are
 // not serialized by commitMu; for them the check narrows the window.
-func commitLineEdit(ctx context.Context, abs string, before []byte, output string) error {
+func CommitExistingSource(ctx context.Context, abs string, before []byte, output string) error {
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(abs); err == nil {
 		mode = info.Mode().Perm()

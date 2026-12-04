@@ -16,6 +16,7 @@ import (
 	"codenerd/internal/projectdoc"
 	"codenerd/internal/tactile"
 	"codenerd/internal/tools"
+	"codenerd/internal/tools/codedom"
 )
 
 // ReadFileTool returns a tool for reading file contents.
@@ -469,6 +470,9 @@ func EditFileTool() *tools.Tool {
 	}
 }
 
+// readEditFileSnapshot lets tests hold concurrent edits at the same snapshot.
+var readEditFileSnapshot = projectdoc.ReadFileForTool
+
 func executeEditFile(ctx context.Context, args map[string]any) (string, error) {
 	rawPath, _ := args["path"].(string)
 	if rawPath == "" {
@@ -509,7 +513,7 @@ func executeEditFile(ctx context.Context, args map[string]any) (string, error) {
 
 	logging.ToolsDebug("edit_file: path=%s, old_len=%d, new_len=%d", path, len(oldText), len(newText))
 
-	content, err := projectdoc.ReadFileForTool(path)
+	content, err := readEditFileSnapshot(path)
 	if err != nil {
 		return "", fmt.Errorf("failed to read file: %w", err)
 	}
@@ -570,12 +574,7 @@ func executeEditFile(ctx context.Context, args map[string]any) (string, error) {
 		return "", err
 	}
 
-	if err := atomicfile.WriteFilePreservingMode(path, []byte(newContent), 0o644); err != nil {
-		// An edit is a write and belongs in the durable record. read_file and
-		// write_file were instrumented; edit_file and delete_file were not,
-		// which left the two most forensically interesting mutations invisible
-		// to `nerd transparency`. Raised by codeNERD's own security review of
-		// this file.
+	if err := codedom.CommitExistingSource(ctx, path, content, newContent); err != nil {
 		logging.Audit().FileOp(logging.AuditFileWrite, path, 0, false, err.Error())
 		return "", fmt.Errorf("failed to write file: %w", err)
 	}
@@ -584,7 +583,6 @@ func executeEditFile(ctx context.Context, args map[string]any) (string, error) {
 	// function records that function and not its neighbours.
 	tools.RecordChangedSource(ctx, path, string(content), newContent)
 
-	logging.Audit().FileOp(logging.AuditFileWrite, path, int64(len(newContent)), true, "")
 	logging.Tools("edit_file completed: %s (%d replacements)", path, count)
 	result := fmt.Sprintf("Replaced %d occurrence(s) in %s", count, path)
 	if staleWarning != "" {

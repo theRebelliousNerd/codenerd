@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"codenerd/internal/observation/precondition"
 	"codenerd/internal/tools"
@@ -358,5 +359,65 @@ func TestRegistryReadPreconditionDistinguishesMissingAndUnreadableSource(t *test
 	}
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		t.Fatalf("refused edit replaced the unreadable object: %v", err)
+	}
+}
+
+func TestConcurrentRegistryEditsCannotPublishTheSameBeforeSnapshot(t *testing.T) {
+	root := resolvedTemp(t)
+	file := "labels.txt"
+	path := filepath.Join(root, file)
+	const initial = "first=red\nsecond=blue\n"
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := tools.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
+	reg.SetWorkspaceRoot(root)
+	read, err := reg.Execute(t.Context(), "read_file", map[string]any{"path": file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := preconditionFrom(t, read.Result)
+	originalReader := readEditFileSnapshot
+	t.Cleanup(func() { readEditFileSnapshot = originalReader })
+	snapshots, release := make(chan struct{}, 2), make(chan struct{})
+	readEditFileSnapshot = func(path string) ([]byte, error) {
+		data, err := originalReader(path)
+		snapshots <- struct{}{}
+		<-release
+		return data, err
+	}
+	outcomes := make(chan error, 2)
+	edit := func(old, new string) {
+		_, err := reg.Execute(t.Context(), "edit_file", map[string]any{
+			"path": file, "old_text": old, "new_text": new, precondition.Arg: handle,
+		})
+		outcomes <- err
+	}
+	go edit("red", "green")
+	go edit("blue", "cyan")
+	for range 2 {
+		select {
+		case <-snapshots:
+		case <-time.After(5 * time.Second):
+			close(release)
+			<-outcomes
+			<-outcomes
+			t.Fatal("concurrent edits did not reach the snapshot barrier")
+		}
+	}
+	close(release)
+	err1, err2 := <-outcomes, <-outcomes
+	if err1 == nil {
+		err1, err2 = err2, err1
+	}
+	if err2 != nil || err1 == nil || !strings.Contains(err1.Error(), "optimistic conflict") {
+		t.Fatalf("want one success and one stale commit refusal, got %v and %v", err1, err2)
+	}
+	winner, err := os.ReadFile(path)
+	if err != nil || (string(winner) != "first=green\nsecond=blue\n" && string(winner) != "first=red\nsecond=cyan\n") {
+		t.Fatalf("the losing plan changed the winner: %v, %q", err, winner)
 	}
 }

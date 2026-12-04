@@ -17,6 +17,7 @@ import (
 	"codenerd/internal/observation/precondition"
 	"codenerd/internal/tactile"
 	"codenerd/internal/tools"
+	"codenerd/internal/tools/codedom"
 	toolscore "codenerd/internal/tools/core"
 	"codenerd/internal/types"
 	"codenerd/internal/workspace"
@@ -322,6 +323,11 @@ func (v *VirtualStore) handleEditFile(ctx context.Context, req ActionRequest) (A
 		}, nil
 	}
 
+	warning, err := precondition.Enforce(req.Payload, path, data)
+	if err != nil {
+		return ActionResult{Success: false, Error: err.Error()}, nil
+	}
+
 	// Match in LF space so model-emitted multi-line text can target either LF
 	// or CRLF files. The splice below restores each line's own ending.
 	content := tactile.NormalizeLineEnding(string(data), "\n")
@@ -362,7 +368,7 @@ func (v *VirtualStore) handleEditFile(ctx context.Context, req ActionRequest) (A
 		}, nil
 	}
 
-	err = atomicfile.WriteFilePreservingMode(path, []byte(newFileContent), 0o644)
+	err = codedom.CommitExistingSource(ctx, path, data, newFileContent)
 	if err != nil {
 		logging.Get(logging.CategoryVirtualStore).Error("Failed to write edited file %s: %v", path, err)
 		return ActionResult{
@@ -378,9 +384,13 @@ func (v *VirtualStore) handleEditFile(ctx context.Context, req ActionRequest) (A
 	// written" (running_work_wrote, side_turns.mg) and the retrieval
 	// invalidation that reads file_written missed every edit.
 	newHash := sha256.Sum256([]byte(newFileContent))
+	output := fmt.Sprintf("Edited %s", path)
+	if warning != "" {
+		output += "\n" + warning
+	}
 	return ActionResult{
 		Success: true,
-		Output:  fmt.Sprintf("Edited %s", path),
+		Output:  output,
 		FactsToAdd: []Fact{
 			{Predicate: "file_edited", Args: []any{v.factPath(path)}},
 			{Predicate: "file_written", Args: []any{v.factPath(path), hex.EncodeToString(newHash[:]), req.SessionID, time.Now().Unix()}},

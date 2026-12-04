@@ -486,7 +486,10 @@ const (
 // up comparing the wrong thing — the same shape of defect as the containment
 // guard that protected file_ops and not codedom.
 func Enforce(args map[string]any, path string, current []byte) (string, error) {
-	raw, _ := args[Arg].(string)
+	raw, ok := args[Arg].(string)
+	if !ok && args[Arg] != nil {
+		return "", fmt.Errorf("%s must be the string handle reported by read_file", Arg)
+	}
 	handle := strings.TrimSpace(raw)
 	if handle == "" {
 		return "", nil

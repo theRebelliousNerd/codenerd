@@ -614,7 +614,7 @@ type lineEditPlan struct {
 // that edits with the line verbs leaves impacted_test and run_impacted_tests
 // empty.
 func publishLineEdit(ctx context.Context, verb, path string, content []byte, plan lineEditPlan, staleWarning string) (string, error) {
-	if err := commitLineEdit(ctx, path, content, plan.output); err != nil {
+	if err := CommitExistingSource(ctx, path, content, plan.output); err != nil {
 		return "", err
 	}
 	tools.RecordChangedSource(ctx, path, string(content), plan.output)
