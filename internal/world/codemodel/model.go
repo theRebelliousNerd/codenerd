@@ -294,6 +294,7 @@ type File struct {
 	Parsed bool
 
 	lineStarts              []int
+	javaMethodBodies        map[int]javaBodySpan
 	scriptTokens            []scriptTokenSpan
 	compiledSource          *compiledFingerprintSource
 	mangleFingerprintSource *mangleFingerprintSource
