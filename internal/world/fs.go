@@ -360,7 +360,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			compiled := fastDeclarationSource(path, info) && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
 			var compiledSource []byte
 			if compiled {
-				content, err := os.ReadFile(path)
+				content, err := readOpenAPIEvidence(path, os.ReadFile)
 				if err != nil {
 					recordFailure(path, err)
 					return

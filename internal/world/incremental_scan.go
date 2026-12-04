@@ -547,7 +547,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			var hash string
 			var err error
 			if compiled {
-				compiledSource, err = os.ReadFile(path)
+				compiledSource, err = readOpenAPIEvidence(path, os.ReadFile)
 				if err == nil {
 					hash = hashObservedBytes(compiledSource)
 				}

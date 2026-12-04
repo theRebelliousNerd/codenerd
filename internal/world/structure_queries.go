@@ -176,7 +176,7 @@ func (s *StructureIndex) FindText(ctx context.Context, text, in, path string) ([
 			if ctx.Err() != nil {
 				return
 			}
-			data, err := structReadFile(j.f.sourcePath)
+			data, err := readOpenAPIEvidence(j.f.sourcePath, structReadFile)
 			if err != nil {
 				deficitReasons[i] = "read failed: " + ioReason(err)
 				return
@@ -459,7 +459,7 @@ func (s *StructureIndex) usesOnce(ctx context.Context, ref string) (*StructSymbo
 		if err := ctx.Err(); err != nil {
 			return nil, nil, stats, nil, err
 		}
-		data, err := structReadFile(filepath.Join(root, filepath.FromSlash(c.canonical)))
+		data, err := readOpenAPIEvidence(filepath.Join(root, filepath.FromSlash(c.canonical)), structReadFile)
 		if err != nil {
 			stats.Deficits = append(stats.Deficits, StructDeficit{Path: c.canonical, Reason: "read failed: " + ioReason(err)})
 			continue

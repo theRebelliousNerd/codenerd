@@ -61,6 +61,8 @@ func versionedSymbolProjection(lang string) (int, string) {
 		return 1, "npm_manifest1|"
 	case codemodel.LangGraphQL:
 		return 1, "graphql1|"
+	case codemodel.LangOpenAPI:
+		return 1, "openapi1|"
 	}
 	if codemodel.IsDeclarationOnlyLang(lang) {
 		return compiledSymbolVersion, compiledSymbolStamp
@@ -90,10 +92,10 @@ func compiledWorldLanguage(path string) bool {
 }
 
 // fastDeclarationSource retains ordinary declaration scanning while gating the
-// filename-specific npm projection before its extra source read.
+// filename-specific declaration projections before their extra source read.
 func fastDeclarationSource(path string, info fs.FileInfo) bool {
-	if codemodel.LanguageOf(path) == codemodel.LangNPMManifest {
-		return info.Mode().IsRegular() && info.Size() <= codemodel.MaxNPMManifestBytes && !tools.IsSecretPath(path)
+	if limit := codemodel.NamedDeclarationByteLimit(codemodel.LanguageOf(path)); limit > 0 {
+		return info.Mode().IsRegular() && info.Size() <= limit && !tools.IsSecretPath(path)
 	}
 	return compiledWorldLanguage(path)
 }
@@ -103,7 +105,7 @@ func compiledSymbolID(canonical string, element *codemodel.Element) string {
 }
 
 func compiledFastFacts(canonical string, content []byte) []core.Fact {
-	if codemodel.LanguageOf(canonical) == codemodel.LangNPMManifest && tools.IsSecretPath(canonical) {
+	if codemodel.NamedDeclarationByteLimit(codemodel.LanguageOf(canonical)) > 0 && tools.IsSecretPath(canonical) {
 		return nil
 	}
 	model, ok := codemodel.Parse(canonical, string(content))
@@ -132,7 +134,7 @@ func compiledFastFacts(canonical string, content []byte) []core.Fact {
 }
 
 func compiledDeepFacts(canonical string, content []byte) []core.Fact {
-	if codemodel.LanguageOf(canonical) == codemodel.LangNPMManifest && tools.IsSecretPath(canonical) {
+	if codemodel.NamedDeclarationByteLimit(codemodel.LanguageOf(canonical)) > 0 && tools.IsSecretPath(canonical) {
 		return nil
 	}
 	model, ok := codemodel.Parse(canonical, string(content))
@@ -206,7 +208,7 @@ func staleNonGoDepths(db *store.LocalStore, root string, changed, deleted []stri
 			// these rows describe the observed bytes.
 			lang := codemodel.LanguageOf(canonical)
 			stamp, current := strings.CutPrefix(old.Fingerprint, deepProjectionStamp(lang))
-			if current && (lang != codemodel.LangNPMManifest || !tools.IsSecretPath(canonical)) {
+			if current && (codemodel.NamedDeclarationByteLimit(lang) == 0 || !tools.IsSecretPath(canonical)) {
 				if deep, ok := parseContentFingerprint(stamp); ok && deep.hash == hashes[canonical] {
 					continue
 				}

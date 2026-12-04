@@ -207,7 +207,7 @@ func FindSymbolTool() *tools.Tool {
 	return &tools.Tool{
 		Name:          "find_symbol",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral, tools.CategoryResearch},
-		Description: "Find named source elements in the workspace, including code declarations, JSX components, database schema objects, HTML tags, CSS rules, Vue blocks and npm manifest entries. Results include source file, line span, declaration kind, ref and revision. " +
+		Description: "Find named source elements in the workspace, including code declarations, JSX components, database schema objects, OpenAPI 3.0/3.1 operations and schemas, HTML tags, CSS rules, Vue blocks and npm manifest entries. Results include source file, line span, declaration kind, ref and revision. " +
 			"Ask for one or several names at once (name: \"A|B|C\"), a regular expression over the name (pattern), and narrow by kind and path. Use this instead of grep to locate code.",
 		Category: tools.CategoryCode,
 		Priority: 95,

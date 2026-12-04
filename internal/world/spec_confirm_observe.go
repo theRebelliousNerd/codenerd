@@ -107,7 +107,7 @@ func visitConfirmationFile(ctx context.Context, root, path string, entry fs.DirE
 		return visit(path, entry, nil)
 	}
 	if entry.Type()&fs.ModeSymlink != 0 {
-		if codemodel.LanguageOf(canonical) == codemodel.LangNPMManifest {
+		if codemodel.NamedDeclarationByteLimit(codemodel.LanguageOf(canonical)) > 0 {
 			return nil
 		}
 		resolved, err := tools.ResolveWorkspacePath(ctx, root, path)

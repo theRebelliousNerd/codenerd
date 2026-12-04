@@ -394,7 +394,7 @@ func (s *FileScope) loadFile(path string) error {
 	}
 
 	// Read file content first for validation
-	content, err := os.ReadFile(path)
+	content, err := readOpenAPIEvidence(path, os.ReadFile)
 	if err != nil {
 		logging.Get(logging.CategoryWorld).Error("File not found: %s - %v", path, err)
 		s.emitErrorFact("file_not_found", path, err.Error())
@@ -495,7 +495,7 @@ func (s *FileScope) safeParseFile(path string) (elements []CodeElement, err erro
 
 	// Try parser factory first for polyglot support
 	if s.parserFactory != nil && s.parserFactory.HasParser(path) {
-		content, readErr := os.ReadFile(path)
+		content, readErr := readOpenAPIEvidence(path, os.ReadFile)
 		if readErr != nil {
 			return nil, readErr
 		}

@@ -264,7 +264,7 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		}
 		fsPath := path
 		if info.Mode()&fs.ModeSymlink != 0 {
-			if codemodel.LanguageOf(name) == codemodel.LangNPMManifest {
+			if codemodel.NamedDeclarationByteLimit(codemodel.LanguageOf(name)) > 0 {
 				return nil
 			}
 			// WalkDir admits the link by its workspace path, but DirEntry.Info
@@ -298,6 +298,9 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 				return nil
 			}
 			fsPath, info = resolved, targetInfo
+		}
+		if codemodel.LanguageOf(canonical) == codemodel.LangOpenAPI && !openAPIFileAdmitted(info) {
+			return nil
 		}
 		var previous contentStamp
 		prev, exists := s.files[canonical]
@@ -343,7 +346,7 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 				}
 				c := stale[i]
 				out := &observations[i]
-				data, err := structRefreshReadFile(c.fsPath)
+				data, err := readOpenAPIEvidence(c.fsPath, structRefreshReadFile)
 				if err != nil {
 					out.err = err
 					continue

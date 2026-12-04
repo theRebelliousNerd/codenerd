@@ -235,7 +235,7 @@ func (s *Scanner) specCensus(ctx context.Context, root string) (*specCensus, err
 			return infoErr
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			if codemodel.LanguageOf(canonical) == codemodel.LangNPMManifest {
+			if codemodel.NamedDeclarationByteLimit(codemodel.LanguageOf(canonical)) > 0 {
 				return nil
 			}
 			resolved, resolveErr := tools.ResolveWorkspacePath(ctx, root, path)
@@ -260,6 +260,9 @@ func (s *Scanner) specCensus(ctx context.Context, root string) (*specCensus, err
 				return nil
 			}
 			source, info = resolved, targetInfo
+		}
+		if codemodel.LanguageOf(canonical) == codemodel.LangOpenAPI && !openAPIFileAdmitted(info) {
+			return nil
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("cannot observe spec source %s: not a regular file", canonical)

@@ -386,7 +386,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List source elements with their line spans, kinds, refs, revisions and signatures. Go, Mangle, Python, TypeScript/TSX and JavaScript/JSX support structural reads and edits. Markdown exposes sections, fences and tables. Java supports revision-bound method body replacement with replace_element body_only=true. The same mode replaces declaration-only blocks of qualified CSS rules. " +
-			"Read-only projections include declarations in C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, Bash, Lua, Scala, R and PowerShell, named SQL and GraphQL schema declarations, authored HTML tags, CSS at-rules, Vue component blocks, Svelte script, style and markup regions, Astro frontmatter and authored tags, and npm scripts and dependency entries in package.json. Pass a listed ref to get_element to inspect its source. A partial parse includes diagnostics.",
+			"Read-only projections include declarations in C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, Bash, Lua, Scala, R and PowerShell, named SQL and GraphQL schema declarations, OpenAPI 3.0/3.1 operations and schemas in openapi.yaml, openapi.yml and openapi.json, authored HTML tags, CSS at-rules, Vue component blocks, Svelte script, style and markup regions, Astro frontmatter and authored tags, and npm scripts and dependency entries in package.json. Pass a listed ref to get_element to inspect its source. A partial parse includes diagnostics.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
@@ -395,7 +395,7 @@ func GetElementsTool() *tools.Tool {
 			Required: []string{"path"},
 			Properties: map[string]tools.Property{
 				"path": {Type: "string", Description: "Workspace-relative file path"},
-				"kind": {Type: "string", Description: "Optional element kind as printed in the listing, e.g. function, component, section, table, html_element, css_rule, vue_script, svelte_element, astro_frontmatter, npm_dependency or syntax_error"},
+				"kind": {Type: "string", Description: "Optional element kind as printed in the listing, e.g. function, component, section, table, html_element, css_rule, vue_script, svelte_element, astro_frontmatter, openapi_operation, npm_dependency or syntax_error"},
 			},
 		},
 	}
@@ -422,13 +422,23 @@ func loadFile(ctx context.Context, rawPath string) (*loadedFile, error) {
 		return nil, fmt.Errorf("%s is a secret file (execution.secret_paths); its contents are never read", rel)
 	}
 	var data []byte
-	if codemodel.LanguageOf(rel) == codemodel.LangNPMManifest {
+	lang := codemodel.LanguageOf(rel)
+	if limit := codemodel.NamedDeclarationByteLimit(lang); limit > 0 {
+		if lang == codemodel.LangOpenAPI {
+			info, statErr := os.Stat(abs)
+			if statErr != nil {
+				return nil, statErr
+			}
+			if !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("OpenAPI evidence requires a regular file")
+			}
+		}
 		file, openErr := os.Open(abs)
 		if openErr != nil {
 			return nil, openErr
 		}
 		defer file.Close()
-		data, err = io.ReadAll(io.LimitReader(file, codemodel.MaxNPMManifestBytes+1))
+		data, err = io.ReadAll(io.LimitReader(file, limit+1))
 	} else {
 		data, err = projectdoc.ReadFileForTool(abs)
 	}
@@ -461,7 +471,7 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	if model.BuildConstraint != "" {
 		fmt.Fprintf(&sb, ", //go:build %s", model.BuildConstraint)
 	}
-	if model.Language != codemodel.LangNPMManifest || model.Source != "" {
+	if codemodel.NamedDeclarationByteLimit(model.Language) == 0 || model.Source != "" {
 		fmt.Fprintf(&sb, ", %d lines", model.LineCount())
 	}
 	if model.Language == codemodel.LangAstro && !model.Parsed {
@@ -510,6 +520,8 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 			label = "Svelte source"
 		case codemodel.LangVue:
 			label = "Vue block"
+		case codemodel.LangOpenAPI:
+			label = "OpenAPI declaration"
 		case codemodel.LangSQL:
 			label = "SQL declaration"
 		case codemodel.LangHTML:

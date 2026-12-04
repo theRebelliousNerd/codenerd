@@ -21,6 +21,7 @@ import (
 type ParserFactory struct {
 	mu                sync.RWMutex
 	npmManifest       CodeParser
+	openAPI           CodeParser
 	parsers           map[string]CodeParser // extension -> parser (e.g., ".go" -> GoCodeParser)
 	scopePathIdentity                       // For generating repo-anchored refs
 }
@@ -58,8 +59,15 @@ func (f *ParserFactory) GetParser(path string) CodeParser {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
-	if codemodel.LanguageOf(path) == codemodel.LangNPMManifest && f.npmManifest != nil {
-		return f.npmManifest
+	switch codemodel.LanguageOf(path) {
+	case codemodel.LangNPMManifest:
+		if f.npmManifest != nil {
+			return f.npmManifest
+		}
+	case codemodel.LangOpenAPI:
+		if f.openAPI != nil {
+			return f.openAPI
+		}
 	}
 	ext := filepath.Ext(path)
 	if parser := f.parsers[ext]; parser != nil {
@@ -158,6 +166,9 @@ func (f *ParserFactory) RegisteredLanguages() []string {
 	if f.npmManifest != nil {
 		langs = append(langs, f.npmManifest.Language())
 	}
+	if f.openAPI != nil {
+		langs = append(langs, f.openAPI.Language())
+	}
 	for _, parser := range f.parsers {
 		lang := parser.Language()
 		if !seen[lang] {
@@ -193,6 +204,7 @@ func normalizeExtension(ext string) string {
 func DefaultParserFactory(projectRoot string) *ParserFactory {
 	factory := NewParserFactory(projectRoot)
 	factory.npmManifest = &compiledScopeParser{scopePathIdentity: factory.scopePathIdentity, language: codemodel.LangNPMManifest}
+	factory.openAPI = &compiledScopeParser{scopePathIdentity: factory.scopePathIdentity, language: codemodel.LangOpenAPI}
 
 	// Register Go parser (always available)
 	factory.Register(NewGoCodeParser(projectRoot))

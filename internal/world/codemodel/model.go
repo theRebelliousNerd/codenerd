@@ -80,8 +80,10 @@ const (
 	// vanishing from every tool that could repair it.
 	KindSyntaxError Kind = "syntax_error"
 
-	KindNPMScript     Kind = "npm_script"
-	KindNPMDependency Kind = "npm_dependency"
+	KindOpenAPIOperation Kind = "openapi_operation"
+	KindOpenAPISchema    Kind = "openapi_schema"
+	KindNPMScript        Kind = "npm_script"
+	KindNPMDependency    Kind = "npm_dependency"
 )
 
 // Language names. LanguageOf names indexed source languages. Markdown is modelled
@@ -131,10 +133,23 @@ func IsScriptLang(lang string) bool {
 // but without general CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest, LangVue, LangSvelte, LangGraphQL, LangAstro:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest, LangOpenAPI, LangVue, LangSvelte, LangGraphQL, LangAstro:
 		return true
 	}
 	return false
+}
+
+// NamedDeclarationByteLimit returns the evidence limit for filename-scoped
+// declarations, or zero for languages without this separate source bound.
+func NamedDeclarationByteLimit(lang string) int64 {
+	switch lang {
+	case LangNPMManifest:
+		return MaxNPMManifestBytes
+	case LangOpenAPI:
+		return MaxOpenAPIBytes
+	default:
+		return 0
+	}
 }
 
 // IsScriptPath reports a file whose extension CodeDOM models as a script
@@ -327,7 +342,10 @@ type SyntaxError struct {
 // file with none. Markdown has an element model but is not a code language:
 // ask IsMarkdownPath, or Parse, which accepts it.
 func LanguageOf(path string) string {
-	if filepath.Base(path) == "package.json" {
+	switch filepath.Base(path) {
+	case "openapi.yaml", "openapi.yml", "openapi.json":
+		return LangOpenAPI
+	case "package.json":
 		return LangNPMManifest
 	}
 	ext := filepath.Ext(path)
@@ -425,6 +443,8 @@ func Parse(path, src string) (f *File, ok bool) {
 		return parseHTML(path, src, false), true
 	case LangNPMManifest:
 		return parseNPMManifest(path, src, false), true
+	case LangOpenAPI:
+		return parseOpenAPI(path, src, false), true
 	case LangVue:
 		return parseVue(path, src, false), true
 	case LangGraphQL:
@@ -484,6 +504,8 @@ func parseRoot(path, absPath, root, src string, structure bool, configReaders []
 		return parseHTML(path, src, structure), true
 	case LangNPMManifest:
 		return parseNPMManifest(path, src, structure), true
+	case LangOpenAPI:
+		return parseOpenAPI(path, src, structure), true
 	case LangVue:
 		return parseVue(path, src, structure), true
 	case LangGraphQL:

@@ -165,7 +165,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			}
 
 			lang := codemodel.LanguageOf(canonical)
-			if lang == codemodel.LangNPMManifest && (tools.IsSecretPath(canonical) || info.Size() > codemodel.MaxNPMManifestBytes) {
+			if limit := codemodel.NamedDeclarationByteLimit(lang); limit > 0 && (tools.IsSecretPath(canonical) || info.Size() > limit) {
 				if db != nil && (len(replay) != 0 || incompletePrior) {
 					queueCacheWrite(canonical, "", nil, replay, incompletePrior)
 				}
@@ -268,7 +268,12 @@ func readDeepSource(path string, initial os.FileInfo, stamp contentStamp) ([]byt
 		return nil, stamp, err
 	}
 	matchedReadID := !stamp.genOK || deepReadHandleMatches(f, stamp.readID)
-	source, err := readDeepBytes(f, opened.Size())
+	var source []byte
+	if codemodel.LanguageOf(path) == codemodel.LangOpenAPI {
+		source, err = readBoundedOpenAPI(f, opened)
+	} else {
+		source, err = readDeepBytes(f, opened.Size())
+	}
 	if err != nil {
 		return nil, stamp, err
 	}

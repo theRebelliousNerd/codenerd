@@ -24,7 +24,7 @@ func (*compiledScopeParser) EmitLanguageFacts([]CodeElement) []core.Fact {
 
 func (p *compiledScopeParser) Parse(path string, content []byte) ([]CodeElement, error) {
 	canonical := p.canonicalPath(path)
-	if p.language == codemodel.LangNPMManifest && tools.IsSecretPath(canonical) {
+	if codemodel.NamedDeclarationByteLimit(p.language) > 0 && tools.IsSecretPath(canonical) {
 		return nil, nil
 	}
 	model, ok := codemodel.Parse(canonical, string(content))

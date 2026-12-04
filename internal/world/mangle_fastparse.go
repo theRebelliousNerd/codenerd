@@ -29,7 +29,7 @@ const pythonRecoveryDeepProjectionStamp = "python-recovery1|"
 
 func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
 	lang := codemodel.LanguageOf(path)
-	if lang == codemodel.LangNPMManifest && (tools.IsSecretPath(path) || size > codemodel.MaxNPMManifestBytes) {
+	if limit := codemodel.NamedDeclarationByteLimit(lang); limit > 0 && (tools.IsSecretPath(path) || size > limit) {
 		return 0
 	}
 	tooLarge := s.config.MaxASTFileBytes > 0 && size > s.config.MaxASTFileBytes
