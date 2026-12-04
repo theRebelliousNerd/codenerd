@@ -49,22 +49,43 @@ type SymHit struct {
 // starts at one of the roots, which keeps `https://host/internal/x.go` and
 // `foo/internal/x.go` from reading as workspace paths.
 type Lexer struct {
-	pathRE *regexp.Regexp
+	pathRE     *regexp.Regexp
+	acceptPath func(string) bool
 }
 
 // NewLexer builds a lexer for paths that begin with one of roots (top-level
 // directories) and end in one of exts (without the dot).
 func NewLexer(roots, exts []string) *Lexer {
-	quote := func(in []string) string {
-		out := make([]string, len(in))
-		for i, s := range in {
-			out[i] = regexp.QuoteMeta(s)
-		}
-		return strings.Join(out, "|")
-	}
 	exts = slices.Clone(exts)
 	sort.SliceStable(exts, func(i, j int) bool { return len(exts[i]) > len(exts[j]) })
-	return &Lexer{pathRE: regexp.MustCompile(`(?:` + quote(roots) + `)/[A-Za-z0-9_./-]+\.(?:` + quote(exts) + `)`)}
+	return newPathLexer(roots, quoteAlternatives(exts), nil)
+}
+
+// NewFilteredPathLexer recognizes complete rooted paths with suffixes and
+// asks acceptPath whether the filename belongs to the caller's file model.
+// Path spelling and suffix case are passed through verbatim.
+func NewFilteredPathLexer(roots []string, acceptPath func(string) bool) *Lexer {
+	if len(roots) == 0 || acceptPath == nil {
+		return &Lexer{}
+	}
+	// Match the full final extension, even when it is unsupported, so an
+	// earlier extension inside a multi-dot filename cannot form a link.
+	return newPathLexer(roots, `[A-Za-z0-9_+-]+`, acceptPath)
+}
+
+func newPathLexer(roots []string, extension string, acceptPath func(string) bool) *Lexer {
+	return &Lexer{
+		pathRE:     regexp.MustCompile(`(?:` + quoteAlternatives(roots) + `)/[A-Za-z0-9_./-]+\.(?:` + extension + `)`),
+		acceptPath: acceptPath,
+	}
+}
+
+func quoteAlternatives(in []string) string {
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = regexp.QuoteMeta(s)
+	}
+	return strings.Join(out, "|")
 }
 
 var (
@@ -92,12 +113,18 @@ func newConnectorWords() map[string]bool {
 
 // Paths returns the path citations in line, in order.
 func (l *Lexer) Paths(line string) []PathHit {
+	if l.pathRE == nil {
+		return nil
+	}
 	var out []PathHit
 	for _, ix := range l.pathRE.FindAllStringIndex(line, -1) {
-		if !AcceptsPath(line, ix[0]) || continuesPath(line[ix[1]:]) || !validRel(line[ix[0]:ix[1]]) {
+		rel := line[ix[0]:ix[1]]
+		if !AcceptsPath(line, ix[0]) || l.continuesPath(line[ix[1]:]) || !validRel(rel) {
 			continue
 		}
-		rel := line[ix[0]:ix[1]]
+		if l.acceptPath != nil && !l.acceptPath(rel) {
+			continue
+		}
 		lines, hash, n := ParseSuffix(line[ix[1]:])
 		end := ix[1] + n
 		out = append(out, PathHit{
@@ -108,12 +135,16 @@ func (l *Lexer) Paths(line string) []PathHit {
 	return out
 }
 
-func continuesPath(rest string) bool {
+func (l *Lexer) continuesPath(rest string) bool {
 	if rest == "" {
 		return false
 	}
 	if rest[0] == '.' {
-		return len(rest) > 1 && isIdentCont(rest[1])
+		rest = rest[1:]
+		if l.acceptPath != nil {
+			rest = strings.TrimLeft(rest, ".")
+		}
+		return rest != "" && isIdentCont(rest[0])
 	}
 	return isIdentCont(rest[0]) || strings.ContainsRune("/\\+-", rune(rest[0]))
 }

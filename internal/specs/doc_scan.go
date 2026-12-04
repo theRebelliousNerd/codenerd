@@ -230,16 +230,12 @@ func splitCodePath(s string) (path, key string, ok bool) {
 	return "", "", false
 }
 
-// codeExts are the extensions of files whose elements a section may cite.
-var codeExts = []string{
-	"go", "mg", "dl", "mangle", "py", "pyi", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
-	"c", "C", "h", "H", "cc", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "cs", "java", "rs",
-}
-
 // CodeLexer is the path lexer for citing code: paths that start at one of the
-// workspace's top-level directories and end in a code file.
+// workspace's top-level directories and end in a modeled code file.
 func CodeLexer(roots []string) *docdecl.Lexer {
-	return docdecl.NewLexer(roots, codeExts)
+	return docdecl.NewFilteredPathLexer(roots, func(path string) bool {
+		return codemodel.LanguageOf(path) != ""
+	})
 }
 
 func (d *DocScan) cite(section, path, sym, raw string, explicit bool) {
