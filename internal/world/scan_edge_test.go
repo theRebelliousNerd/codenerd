@@ -353,6 +353,7 @@ func TestDetectLanguage_WhenExtendedExtensions_ShouldMatch(t *testing.T) {
 		expect string
 	}{
 		{".html", "page.html", "html"},
+		{".htm", "page.htm", "html"},
 		{".css", "styles.css", "css"},
 		{".toml", "config.toml", "toml"},
 		{".kt", "Main.kt", "kotlin"},
@@ -380,7 +381,6 @@ func TestDetectLanguage_WhenUnknownExtension_ShouldReturnUnknown(t *testing.T) {
 		ext  string
 		path string
 	}{
-		{".htm", "page.htm"},
 		{".dart", "main.dart"},
 		{".sol", "contract.sol"},
 		{".zig", "main.zig"},
