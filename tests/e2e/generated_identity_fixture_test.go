@@ -145,7 +145,7 @@ func TestGeneratedPipelineDistinctToolOverlap(t *testing.T) {
 	}
 	gate.open()
 	for index, plan := range plans {
-		requirePipelineTransportOutcomeWithWriteRefusal(t, f, plan, awaitPipeline(t, completions[index], "independent tool completion"))
+		requireUnverifiedPipelineWrite(t, f, plan, awaitPipeline(t, completions[index], "independent tool completion"))
 		f.assertReleased(plan)
 		awaitPipeline(t, gate.drained, "independent child drain")
 	}

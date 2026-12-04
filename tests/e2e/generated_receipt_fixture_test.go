@@ -4,6 +4,8 @@ package e2e_test
 
 import (
 	"context"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,12 +62,28 @@ func TestGeneratedPipelineReceiptAndAcceptanceBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertPipelineFailed(t, outcome)
-			if outcome.result == nil || outcome.result.WriteToolEffects != 0 || len(outcome.result.WrittenPaths) != 0 || len(outcome.result.ToolReceipts) != 0 || outcome.result.TurnOutcome == "/done" {
-				t.Fatalf("arbitrary generated execution was promoted to a recognized/accepted write: %+v", outcome.result)
+			if mode != "effect" {
+				assertPipelineFailed(t, outcome)
+				result := outcome.result
+				if result == nil || result.Acceptance != nil || result.TurnOutcome == "/done" {
+					t.Fatalf("failed process outcome was accepted: %+v", result)
+				}
+				if mode == "partial_failure" {
+					path, err := filepath.Rel(f.root, plan.Call.Input["path"].(string))
+					wanted := []string{filepath.ToSlash(path)}
+					if err != nil || result.WriteToolEffects != 1 || !slices.Equal(result.WrittenPaths, wanted) || len(result.ToolReceipts) != 1 {
+						t.Fatalf("partial effect lost: writes=%d paths=%v receipts=%v", result.WriteToolEffects, result.WrittenPaths, result.ToolReceipts)
+					}
+					r := result.ToolReceipts[0]
+					if r.Tool != plan.Call.Name || r.HandlerError == "" || r.Validation.State != types.ToolValidationRejected || !slices.Equal(r.ChangedPaths(), wanted) {
+						t.Fatalf("partial write lost its failure or target: %+v", r)
+					}
+				} else if result.WriteToolEffects != 0 || len(result.WrittenPaths) != 0 || len(result.ToolReceipts) != 0 {
+					t.Fatalf("process without a witnessed mutation reported a write: %+v", result)
+				}
 			}
 			if mode == "effect" {
-				requirePipelineTransportOutcomeWithWriteRefusal(t, f, plan, outcome)
+				requireUnverifiedPipelineWrite(t, f, plan, outcome)
 				if before == after {
 					t.Fatal("whole-workspace snapshot missed the real fixture effect")
 				}
@@ -107,7 +125,7 @@ func TestGeneratedPipelineReceiptAndAcceptanceBoundary(t *testing.T) {
 					t.Fatalf("caller lost exact process/feedback identity: %+v", receipt)
 				}
 				if mode == "effect" && (!receipt.ValidationCompleted || !receipt.ValidationPassed || receipt.Err() != nil) {
-					t.Fatalf("primitive receipt lost validation while task acceptance still refuses: %+v", receipt)
+					t.Fatalf("primitive receipt lost validation while the task remains unverified: %+v", receipt)
 				}
 				if mode == "missing_effect" && (!receipt.ValidationCompleted || receipt.ValidationPassed || receipt.ValidationError == nil) {
 					t.Fatalf("snapshot delta or prose replaced missing-target validation: %+v", receipt)
@@ -153,7 +171,7 @@ func TestGeneratedPipelineReceiptCallerIsolation(t *testing.T) {
 	gate.open()
 	for index, plan := range plans {
 		outcome := awaitPipeline(t, completions[index], "independent receipt owner completion")
-		requirePipelineTransportOutcomeWithWriteRefusal(t, f, plan, outcome)
+		requireUnverifiedPipelineWrite(t, f, plan, outcome)
 		provider, ok := any(outcome.result).(generatedReceiptResult)
 		if !ok {
 			t.Fatal("concurrent caller lost its typed generated receipt")

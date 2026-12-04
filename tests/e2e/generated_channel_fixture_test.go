@@ -104,32 +104,24 @@ func rebootPipelineChannelFixture(t *testing.T, f *pipelineFixture, client types
 	f.configure(cortex.SessionExecutor)
 }
 
-// The unchanged witness checks real effects and durable learning, then still
-// refuses acceptance for this unclassified write. Require that sole remaining
-// error; never erase it or present this as a verified task/pipeline success.
-func requirePipelineTransportWithWriteRefusal(t *testing.T, f *pipelineFixture, plan pipelinePlan) {
+// A verified literal write counts toward the turn. Transport, source readback
+// and persisted feedback alone cannot verify the task's acceptance criteria.
+func requireUnverifiedPipelineWrite(t *testing.T, f *pipelineFixture, plan pipelinePlan, outcome pipelineOutcome) {
 	t.Helper()
-	requirePipelineTransportOutcomeWithWriteRefusal(t, f, plan, f.run(plan))
-}
-
-func requirePipelineTransportOutcomeWithWriteRefusal(t *testing.T, f *pipelineFixture, plan pipelinePlan, outcome pipelineOutcome) {
-	t.Helper()
-	want := "hollow success blocked: write-oriented intent /create completed without a recognized write-mutation tool (tool_calls=1)"
-	if outcome.err == nil || outcome.result == nil || outcome.result.Error == nil || outcome.err.Error() != want || outcome.result.Error.Error() != want {
-		t.Fatalf("both result and returned error must retain write-acceptance refusal: returned=%v result=%+v", outcome.err, outcome.result)
+	if err := f.positiveWitness(plan, outcome); err != nil {
+		t.Fatal(err)
 	}
-	err := f.positiveWitness(plan, outcome)
-	if err == nil || err.Error() != want+"\n"+want {
-		t.Fatalf("expected actual execution/learning witnesses and the retained write-acceptance refusal, got: %v", err)
+	if outcome.result.Acceptance != nil || outcome.result.TurnOutcome != "/unverified" {
+		t.Fatalf("write was promoted without task verification: acceptance=%+v outcome=%v", outcome.result.Acceptance, outcome.result.TurnOutcome)
 	}
 }
 
 func TestGeneratedPipelineFixtureChannelContract(t *testing.T) {
-	t.Run("default_text_executes_but_keeps_write_acceptance_refusal", func(t *testing.T) {
+	t.Run("default_text_records_unverified_write", func(t *testing.T) {
 		f := newPipelineFixture(t, false)
 		plan := f.plan("channel-default", "default text-channel effect\n", "", "")
 		f.approve(plan)
-		requirePipelineTransportWithWriteRefusal(t, f, plan)
+		requireUnverifiedPipelineWrite(t, f, plan, f.run(plan))
 		f.model.mu.Lock()
 		envelopes, native := f.model.envelopes, f.model.native
 		f.model.mu.Unlock()
@@ -140,12 +132,12 @@ func TestGeneratedPipelineFixtureChannelContract(t *testing.T) {
 		f.assertBaseline()
 	})
 
-	t.Run("explicit_text_executes_on_unchanged_production", func(t *testing.T) {
+	t.Run("explicit_text_records_unverified_write", func(t *testing.T) {
 		f := newPipelineFixture(t, false)
 		rebootPipelineChannelFixture(t, f, &explicitPipelineTextModel{f.model})
 		plan := f.plan("channel-explicit", "explicit text-channel effect\n", "", "")
 		f.approve(plan)
-		requirePipelineTransportWithWriteRefusal(t, f, plan)
+		requireUnverifiedPipelineWrite(t, f, plan, f.run(plan))
 		f.assertTotals(1, 1, 1)
 	})
 
@@ -214,7 +206,7 @@ func TestGeneratedPipelineFixtureConcurrentTransport(t *testing.T) {
 		t.Fatalf("distinct concurrent process identities lost: %v", admitted)
 	}
 	for index, plan := range plans {
-		requirePipelineTransportOutcomeWithWriteRefusal(t, f, plan, awaitPipeline(t, completions[index], "concurrent channel result"))
+		requireUnverifiedPipelineWrite(t, f, plan, awaitPipeline(t, completions[index], "concurrent channel result"))
 		f.assertReleased(plan)
 	}
 	for range plans {
