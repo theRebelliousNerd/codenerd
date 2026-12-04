@@ -20,6 +20,7 @@ import (
 	"github.com/smacker/go-tree-sitter/ruby"
 	"github.com/smacker/go-tree-sitter/rust"
 	"github.com/smacker/go-tree-sitter/scala"
+	"github.com/smacker/go-tree-sitter/svelte"
 	"github.com/smacker/go-tree-sitter/swift"
 	lua "github.com/tree-sitter-grammars/tree-sitter-lua/bindings/go"
 	powershell "github.com/wharflab/tree-sitter-powershell/bindings/go"
@@ -79,6 +80,8 @@ func compiledGrammar(lang string) (*sitter.Language, compiledClassifier) {
 		return css.GetLanguage(), nil
 	case LangPowerShell:
 		return sitter.NewLanguage(powershell.Language()), powerShellDeclarations
+	case LangSvelte:
+		return svelte.GetLanguage(), svelteRegions
 	}
 	return nil, nil
 }

@@ -386,7 +386,7 @@ func GetElementsTool() *tools.Tool {
 		Name:          "get_elements",
 		AltCategories: []tools.ToolCategory{tools.CategoryReview, tools.CategoryGeneral},
 		Description: "List source elements with their line spans, kinds, refs, revisions and signatures. Go, Mangle, Python, TypeScript/TSX and JavaScript/JSX support structural reads and edits. Markdown exposes sections, fences and tables. Java supports revision-bound method body replacement with replace_element body_only=true. " +
-			"Read-only projections include declarations in C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, Bash, Lua, Scala, R and PowerShell, named SQL schema declarations, authored HTML tags, CSS rules and at-rules, Vue component blocks, and npm scripts and dependency entries in package.json. Pass a listed ref to get_element to inspect its source. A partial parse includes diagnostics.",
+			"Read-only projections include declarations in C, C++, C#, Rust, Ruby, PHP, Swift, Kotlin, Bash, Lua, Scala, R and PowerShell, named SQL schema declarations, authored HTML tags, CSS rules and at-rules, Vue component blocks, Svelte script, style and markup regions, and npm scripts and dependency entries in package.json. Pass a listed ref to get_element to inspect its source. A partial parse includes diagnostics.",
 		Category: tools.CategoryCode,
 		Priority: 80,
 		Effect:   tools.EffectRead,
@@ -395,7 +395,7 @@ func GetElementsTool() *tools.Tool {
 			Required: []string{"path"},
 			Properties: map[string]tools.Property{
 				"path": {Type: "string", Description: "Workspace-relative file path"},
-				"kind": {Type: "string", Description: "Optional element kind as printed in the listing, e.g. function, component, section, table, html_element, css_rule, vue_script, npm_dependency or syntax_error"},
+				"kind": {Type: "string", Description: "Optional element kind as printed in the listing, e.g. function, component, section, table, html_element, css_rule, vue_script, svelte_element, npm_dependency or syntax_error"},
 			},
 		},
 	}
@@ -497,6 +497,8 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	if !model.Parsed {
 		label := model.Language + " declaration"
 		switch model.Language {
+		case codemodel.LangSvelte:
+			label = "Svelte source"
 		case codemodel.LangVue:
 			label = "Vue block"
 		case codemodel.LangSQL:

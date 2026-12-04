@@ -113,6 +113,7 @@ const (
 	LangCSS        = "css"
 	LangHTML       = "html"
 	LangVue        = "vue"
+	LangSvelte     = "svelte"
 )
 
 // IsScriptLang reports a language whose element model comes from a
@@ -129,7 +130,7 @@ func IsScriptLang(lang string) bool {
 // but without general CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest, LangVue:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest, LangVue, LangSvelte:
 		return true
 	}
 	return false
@@ -379,6 +380,8 @@ func LanguageOf(path string) string {
 		return LangCSS
 	case ".html", ".htm":
 		return LangHTML
+	case ".svelte":
+		return LangSvelte
 	}
 	return ""
 }
@@ -407,7 +410,7 @@ func Parse(path, src string) (f *File, ok bool) {
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return ParseScript(path, src), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangSvelte:
 		return parseCompiled(path, src, false), true
 	case LangSQL:
 		return parseSQL(path, src, false), true
@@ -449,7 +452,7 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 		return ParseMangle(path, src), true
 	case LangPython, LangTypeScript, LangTSX, LangJavaScript:
 		return parseScriptAt(path, absPath, root, src, structure), true
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangSvelte:
 		return parseCompiled(path, src, structure), true
 	case LangSQL:
 		return parseSQL(path, src, structure), true
