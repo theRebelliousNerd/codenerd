@@ -111,6 +111,9 @@ func resolveTSImport(absFile, root, spec string) string {
 	lang := LanguageOf(absFile)
 	typed := lang == LangTypeScript || lang == LangTSX
 	if isRelativeSpec(spec) {
+		if filepath.Ext(spec) == "" && !implicitRelativeModuleCandidates(absFile, root) {
+			return ""
+		}
 		return resolveRelativeJS(dir, spec, typed)
 	}
 	cfg := loadNearestTSConfig(dir, root)
@@ -138,6 +141,52 @@ func resolveTSImport(absFile, root, spec string) string {
 		}
 	}
 	return ""
+}
+
+// implicitRelativeModuleCandidates gates extension and index probing where a
+// native ESM mode requires an explicit specifier. An explicit .mts/.mjs file
+// needs evidence for Bundler-style fallback; NodeNext rejects that fallback.
+func implicitRelativeModuleCandidates(absFile, root string) bool {
+	ext := strings.ToLower(filepath.Ext(absFile))
+	switch ext {
+	case ".mts", ".mjs", ".ts", ".tsx", ".js":
+	default:
+		return true
+	}
+	dir := filepath.Dir(absFile)
+	cfg := loadNearestTSConfig(dir, root)
+	mode := cfg.resolutionMode()
+	if mode == "bundler" {
+		return true
+	}
+	switch ext {
+	case ".mts", ".mjs":
+		return false
+	case ".js":
+		return nearestPackageAllowsImplicit(dir, root)
+	default:
+		if mode == "node16" || mode == "nodenext" {
+			return nearestPackageAllowsImplicit(dir, root)
+		}
+		return true
+	}
+}
+
+func nearestPackageAllowsImplicit(dir, root string) bool {
+	for current := dir; ; current = filepath.Dir(current) {
+		raw, err := os.ReadFile(filepath.Join(current, "package.json"))
+		if err == nil {
+			var doc struct{ Type string }
+			return json.Unmarshal(raw, &doc) == nil && (doc.Type == "" || doc.Type == "commonjs")
+		}
+		// Only an absent manifest lets a package inherit an outer scope.
+		if !os.IsNotExist(err) {
+			return false
+		}
+		if current == root || filepath.Dir(current) == current {
+			return true
+		}
+	}
 }
 
 func resolvedECMAScriptImport(absFile, root, spec string) string {
@@ -231,9 +280,25 @@ func typedModuleExtensions(ext string) []string {
 }
 
 type tsConfig struct {
-	path  string
-	base  string
-	paths map[string][]string
+	path, base         string
+	paths              map[string][]string
+	module, resolution string
+}
+
+func (c *tsConfig) resolutionMode() string {
+	if c == nil {
+		return ""
+	}
+	if c.resolution != "" {
+		return c.resolution
+	}
+	switch c.module {
+	case "node16", "node18", "node20":
+		return "node16"
+	case "nodenext":
+		return "nodenext"
+	}
+	return ""
 }
 
 func loadNearestTSConfig(dir, root string) *tsConfig {
@@ -288,6 +353,8 @@ func loadTSConfig(path string, seen map[string]bool) *tsConfig {
 			if p := loadTSConfig(parent, seen); p != nil {
 				cfg.base = p.base
 				cfg.paths = p.paths
+				cfg.module = p.module
+				cfg.resolution = p.resolution
 			}
 		}
 	}
@@ -295,6 +362,13 @@ func loadTSConfig(path string, seen map[string]bool) *tsConfig {
 	if raw, ok := doc["compilerOptions"]; ok {
 		_ = json.Unmarshal(raw, &opts)
 	}
+	for name, output := range map[string]*string{"module": &cfg.module, "moduleResolution": &cfg.resolution} {
+		var value string
+		if raw, ok := opts[name]; ok && json.Unmarshal(raw, &value) == nil {
+			*output = strings.ToLower(value)
+		}
+	}
+
 	if raw, ok := opts["baseUrl"]; ok {
 		var base string
 		if json.Unmarshal(raw, &base) == nil {

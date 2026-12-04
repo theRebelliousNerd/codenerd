@@ -117,3 +117,39 @@ func TestWarmModuleResolutionRefreshesUpdatedTypeScriptAliases(t *testing.T) {
 	require.NotContains(t, query("one.ts"), source)
 	require.Contains(t, query("two.ts"), source)
 }
+
+func TestExtensionlessESMCallersNeedBundlerResolutionEvidence(t *testing.T) {
+	const body = "export function load() { return 1; }"
+	const client = "import { load } from './feature';\nexport function read() { return load(); }"
+	reg, root := structWorkspace(t, map[string]string{
+		"package.json":            `{"type":"module"}`,
+		"tsconfig.json":           `{"compilerOptions":{"module":"NodeNext"}}`,
+		"feature/index.ts":        body,
+		"consumer.mts":            client,
+		"consumer.mjs":            client,
+		"module-package.ts":       client,
+		"module-package.js":       client,
+		"nested/feature/index.ts": body,
+		"nested/package.json":     `{"name":"commonjs-default"}`,
+		"nested/consumer.ts":      client,
+	})
+	callers := func(target string) string {
+		return run(t, reg, "callers_of", map[string]any{"symbol": target + ":load"})
+	}
+	strict := callers("feature/index.ts")
+	for _, name := range []string{"consumer.mts", "consumer.mjs", "module-package.ts", "module-package.js"} {
+		require.NotContains(t, strict, name)
+	}
+	require.Contains(t, callers("nested/feature/index.ts"), "nested/consumer.ts")
+
+	config := filepath.Join(root, "tsconfig.json")
+	require.NoError(t, os.Remove(config))
+	unknown := callers("feature/index.ts")
+	require.NotContains(t, unknown, "consumer.mts")
+	require.NotContains(t, unknown, "consumer.mjs")
+	require.NoError(t, os.WriteFile(config, []byte(`{"compilerOptions":{"moduleResolution":"Bundler"}}`), 0o600))
+	bundled := callers("feature/index.ts")
+	for _, name := range []string{"consumer.mts", "consumer.mjs", "module-package.ts", "module-package.js"} {
+		require.Contains(t, bundled, name)
+	}
+}
