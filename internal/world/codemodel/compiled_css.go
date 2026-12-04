@@ -86,6 +86,14 @@ func collectCSSRules(f *File, container *sitter.Node, owner string) {
 				StartLine: f.LineOf(start), EndLine: f.LineOf(end - 1),
 				Revision: Revision(f.Source[start:end]),
 			})
+			if f.Parsed {
+				if span, ok := cssDeclarationBlock(rule); ok {
+					if f.cssDeclarationBlocks == nil {
+						f.cssDeclarationBlocks = make(map[int]sourceBlockSpan)
+					}
+					f.cssDeclarationBlocks[start] = span
+				}
+			}
 		}
 		if rule.body != nil {
 			collectCSSRules(f, rule.body, key)
@@ -101,4 +109,31 @@ func cssChild(node *sitter.Node, kind string) *sitter.Node {
 		}
 	}
 	return nil
+}
+
+// cssDeclarationBlock proves the original delimiters and excludes constructs
+// that may own another rule, even when the tree parses them successfully.
+func cssDeclarationBlock(rule cssRule) (sourceBlockSpan, bool) {
+	block := rule.body
+	if block == nil || rule.node.Type() != "rule_set" || block.HasError() || block.EndByte() != rule.node.EndByte() {
+		return sourceBlockSpan{}, false
+	}
+	last := int(block.ChildCount()) - 1
+	if last < 1 {
+		return sourceBlockSpan{}, false
+	}
+	opening, closing := block.Child(0), block.Child(last)
+	if opening.Type() != "{" || closing.Type() != "}" || opening.IsMissing() || closing.IsMissing() ||
+		opening.StartByte() != block.StartByte() || opening.EndByte() != block.StartByte()+1 ||
+		closing.EndByte() != block.EndByte() || closing.StartByte()+1 != block.EndByte() {
+		return sourceBlockSpan{}, false
+	}
+	for i := 1; i < last; i++ {
+		switch block.Child(i).Type() {
+		case "declaration", "comment":
+		default:
+			return sourceBlockSpan{}, false
+		}
+	}
+	return sourceBlockSpan{start: int(block.StartByte()), end: int(block.EndByte())}, true
 }

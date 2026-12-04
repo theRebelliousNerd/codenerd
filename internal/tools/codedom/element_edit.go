@@ -91,7 +91,7 @@ func ReplaceElementTool() *tools.Tool {
 		Description: "Replace one whole element -- its doc comment included -- with new source (one or more declarations). " +
 			"Validated like edit_element; the answer carries the new text and rev. Also repairs a broken file: ref=syntax_error replaces the region that does not parse. " +
 			"A Markdown section is replaced whole, heading and nested sections included: source starts with the heading. Change only some of a section's text with edit_element. " +
-			"For Java, body_only replaces exactly one existing method block with an exact ref and current revision. Pass dry_run=true to preview.",
+			"For Java methods and qualified CSS rules, body_only replaces exactly one existing brace-delimited block with an exact ref and current revision. CSS blocks must contain only declarations and comments. Pass dry_run=true to preview.",
 		Category: tools.CategoryCode,
 		Priority: 84,
 		Effect:   tools.EffectWrite,
@@ -101,9 +101,9 @@ func ReplaceElementTool() *tools.Tool {
 			Properties: map[string]tools.Property{
 				"path":      pathProperty,
 				"ref":       refProperty,
-				"source":    {Type: "string", Description: "The complete new source of the element, doc comment included. In Java body_only mode, exactly one brace-delimited block"},
+				"source":    {Type: "string", Description: "The complete new source of the element, doc comment included. In body_only mode, exactly one brace-delimited block"},
 				"revision":  revisionProperty,
-				"body_only": {Type: "boolean", Description: "Replace only an existing Java method block. Requires its exact ref and revision"},
+				"body_only": {Type: "boolean", Description: "Replace an existing Java method block or a qualified CSS rule declaration block. Requires its exact ref and revision"},
 				"dry_run":   {Type: "boolean", Description: "Preview a body_only replacement without writing (default false)"},
 			},
 		},
@@ -583,7 +583,7 @@ func executeReplaceElementOnce(ctx context.Context, args map[string]any) (string
 		return "", fmt.Errorf("dry_run expected boolean, got %T", raw)
 	}
 	if bodyOnly {
-		return replaceJavaMethodBody(ctx, path, ref, source, rev, dryRun)
+		return replaceElementBody(ctx, path, ref, source, rev, dryRun)
 	}
 	if dryRun {
 		return "", fmt.Errorf("dry_run requires body_only")

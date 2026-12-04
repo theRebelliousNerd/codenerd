@@ -308,7 +308,8 @@ type File struct {
 	Parsed bool
 
 	lineStarts              []int
-	javaMethodBodies        map[int]javaBodySpan
+	javaMethodBodies        map[int]sourceBlockSpan
+	cssDeclarationBlocks    map[int]sourceBlockSpan
 	scriptTokens            []scriptTokenSpan
 	compiledSource          *compiledFingerprintSource
 	mangleFingerprintSource *mangleFingerprintSource

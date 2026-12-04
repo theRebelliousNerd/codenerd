@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// javaBodySpan stores grammar-owned block offsets in normalized source.
-type javaBodySpan struct {
+// sourceBlockSpan stores grammar-owned block offsets in normalized source.
+type sourceBlockSpan struct {
 	start, end int
 }
 
@@ -39,23 +39,23 @@ func (f *File) ReplaceJavaMethodBody(raw, key, block string) (string, *Outcome, 
 	if Normalize(raw) != f.Source {
 		return "", nil, fmt.Errorf("Java source does not match the parsed file")
 	}
-	start, end := rawJavaBodySpan(raw, span)
+	start, end := rawBlockSpan(raw, span)
 	data := raw[:start] + block + raw[end:]
 	nf := parseCompiled(f.Path, data, false)
 	if !nf.Parsed {
 		return "", nil, fmt.Errorf("replacement has Java syntax errors: %v", nf.Err)
 	}
 	replacement := nf.Element(key)
-	wantSpan := javaBodySpan{start: span.start, end: span.start + len(Normalize(block))}
+	wantSpan := sourceBlockSpan{start: span.start, end: span.start + len(Normalize(block))}
 	if replacement == nil || nf.javaMethodBodies[replacement.Start] != wantSpan {
 		return "", nil, fmt.Errorf("source must replace exactly one Java method block")
 	}
 	return data, &Outcome{File: nf, Touched: []*Element{replacement}}, nil
 }
 
-// rawJavaBodySpan maps normalized offsets back to raw bytes. Only CRLF pairs
+// rawBlockSpan maps normalized offsets back to raw bytes. Only CRLF pairs
 // change the offset; standalone CR bytes normalize without changing width.
-func rawJavaBodySpan(raw string, span javaBodySpan) (start, end int) {
+func rawBlockSpan(raw string, span sourceBlockSpan) (start, end int) {
 	if !strings.Contains(raw, "\r\n") {
 		return span.start, span.end
 	}

@@ -328,9 +328,9 @@ func (s *compiledScan) add(n *sitter.Node, d compiledDecl, name, key, owner stri
 	f := s.file
 	if f.Language == LangJava && n.Type() == "method_declaration" && d.body != nil && d.body.Type() == "block" {
 		if f.javaMethodBodies == nil {
-			f.javaMethodBodies = make(map[int]javaBodySpan)
+			f.javaMethodBodies = make(map[int]sourceBlockSpan)
 		}
-		f.javaMethodBodies[start] = javaBodySpan{start: int(d.body.StartByte()), end: int(d.body.EndByte())}
+		f.javaMethodBodies[start] = sourceBlockSpan{start: int(d.body.StartByte()), end: int(d.body.EndByte())}
 	}
 	f.Elements = append(f.Elements, Element{
 		Key: key, Name: name, Receiver: owner, Kind: d.kind,
