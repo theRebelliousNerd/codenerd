@@ -3,6 +3,8 @@ package codedom
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -419,7 +421,17 @@ func loadFile(ctx context.Context, rawPath string) (*loadedFile, error) {
 	if tools.IsSecretPath(rel) {
 		return nil, fmt.Errorf("%s is a secret file (execution.secret_paths); its contents are never read", rel)
 	}
-	data, err := projectdoc.ReadFileForTool(abs)
+	var data []byte
+	if codemodel.LanguageOf(rel) == codemodel.LangNPMManifest {
+		file, openErr := os.Open(abs)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer file.Close()
+		data, err = io.ReadAll(io.LimitReader(file, codemodel.MaxNPMManifestBytes+1))
+	} else {
+		data, err = projectdoc.ReadFileForTool(abs)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +461,9 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 	if model.BuildConstraint != "" {
 		fmt.Fprintf(&sb, ", //go:build %s", model.BuildConstraint)
 	}
-	fmt.Fprintf(&sb, ", %d lines", model.LineCount())
+	if model.Language != codemodel.LangNPMManifest || model.Source != "" {
+		fmt.Fprintf(&sb, ", %d lines", model.LineCount())
+	}
 	if model.Parsed {
 		sb.WriteString(", parses):\n")
 	} else {
@@ -486,7 +500,11 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 		case codemodel.LangPython:
 			label = "Python declaration"
 		}
-		fmt.Fprintf(&sb, "-- %d rows, partial %s evidence\n", len(rows), label)
+		if model.Language == codemodel.LangNPMManifest {
+			sb.WriteString("-- package manifest declarations unavailable\n")
+		} else {
+			fmt.Fprintf(&sb, "-- %d rows, partial %s evidence\n", len(rows), label)
+		}
 		sb.WriteString(lastGoodNote(ctx, lf.rel, model))
 		if !codemodel.IsDeclarationOnlyLang(model.Language) {
 			for i := range model.Elements {
@@ -497,6 +515,8 @@ func executeGetElements(ctx context.Context, args map[string]any) (string, error
 				}
 			}
 		}
+	} else if model.Language == codemodel.LangNPMManifest && len(rows) > 0 {
+		fmt.Fprintf(&sb, "-- %d written npm entries\n", len(rows))
 	} else if len(rows) > 0 {
 		fmt.Fprintf(&sb, "-- %d rows, complete\n", len(rows))
 	}

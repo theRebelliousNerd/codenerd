@@ -106,7 +106,7 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 	}
 
 	for _, p := range paths {
-		if !deepMappableExt(filepath.Ext(p)) {
+		if !IsDeepMappablePath(p) {
 			continue
 		}
 		canonical := types.CanonicalPath(root, p)
@@ -165,6 +165,12 @@ func ensureDeepFactsInRoot(ctx context.Context, root string, paths []string, db 
 			}
 
 			lang := codemodel.LanguageOf(canonical)
+			if lang == codemodel.LangNPMManifest && (tools.IsSecretPath(canonical) || info.Size() > codemodel.MaxNPMManifestBytes) {
+				if db != nil && (len(replay) != 0 || incompletePrior) {
+					queueCacheWrite(canonical, "", nil, replay, incompletePrior)
+				}
+				return
+			}
 			compiled := codemodel.IsDeclarationOnlyLang(lang)
 			projectionStamp := deepProjectionStamp(lang)
 			stampText, currentProjection := strings.CutPrefix(cachedFp, projectionStamp)

@@ -142,3 +142,18 @@ func TestPowerShellDeclarationModelRefusesStructuralEdits(t *testing.T) {
 		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
 	}
 }
+
+func TestNPMManifestRefusesStructuralEdits(t *testing.T) {
+	const source = `{"scripts":{"test":"original"}}`
+	ctx, path := writeElementFixture(t, "package.json", source)
+	_, err := executeReplaceElement(ctx, map[string]any{
+		"path": path, "ref": "scripts.test", "source": `"test":"replacement"`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "structural edits are unavailable for npm_manifest") {
+		t.Fatalf("expected read-only manifest declaration error, got %v", err)
+	}
+	file, err := loadFile(ctx, path)
+	if err != nil || string(file.data) != source {
+		t.Fatalf("rejected structural edit changed source: %v, %v", file, err)
+	}
+}

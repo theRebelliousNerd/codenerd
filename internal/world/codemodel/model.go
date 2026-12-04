@@ -75,9 +75,12 @@ const (
 	// region as an element, so it can be repaired structurally instead of
 	// vanishing from every tool that could repair it.
 	KindSyntaxError Kind = "syntax_error"
+
+	KindNPMScript     Kind = "npm_script"
+	KindNPMDependency Kind = "npm_dependency"
 )
 
-// Language names. LanguageOf names code languages only; Markdown is modelled
+// Language names. LanguageOf names indexed source languages. Markdown is modelled
 // (Parse accepts it, IsMarkdownPath names it) but is not a language the
 // structure index walks, imports from or resolves names in.
 const (
@@ -121,7 +124,7 @@ func IsScriptLang(lang string) bool {
 // but without general CodeDOM binding and structural-edit support.
 func IsDeclarationOnlyLang(lang string) bool {
 	switch lang {
-	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML:
+	case LangC, LangCPP, LangCSharp, LangJava, LangRust, LangRuby, LangPHP, LangSwift, LangKotlin, LangSQL, LangBash, LangLua, LangScala, LangR, LangPowerShell, LangCSS, LangHTML, LangNPMManifest:
 		return true
 	}
 	return false
@@ -310,10 +313,13 @@ type SyntaxError struct {
 	Msg          string
 }
 
-// LanguageOf returns the code language CodeDOM models path in, or "" for a
+// LanguageOf returns the indexed source language CodeDOM models path in, or "" for a
 // file with none. Markdown has an element model but is not a code language:
 // ask IsMarkdownPath, or Parse, which accepts it.
 func LanguageOf(path string) string {
+	if filepath.Base(path) == "package.json" {
+		return LangNPMManifest
+	}
 	ext := filepath.Ext(path)
 	if ext == ".C" || ext == ".H" {
 		return LangCPP
@@ -399,6 +405,8 @@ func Parse(path, src string) (f *File, ok bool) {
 		return parseSQL(path, src), true
 	case LangHTML:
 		return parseHTML(path, src, false), true
+	case LangNPMManifest:
+		return parseNPMManifest(path, src), true
 	}
 	return nil, false
 }
@@ -437,6 +445,8 @@ func parseRoot(path, absPath, root, src string, structure bool) (f *File, ok boo
 		return parseSQL(path, src), true
 	case LangHTML:
 		return parseHTML(path, src, structure), true
+	case LangNPMManifest:
+		return parseNPMManifest(path, src), true
 	}
 	return nil, false
 }

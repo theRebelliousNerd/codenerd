@@ -2,6 +2,7 @@ package world
 
 import (
 	"codenerd/internal/core"
+	"codenerd/internal/tools"
 	"codenerd/internal/world/codemodel"
 	"fmt"
 	"path/filepath"
@@ -27,6 +28,9 @@ const pythonRecoveryDeepProjectionStamp = "python-recovery1|"
 
 func (s *Scanner) fastSymbolProjectionVersion(path string, size int64) int {
 	lang := codemodel.LanguageOf(path)
+	if lang == codemodel.LangNPMManifest && (tools.IsSecretPath(path) || size > codemodel.MaxNPMManifestBytes) {
+		return 0
+	}
 	tooLarge := s.config.MaxASTFileBytes > 0 && size > s.config.MaxASTFileBytes
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".pyi":

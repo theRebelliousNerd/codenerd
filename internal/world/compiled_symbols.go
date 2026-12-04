@@ -3,11 +3,13 @@ package world
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"strconv"
 	"strings"
 
 	"codenerd/internal/core"
 	"codenerd/internal/store"
+	"codenerd/internal/tools"
 	"codenerd/internal/world/codemodel"
 )
 
@@ -55,6 +57,8 @@ func versionedSymbolProjection(lang string) (int, string) {
 		return powerShellSymbolVersion, powerShellSymbolStamp
 	case codemodel.LangHTML:
 		return htmlSymbolVersion, htmlSymbolStamp
+	case codemodel.LangNPMManifest:
+		return 1, "npm_manifest1|"
 	}
 	if codemodel.IsDeclarationOnlyLang(lang) {
 		return compiledSymbolVersion, compiledSymbolStamp
@@ -83,11 +87,23 @@ func compiledWorldLanguage(path string) bool {
 	return codemodel.IsDeclarationOnlyLang(codemodel.LanguageOf(path))
 }
 
+// fastDeclarationSource retains ordinary declaration scanning while gating the
+// filename-specific npm projection before its extra source read.
+func fastDeclarationSource(path string, info fs.FileInfo) bool {
+	if codemodel.LanguageOf(path) == codemodel.LangNPMManifest {
+		return info.Mode().IsRegular() && info.Size() <= codemodel.MaxNPMManifestBytes && !tools.IsSecretPath(path)
+	}
+	return compiledWorldLanguage(path)
+}
+
 func compiledSymbolID(canonical string, element *codemodel.Element) string {
 	return canonical + ":" + element.Key
 }
 
 func compiledFastFacts(canonical string, content []byte) []core.Fact {
+	if codemodel.LanguageOf(canonical) == codemodel.LangNPMManifest && tools.IsSecretPath(canonical) {
+		return nil
+	}
 	model, ok := codemodel.Parse(canonical, string(content))
 	if !ok || model == nil {
 		return nil
@@ -114,6 +130,9 @@ func compiledFastFacts(canonical string, content []byte) []core.Fact {
 }
 
 func compiledDeepFacts(canonical string, content []byte) []core.Fact {
+	if codemodel.LanguageOf(canonical) == codemodel.LangNPMManifest && tools.IsSecretPath(canonical) {
+		return nil
+	}
 	model, ok := codemodel.Parse(canonical, string(content))
 	if !ok || model == nil {
 		return nil

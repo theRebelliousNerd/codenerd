@@ -34,7 +34,7 @@ import (
 
 // IsDeepMappablePath reports whether the Cartographer can map the file.
 func IsDeepMappablePath(path string) bool {
-	return deepMappableExt(filepath.Ext(path))
+	return compiledWorldLanguage(path) || deepMappableExt(filepath.Ext(path))
 }
 
 func deepMappableExt(ext string) bool {

@@ -20,6 +20,7 @@ import (
 //  4. Providing a unified interface for the rest of the system
 type ParserFactory struct {
 	mu                sync.RWMutex
+	npmManifest       CodeParser
 	parsers           map[string]CodeParser // extension -> parser (e.g., ".go" -> GoCodeParser)
 	scopePathIdentity                       // For generating repo-anchored refs
 }
@@ -57,6 +58,9 @@ func (f *ParserFactory) GetParser(path string) CodeParser {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 
+	if codemodel.LanguageOf(path) == codemodel.LangNPMManifest && f.npmManifest != nil {
+		return f.npmManifest
+	}
 	ext := filepath.Ext(path)
 	if parser := f.parsers[ext]; parser != nil {
 		return parser
@@ -151,6 +155,9 @@ func (f *ParserFactory) RegisteredLanguages() []string {
 
 	seen := make(map[string]bool)
 	var langs []string
+	if f.npmManifest != nil {
+		langs = append(langs, f.npmManifest.Language())
+	}
 	for _, parser := range f.parsers {
 		lang := parser.Language()
 		if !seen[lang] {
@@ -185,6 +192,7 @@ func normalizeExtension(ext string) string {
 // This is the recommended way to create a fully-functional factory.
 func DefaultParserFactory(projectRoot string) *ParserFactory {
 	factory := NewParserFactory(projectRoot)
+	factory.npmManifest = &compiledScopeParser{scopePathIdentity: factory.scopePathIdentity, language: codemodel.LangNPMManifest}
 
 	// Register Go parser (always available)
 	factory.Register(NewGoCodeParser(projectRoot))

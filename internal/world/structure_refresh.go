@@ -261,6 +261,9 @@ func (s *StructureIndex) refreshLocked(ctx context.Context) (StructureStats, err
 		}
 		fsPath := path
 		if info.Mode()&fs.ModeSymlink != 0 {
+			if codemodel.LanguageOf(name) == codemodel.LangNPMManifest {
+				return nil
+			}
 			// WalkDir admits the link by its workspace path, but DirEntry.Info
 			// reports link metadata while parsing follows the link. Resolve and
 			// gate the target before reading so the cache stamp describes the

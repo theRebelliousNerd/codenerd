@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"codenerd/internal/core"
+	"codenerd/internal/tools"
 	"codenerd/internal/world/codemodel"
 )
 
@@ -23,6 +24,9 @@ func (*compiledScopeParser) EmitLanguageFacts([]CodeElement) []core.Fact {
 
 func (p *compiledScopeParser) Parse(path string, content []byte) ([]CodeElement, error) {
 	canonical := p.canonicalPath(path)
+	if p.language == codemodel.LangNPMManifest && tools.IsSecretPath(canonical) {
+		return nil, nil
+	}
 	model, ok := codemodel.Parse(canonical, string(content))
 	if !ok || model == nil {
 		return nil, fmt.Errorf("unable to parse compiled declarations for %s", path)

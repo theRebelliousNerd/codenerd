@@ -356,8 +356,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			// "Hash-Thrashing" Fix: Use Cache
 			var hash string
 			var cacheHit bool
-			compiledLanguage := compiledWorldLanguage(path)
-			compiled := compiledLanguage && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
+			compiled := fastDeclarationSource(path, info) && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
 			var compiledSource []byte
 			if compiled {
 				content, err := os.ReadFile(path)

@@ -541,7 +541,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 				recordFailure(path, err)
 				return
 			}
-			compiled := compiledWorldLanguage(path) && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
+			compiled := fastDeclarationSource(path, info) && (s.config.MaxASTFileBytes <= 0 || info.Size() <= s.config.MaxASTFileBytes)
 			var compiledSource []byte
 			var hash string
 			var err error
