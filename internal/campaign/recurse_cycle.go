@@ -1419,13 +1419,18 @@ func (r *recurseRun) improve(ctx context.Context, v visitScope) error {
 		return nil
 	}
 	measurable := r.metrics(v.node, v.own, r.state)
-	angle, err := r.policy.improveAngle(v.node.ID, v.pass, measurable)
+	prerequisite := r.cfg.Mission != nil && len(r.cfg.Subsystems) > 0 && !slices.Contains(r.cfg.Subsystems, v.node.ID)
+	angle, err := r.policy.improveAngle(v.node.ID, v.pass, measurable, prerequisite)
 	if err != nil {
 		return err
 	}
 	if angle == "" {
-		r.logf("recurse: %s: no improvement this pass (its angle has nothing to measure here)", v.node.ID)
-		return r.journal.append(recurseRecord{Step: stepImproveSkipped, Pass: v.pass, Node: v.node.ID, Detail: "the pass's angle has no measurable metric on this node"})
+		reason := "the pass's angle has no measurable metric on this node"
+		if prerequisite {
+			reason = "dependency measured for a focused mission"
+		}
+		r.logf("recurse: %s: no improvement this pass (%s)", v.node.ID, reason)
+		return r.journal.append(recurseRecord{Step: stepImproveSkipped, Pass: v.pass, Node: v.node.ID, Detail: reason})
 	}
 	if !hasGateKind(v.own, gates.Test) && !hasApplicableWorkspaceTest(v.set.Gates, v.node.Languages) {
 		r.logf("recurse: %s: no improvement this pass (no runnable test gate can verify this node)", v.node.ID)

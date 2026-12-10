@@ -184,7 +184,7 @@ func TestRecursePolicy_ImprovementAngleRotatesByPass(t *testing.T) {
 	measurable := map[string]int{gates.MetricTests: 10, gates.MetricLines: 300}
 	var got []string
 	for pass := range 5 {
-		angle, err := p.improveAngle("store", pass, measurable)
+		angle, err := p.improveAngle("store", pass, measurable, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -195,8 +195,34 @@ func TestRecursePolicy_ImprovementAngleRotatesByPass(t *testing.T) {
 	}
 	// simplify needs the node's lines; a node where they cannot be measured
 	// gets no improvement step that pass.
-	if angle, err := p.improveAngle("store", 2, map[string]int{gates.MetricTests: 10}); err != nil || angle != "" {
+	if angle, err := p.improveAngle("store", 2, map[string]int{gates.MetricTests: 10}, false); err != nil || angle != "" {
 		t.Fatalf("simplify without a lines metric = %q, %v; want none", angle, err)
+	}
+}
+
+func TestRecurseFocusedMissionSkipsOnlyDiscretionaryDependencyWork(t *testing.T) {
+	t.Parallel()
+	p := newRecursePolicy(t)
+	metrics := map[string]int{gates.MetricTests: 10}
+	for _, probe := range []struct {
+		node         string
+		prerequisite bool
+		want         string
+	}{
+		{"dep", true, ""},
+		{"focus", false, "stabilize"},
+		{"dep", false, "stabilize"},
+	} {
+		got, err := p.improveAngle(probe.node, 0, metrics, probe.prerequisite)
+		if err != nil || got != probe.want {
+			t.Fatalf("angle for %+v = %q, %v", probe, got, err)
+		}
+		if err := p.visit(probe.node, []gates.Finding{finding("red", probe.node, gates.Test)}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := p.next(); err != nil || id != "red" {
+			t.Fatalf("red finding for %+v = %q, %v", probe, id, err)
+		}
 	}
 }
 
