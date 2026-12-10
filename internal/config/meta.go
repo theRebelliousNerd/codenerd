@@ -5,6 +5,23 @@ import (
 	"strings"
 )
 
+// validateMetaEffort checks the vocabulary and the limits of known Meta
+// models. The API determines capabilities for newly released model IDs.
+func validateMetaEffort(model, effort string) error {
+	switch effort {
+	case "", "minimal", "low", "medium", "high", "xhigh":
+		return nil
+	case "max":
+		model = strings.TrimSpace(model)
+		if strings.HasSuffix(model, "-contributor") || model == "muse-spark-1.1" || model == "muse-spark-1.2" {
+			return fmt.Errorf("%q supports reasoning_effort up to xhigh", model)
+		}
+		return nil
+	default:
+		return fmt.Errorf("Meta reasoning_effort must be minimal, low, medium, high, xhigh, or max")
+	}
+}
+
 // MetaProviderConfig is the Meta Model API (Muse) block.
 //
 // Web search is a Responses-API tool, billed per search, so whether a Meta

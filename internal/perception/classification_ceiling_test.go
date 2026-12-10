@@ -35,8 +35,8 @@ func TestEveryClassificationClientCarriesTheLabelCeiling(t *testing.T) {
 			// assumable fast tier; supplying one everywhere keeps the table
 			// uniform and exercises the branch rather than its early return.
 			client, err := newRawClassificationClientFromConfig(&ProviderConfig{
-				Provider: provider,
-				APIKey:   "test-key",
+				Provider:            provider,
+				APIKey:              "test-key",
 				ClassificationModel: testCompatModel(provider),
 			})
 			if err != nil {
