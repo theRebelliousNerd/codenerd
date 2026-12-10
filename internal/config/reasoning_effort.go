@@ -35,20 +35,26 @@ func DefaultClassificationReasoningEffort(provider string) string {
 	return "low"
 }
 
-// ValidateMetaEffort validates a reasoning_effort a Meta slot consumes. Muse
-// Spark rejects "none" and "max".
-func ValidateMetaEffort(effort string) error {
+// validateMetaEffort checks the vocabulary and the limits of known Meta
+// models. The API determines capabilities for newly released model IDs.
+func validateMetaEffort(model, effort string) error {
 	switch effort {
 	case "", "minimal", "low", "medium", "high", "xhigh":
 		return nil
+	case "max":
+		model = strings.TrimSpace(model)
+		if strings.HasSuffix(model, "-contributor") || model == "muse-spark-1.1" || model == "muse-spark-1.2" {
+			return fmt.Errorf("%q supports reasoning_effort up to xhigh", model)
+		}
+		return nil
 	default:
-		return fmt.Errorf("Meta reasoning_effort must be minimal, low, medium, high, or xhigh")
+		return fmt.Errorf("Meta reasoning_effort must be minimal, low, medium, high, xhigh, or max")
 	}
 }
 
 // ValidateReasoningEffort judges an effort against the provider and model it
-// will be sent to: the provider's vocabulary, and, when model is named, for
-// Anthropic whether the model accepts an effort at all
+// will be sent to: the provider's vocabulary and model-specific limits, such
+// as whether an Anthropic model accepts an effort at all
 // (AnthropicSupportsEffort) -- an effort written for a model that takes none
 // would never be sent, a setting that does nothing. Pass an empty model to
 // judge the vocabulary alone, as for an effort a slot inherits rather than
@@ -69,7 +75,7 @@ func ValidateReasoningEffort(provider, model, effort string) error {
 		}
 		return nil
 	case "meta":
-		return ValidateMetaEffort(effort)
+		return validateMetaEffort(model, effort)
 	case "openai":
 		return ValidateOpenAIEffort(model, effort)
 	default:

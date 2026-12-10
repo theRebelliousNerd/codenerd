@@ -7,7 +7,15 @@ verified-against: bb7bafac
 supersedes: []
 ---
 
-# 13 — Meta (Muse Spark) search grounding
+# 13 — Meta Muse client and search grounding
+
+## Model selection and reasoning
+
+Meta's text client sends the selected model ID for both standard and
+Contributor models. Explicit client configuration and per-request model
+overrides use the same identity on Chat Completions and Responses. Meta
+validates model availability and API access. The client checks reasoning
+effort against the effective model before sending a request.
 
 > Written to the `Docs/journeys/09-architecture-doc-standard.md` standard beside this package's
 > July-2026 files, which are not rewritten yet. It answers question 2 (what runs) for one

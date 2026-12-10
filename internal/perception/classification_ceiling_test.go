@@ -37,8 +37,6 @@ func TestEveryClassificationClientCarriesTheLabelCeiling(t *testing.T) {
 			client, err := newRawClassificationClientFromConfig(&ProviderConfig{
 				Provider: provider,
 				APIKey:   "test-key",
-				// A workspace names its classification model; for Meta that
-				// name has to be on the contributor tier or no client is built.
 				ClassificationModel: testCompatModel(provider),
 			})
 			if err != nil {

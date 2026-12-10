@@ -110,11 +110,15 @@ if classClient == nil {
 
 Subscription engines always return nil classification client (no tiering).
 
-For Meta API mode, `UserConfig.ReasoningEffort` is copied through
-`ProviderConfig` into both main and classification clients. Classification still
-sets `EnableThinking=false`, but a nonempty explicit Meta override takes
-precedence. Worker and planner slots carry their own overrides and preserve
-their endpoint/base-URL settings.
+For Meta API mode, `ProviderConfigFromUserConfig` passes separate main and
+classification efforts to their client factories. Worker and planner slots
+carry their own effort and preserve their endpoint settings. Request admission
+validates effort against the effective model, including context overrides.
+The Chat and Responses builders send the selected model ID for either tier.
+See `internal/perception/client_openai_compat.go:330`,
+`internal/perception/client_openai_compat.go:426`,
+`internal/perception/client_openai_compat.go:1060`, and
+`internal/perception/client_meta_responses.go:101`.
 
 ## Semantic classifier wiring contract
 

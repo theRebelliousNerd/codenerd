@@ -116,6 +116,14 @@ func TestCheck_ReasoningEfforts(t *testing.T) {
 		{name: "minimal main inherited by the Anthropic route", mutate: func(c *UserConfig) { c.ReasoningEffort = "minimal" },
 			path: "shard_profiles.reviewer.reasoning_effort"},
 		{name: "max on the Meta main slot", mutate: func(c *UserConfig) { c.ReasoningEffort = "max" }, path: "reasoning_effort"},
+		{name: "Ember at max in all slots", mutate: func(c *UserConfig) {
+			const model = "muse-ember-1.1"
+			c.Model, c.ClassificationModel = model, model
+			c.ReasoningEffort, c.ClassificationReasoningEffort = "max", "max"
+			c.Worker = &WorkerLLMConfig{Provider: "meta", Model: model, ReasoningEffort: "max"}
+			c.Planner = &PlannerLLMConfig{Provider: "meta", Model: model, ReasoningEffort: "max"}
+			c.ShardProfiles = nil
+		}},
 		{name: "a word no provider takes", mutate: func(c *UserConfig) { c.Worker.ReasoningEffort = "turbo" }, path: "worker.reasoning_effort"},
 		{name: "minimal on the Anthropic planner", mutate: func(c *UserConfig) { c.Planner.ReasoningEffort = "minimal" }, path: "planner.reasoning_effort"},
 		{name: "an effort for a model that takes none", mutate: func(c *UserConfig) {

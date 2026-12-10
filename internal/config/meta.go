@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// MetaProviderConfig is the Meta Model API (Muse Spark) block.
+// MetaProviderConfig is the Meta Model API (Muse) block.
 //
 // Web search is a Responses-API tool, billed per search, so whether a Meta
 // client grounds is a config fact rather than a decision a turn makes in Go.

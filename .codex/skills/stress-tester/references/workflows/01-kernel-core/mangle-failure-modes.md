@@ -24,7 +24,8 @@ This test validates the Mangle kernel's ability to detect and reject invalid cod
 
 ```bash
 # Build codeNERD
-$env:CGO_CFLAGS="-IC:/CodeProjects/codeNERD/sqlite_headers"; go build ./cmd/nerd
+$env:CGO_CFLAGS = "-I$((Resolve-Path ./sqlite_headers).Path)"
+go build -tags sqlite_vec -o nerd.exe ./cmd/nerd
 
 # Clear logs
 Remove-Item .nerd/logs/* -ErrorAction SilentlyContinue

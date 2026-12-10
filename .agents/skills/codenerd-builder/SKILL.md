@@ -14,8 +14,17 @@ Build the codeNERD high-assurance Logic-First CLI coding agent.
 **IMPORTANT: To enable sqlite-vec for vector DB support, use this build command:**
 
 ```powershell
-$env:CGO_CFLAGS="-IC:/CodeProjects/codeNERD/sqlite_headers"; go build ./cmd/nerd
+$env:CGO_CFLAGS = "-I$((Resolve-Path ./sqlite_headers).Path)"
+go build -tags sqlite_vec -o nerd.exe ./cmd/nerd
 ```
+
+## Meta Model API
+
+The Meta client uses the configured Muse model ID for both standard and
+Contributor models. To use Muse Ember 1.1 with maximum reasoning, set
+`muse-ember-1.1` and `max` for the main, classification, worker, and
+planner settings in `.nerd/config.json`. Contributor models accept up to
+`xhigh`. Run `./nerd.exe config check` to validate the workspace config.
 
 ## Integrated Skills Ecosystem
 

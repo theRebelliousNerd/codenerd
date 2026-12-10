@@ -119,6 +119,15 @@ where the model accepts one (`config.AnthropicSupportsEffort`; Meta always);
 the capability-hint mappings are gone. `nerd config full` writes the resolved
 values (`withResolvedDefaults`, `reasoning_effort.go:195`).
 
+Meta reasoning accepts `minimal` through `xhigh` and `max`. Muse Ember 1.0
+and 1.1, Wonder 1.0, and standard Spark 1.3 support `max`. Contributor models
+and standard Spark 1.1 and 1.2 have an `xhigh` ceiling. Meta validates
+capabilities for model IDs newer than the known catalog.
+
+| Gap | Requirement | Exit criterion | Status |
+|---|---|---|---|
+| GAP-CONFIG-META-MAX | Make Meta effort validation model-aware across all LLM slots. | A config with Ember 1.1 and `max` in all slots loads, and `max` with Contributor is rejected. | Verified by `TestCheck_ReasoningEfforts` (`internal/config/reasoning_effort_test.go:93`). |
+
 ## 9. Anthropic server web tools — as built 2026-10-27
 
 `anthropic.web_search`/`web_fetch` (off), `web_search_max_uses`/

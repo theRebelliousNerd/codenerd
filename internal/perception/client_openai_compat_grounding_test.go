@@ -506,13 +506,14 @@ func TestGroundedWebSearch_ModelFromContext(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestCompatClient(t, ProviderMeta, srv.URL)
-	ctx := types.WithModelName(context.Background(), "muse-spark-1.2")
+	const selected = "muse-ember-1.1"
+	ctx := types.WithModelName(context.Background(), selected)
 	_, err := c.GroundedWebSearch(ctx, "q")
 	if err != nil {
 		t.Fatalf("GroundedWebSearch: %v", err)
 	}
-	if gotModel != metaContributorModel {
-		t.Errorf("model = %q, want normalized %q", gotModel, metaContributorModel)
+	if gotModel != selected {
+		t.Errorf("model = %q, want %q", gotModel, selected)
 	}
 }
 

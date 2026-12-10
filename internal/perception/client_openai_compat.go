@@ -24,7 +24,7 @@ import (
 // Three vendors share this implementation:
 //
 //	dashscope — Alibaba Model Studio (Qwen), https://dashscope-intl.aliyuncs.com/compatible-mode/v1
-//	meta      — Meta Model API (Muse Spark), https://api.meta.ai/v1
+//	meta      — Meta Model API (Muse), https://api.meta.ai/v1
 //	moonshot  — Moonshot AI (Kimi),          https://api.moonshot.ai/v1
 //
 // They are NOT interchangeable at the field level, which is why this client
@@ -240,20 +240,11 @@ func NewOpenAICompatClient(cfg OpenAICompatConfig) (*OpenAICompatClient, error) 
 		cfg.MaxOutputTokens = defaultMaxOutputTokensFor(cfg.Vendor)
 	}
 	cfg.Model = strings.TrimSpace(cfg.Model)
-	// Meta serves two commercial tiers under names that differ by a suffix, and
-	// only the contributor tier is permitted here (see normalizeMetaModel). A
-	// configured model on the other tier is refused outright: there is no
-	// model to substitute that the workspace chose.
-	if cfg.Vendor == ProviderMeta && cfg.Model != "" && !isMetaContributorModel(cfg.Model) {
-		return nil, fmt.Errorf("meta model %q is not the contributor tier: set a \"-contributor\" model in .nerd/config.json", cfg.Model)
-	}
-
-	// Validate Meta reasoning_effort at construction, by the vocabulary the
-	// config check applies at load.
+	// Apply the same model-specific effort validation as config loading.
 	reasoningEffort := strings.TrimSpace(cfg.ReasoningEffort)
 	if reasoningEffort != "" {
 		if cfg.Vendor == ProviderMeta {
-			if err := config.ValidateMetaEffort(reasoningEffort); err != nil {
+			if err := config.ValidateReasoningEffort(string(cfg.Vendor), cfg.Model, reasoningEffort); err != nil {
 				return nil, fmt.Errorf("invalid reasoning_effort %q for provider %q: %w", cfg.ReasoningEffort, cfg.Vendor, err)
 			}
 		} else {
@@ -321,14 +312,14 @@ func NewOpenAICompatClient(cfg OpenAICompatConfig) (*OpenAICompatClient, error) 
 }
 
 // SetModel changes the model used for completions.
-// SetModel normalizes on the way in, so GetModel reports what will actually be
-// sent rather than what was asked for.
-func (c *OpenAICompatClient) SetModel(model string) { c.model = c.normalizeModel(model) }
-
-// isMetaContributorModel reports whether a Meta model name is on the
-// contributor tier.
-func isMetaContributorModel(model string) bool {
-	return strings.HasSuffix(strings.TrimSpace(model), "-contributor")
+func (c *OpenAICompatClient) SetModel(model string) {
+	if c.vendor == ProviderMeta {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return
+		}
+	}
+	c.model = model
 }
 
 // GetModel returns the current model.
@@ -338,63 +329,9 @@ func (c *OpenAICompatClient) GetModel() string { return c.model }
 // carried in the context over the client's configured default.
 func (c *OpenAICompatClient) ModelForContext(ctx context.Context) string {
 	if model, ok := types.ModelNameFromContext(ctx); ok && strings.TrimSpace(model) != "" {
-		return c.normalizeModel(strings.TrimSpace(model))
+		return strings.TrimSpace(model)
 	}
-	return c.normalizeModel(c.model)
-}
-
-// normalizeModel applies vendor-level model constraints to whatever the
-// config, the wizard, or a per-shard override asked for.
-func (c *OpenAICompatClient) normalizeModel(model string) string {
-	if c.vendor != ProviderMeta {
-		return model
-	}
-	return normalizeMetaModel(model, c.model)
-}
-
-// normalizeMetaModel forces every Meta request onto the contributor tier.
-//
-// Meta serves muse-spark under two names that differ only by suffix, and the
-// plain one is a different commercial tier — not a different default. Measured
-// on a single day: 482 completions went to "muse-spark-1.2" and zero to
-// "muse-spark-1.2-contributor", because six separate places in .nerd/config.json
-// (worker, four shard_profiles, default_shard) named the plain model and the
-// vendor default here agreed with them. Nothing failed, so nothing surfaced it
-// — the calls succeed on either name, which is exactly what makes this the kind
-// of mistake that runs for eleven million tokens before anyone notices.
-//
-// Normalizing here rather than at each config site is deliberate: this is the
-// single function every request's model flows through, so no config key, wizard
-// choice, per-shard profile, or CtxKeyModelName override can route Meta traffic
-// off the contributor tier. It warns rather than silently substituting, because
-// a config that says one thing while the client does another is its own defect.
-//
-// The model it falls back to is the one the workspace configured, never a name
-// written here (2026-09-21: no hardcoded models). A request for a model off the
-// contributor tier -- a shard profile naming another vendor's model, say --
-// runs on the configured contributor model with a warning. When the configured
-// model is not contributor-tier either there is nothing permitted to run, and
-// the empty name makes the request fail at the vendor rather than spend.
-func normalizeMetaModel(requested, configured string) string {
-	trimmed := strings.TrimSpace(requested)
-	if isMetaContributorModel(trimmed) {
-		return trimmed
-	}
-	fallback := strings.TrimSpace(configured)
-	if !isMetaContributorModel(fallback) {
-		if trimmed != "" {
-			logging.Get(logging.CategoryPerception).Error(
-				"[meta] model %q is not the contributor tier and no contributor model is configured; the request carries no model and will fail. Set a \"-contributor\" model in .nerd/config.json.",
-				trimmed)
-		}
-		return ""
-	}
-	if trimmed != "" {
-		logging.PerceptionWarn(
-			"[meta] model %q is not the contributor tier; using the configured %q instead. Update .nerd/config.json so the config matches what runs.",
-			trimmed, fallback)
-	}
-	return fallback
+	return c.model
 }
 
 // effortFor is the Meta reasoning effort a request is sent with: a shard
@@ -1111,12 +1048,6 @@ func (c *OpenAICompatClient) validateMetaTools(tools []ToolDefinition, messages 
 	return nil
 }
 
-// ModelIdentity reports the vendor and model this client serves, satisfying
-// types.ModelIdentifier. The vendor is the specific OpenAI-compatible provider
-// (dashscope, meta, moonshot, ...), not "openai", and the model is the
-// normalized one actually sent on the wire -- normalizeModel can rewrite it
-// (see normalizeMetaModel), so reading the config value here would pin atoms to
-// a model this client never calls.
 var _ types.InputWindowReporter = (*OpenAICompatClient)(nil)
 
 // InputWindowTokens implements types.InputWindowReporter: the slot's
@@ -1124,19 +1055,19 @@ var _ types.InputWindowReporter = (*OpenAICompatClient)(nil)
 func (c *OpenAICompatClient) InputWindowTokens() int { return c.maxInputTokens }
 
 // admit is what every request entry point checks before it builds or sends
-// anything: that a shard profile's effort riding the request is one the
-// vendor accepts (Meta: config.ValidateMetaEffort; other vendors send none),
-// and that the request fits the slot's input cap (admitInputWindow, measured
-// as the session executor measures it).
+// anything: that the effective Meta model accepts the request's effort and
+// that the request fits the slot's input cap.
 func (c *OpenAICompatClient) admit(ctx context.Context, system string, messages []types.Message, tools []ToolDefinition) error {
-	if effort, ok := types.ReasoningEffortFromContext(ctx); ok && c.vendor == ProviderMeta {
-		if err := config.ValidateMetaEffort(effort); err != nil {
-			return fmt.Errorf("shard profile reasoning_effort %q: %w", effort, err)
+	if c.vendor == ProviderMeta {
+		effort := c.effortFor(ctx)
+		if err := config.ValidateReasoningEffort(string(c.vendor), c.ModelForContext(ctx), effort); err != nil {
+			return fmt.Errorf("invalid reasoning_effort %q for provider %q: %w", effort, c.vendor, err)
 		}
 	}
 	return admitInputWindow(c.maxInputTokens, c.vendor, c.GetModel(), system, messages, tools, 0)
 }
 
+// ModelIdentity reports the specific vendor and configured model.
 func (c *OpenAICompatClient) ModelIdentity() (string, string) {
 	return string(c.vendor), c.model
 }

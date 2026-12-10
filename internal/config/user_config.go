@@ -46,7 +46,7 @@ type UserConfig struct {
 	// wire format at its own base URL, so all three share one client
 	// implementation (client_openai_compat.go) with thin per-vendor request hooks.
 	DashScopeAPIKey string `json:"dashscope_api_key,omitempty"` // Alibaba Model Studio (Qwen)
-	MetaAPIKey      string `json:"meta_api_key,omitempty"`      // Meta Model API (Muse Spark)
+	MetaAPIKey      string `json:"meta_api_key,omitempty"`      // Meta Model API (Muse)
 	MoonshotAPIKey  string `json:"moonshot_api_key,omitempty"`  // Moonshot AI (Kimi)
 
 	// BaseURL overrides the endpoint for Anthropic and OpenAI-compatible providers. Each known
