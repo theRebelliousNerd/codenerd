@@ -64,6 +64,7 @@ Decl recurse_ratchet_changed(Cycle, Changed) bound [/number, /name].
 Decl recurse_ratchet_forbidden(Cycle, Path) bound [/number, /string].
 Decl recurse_current_pass(Pass) bound [/number].
 Decl recurse_node_measures(Node, Metric) bound [/string, /name].
+Decl recurse_mission_prerequisite(Node) bound [/string].
 Decl recurse_improve(Cycle, Angle) bound [/number, /name].
 Decl recurse_metric(Cycle, Metric, Before, After) bound [/number, /name, /number, /number].
 Decl recurse_ratchet_tested(Cycle) bound [/number].
@@ -369,7 +370,8 @@ recurse_angle_metric(/extend, /tests, /up).
 recurse_improve_angle(Node, Angle) :-
     recurse_pass_angle(Angle),
     recurse_angle_metric(Angle, Metric, Direction),
-    recurse_node_measures(Node, Metric).
+    recurse_node_measures(Node, Metric),
+    !recurse_mission_prerequisite(Node).
 
 recurse_metric_moved(Cycle, Metric, /up) :-
     recurse_metric(Cycle, Metric, Before, After),

@@ -1,5 +1,19 @@
 # Mission-linked recurse
 
+## Focused mission visits
+
+A mission with explicit subsystem targets measures their dependency closure.
+Every dependency remains eligible for an observed gate failure. The kernel
+assigns discretionary improvement work only to explicitly selected nodes
+in that mission. GAP-CAMPAIGN-FOCUSED-MISSION closes when a clean prerequisite
+with a measurable improvement angle gets no such attempt, its failing test
+is still selectable, and the named node still receives its improvement angle.
+
+Implemented in `internal/campaign/recurse_cycle.go:1422` and
+`internal/core/defaults/policy/recurse.mg:370`. The shipped kernel and its
+per-visit refresh are exercised by
+`internal/campaign/recurse_policy_test.go:203`.
+
 ## Recurse command signal ownership
 
 The recurse CLI must retain a distinct cancelable operation owner beneath the

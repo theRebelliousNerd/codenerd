@@ -130,13 +130,16 @@ func (p *recursePolicy) nodeKept(node string, cycle int) error {
 
 // improveAngle returns the angle the kernel aims node's improvement step at
 // this pass, given the metrics measurable there, or "" when none applies.
-func (p *recursePolicy) improveAngle(node string, pass int, measurable map[string]int) (string, error) {
+func (p *recursePolicy) improveAngle(node string, pass int, measurable map[string]int, missionPrerequisite bool) (string, error) {
 	if err := p.k.RemoveFactsByPredicateSet(map[string]struct{}{
-		"recurse_current_pass": {}, "recurse_node_measures": {},
+		"recurse_current_pass": {}, "recurse_node_measures": {}, "recurse_mission_prerequisite": {},
 	}); err != nil {
 		return "", fmt.Errorf("recurse: clear improvement facts: %w", err)
 	}
 	facts := []core.Fact{{Predicate: "recurse_current_pass", Args: []interface{}{pass}}}
+	if missionPrerequisite {
+		facts = append(facts, core.Fact{Predicate: "recurse_mission_prerequisite", Args: []interface{}{node}})
+	}
 	for _, m := range sortedMetricNames(measurable) {
 		if strings.Contains(m, ":") {
 			continue
