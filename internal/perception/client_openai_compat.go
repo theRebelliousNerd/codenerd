@@ -349,6 +349,13 @@ func (c *OpenAICompatClient) effortFor(ctx context.Context) string {
 	return c.reasoningEffort
 }
 
+func (c *OpenAICompatClient) emptyRetryEffort(ctx context.Context) string {
+	if c.effortFor(ctx) == "max" {
+		return "max"
+	}
+	return "minimal"
+}
+
 // isTransientModelNotFound reports a 404 that claims the model does not exist
 // when it demonstrably does.
 //
@@ -705,13 +712,13 @@ func (c *OpenAICompatClient) CompleteWithSystem(ctx context.Context, systemPromp
 	// there, but completion tokens were billed and no content arrived -- the
 	// tokens went to thinking all the same. Measured 2026-09-17 21:20:
 	// finish_reason "stop", reasoning_chars 0, output_tokens 2177 and 2668,
-	// twice in a row, ~40 s, no recovery. The retry asks Meta for minimal
-	// reasoning instead of replaying the request that produced nothing.
+	// twice in a row, ~40 s, no recovery. Meta normally uses minimal
+	// reasoning for recovery. A max-effort request keeps its effort.
 	// A caller that accepts an empty reply (allowEmptyCompletion) is not owed a
 	// retry it will not use.
 	if out == "" && !allowEmptyCompletion(ctx) && ((c.enableThinking && msg.ReasoningContent != "") || c.metaBilledTokensForNothing(resp)) {
 		logging.PerceptionWarn(
-			"[%s] empty content (%d chars of reasoning, %d completion tokens); retrying once without reasoning",
+			"[%s] empty content (%d chars of reasoning, %d completion tokens); retrying once",
 			c.vendor, len(msg.ReasoningContent), resp.Usage.CompletionTokens)
 
 		retryBody := c.buildRequest(ctx, []OpenAIMessage{
@@ -722,12 +729,12 @@ func (c *OpenAICompatClient) CompleteWithSystem(ctx context.Context, systemPromp
 			retryBody.ResponseFormat = c.piggybackResponseFormat()
 		}
 		if c.vendor == ProviderMeta {
-			retryBody.ReasoningEffort = "minimal"
+			retryBody.ReasoningEffort = c.emptyRetryEffort(ctx)
 		}
 		if retryResp, retryErr := c.executeChat(ctx, retryBody, piggyback); retryErr == nil &&
 			len(retryResp.Choices) > 0 {
 			if retried := strings.TrimSpace(retryResp.Choices[0].Message.Content); retried != "" {
-				logging.PerceptionWarn("[%s] retry without thinking recovered %d chars", c.vendor, len(retried))
+				logging.PerceptionWarn("[%s] empty-completion retry recovered %d chars", c.vendor, len(retried))
 				return retried, nil
 			}
 		}

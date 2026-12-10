@@ -17,6 +17,15 @@ overrides use the same identity on Chat Completions and Responses. Meta
 validates model availability and API access. The client checks reasoning
 effort against the effective model before sending a request.
 
+An empty billed completion can trigger one recovery request. When the effective
+slot or shard effort is `max`, both attempts must send the same model and
+`max` effort. Exercise this on the Chat and Responses endpoints. Other effort
+levels retain the established minimal-effort recovery.
+
+The shared effort selection is in `internal/perception/client_openai_compat.go:352`.
+`internal/perception/client_openai_compat_meta_empty_test.go:17` checks each
+outbound HTTP body for both a slot and a shard override.
+
 > Written to the `Docs/journeys/09-architecture-doc-standard.md` standard beside this package's
 > July-2026 files, which are not rewritten yet. It answers question 2 (what runs) for one
 > capability. Written after the code (backwards, as the Repo Contract allows for work already in

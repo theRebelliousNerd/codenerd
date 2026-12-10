@@ -3,11 +3,74 @@ package perception
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+
+	"codenerd/internal/types"
 )
+
+// Check the provider-facing body for both attempts, including the model and
+// effort selected by a shard override.
+func TestMetaEmptyRetryPreservesEffectiveMax(t *testing.T) {
+	for _, surface := range []string{"/chat/completions", "/responses"} {
+		for _, source := range []string{"slot", "shard"} {
+			t.Run(surface+"/"+source, func(t *testing.T) {
+				const model = "muse-ember-1.1"
+				var calls atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body struct {
+						Model     string
+						Effort    string `json:"reasoning_effort"`
+						Reasoning struct{ Effort string }
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					effort := body.Effort
+					if surface == "/responses" {
+						effort = body.Reasoning.Effort
+					}
+					if r.URL.Path != surface || body.Model != model || effort != "max" {
+						t.Errorf("received %s model=%q effort=%q", r.URL.Path, body.Model, effort)
+					}
+					n := calls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					if surface == "/responses" {
+						if n == 1 {
+							io.WriteString(w, `{"status":"completed","output":[],"usage":{"output_tokens":10}}`)
+						} else {
+							io.WriteString(w, metaResponsesOK)
+						}
+					} else if n == 1 {
+						io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"completion_tokens":10}}`)
+					} else {
+						io.WriteString(w, metaChatOK)
+					}
+				}))
+				defer srv.Close()
+				cfg := DefaultOpenAICompatConfig(ProviderMeta, "test")
+				cfg.BaseURL, cfg.Model, cfg.ReasoningEffort = srv.URL, model, "max"
+				ctx := context.Background()
+				if source == "shard" {
+					cfg.Model, cfg.ReasoningEffort = metaContributorModel, "high"
+					ctx = types.WithReasoningEffort(types.WithModelName(ctx, model), "max")
+				}
+				c, err := NewOpenAICompatClient(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.SetEnableWebSearch(surface == "/responses")
+				out, err := c.Complete(ctx, "recover")
+				if err != nil || out == "" || calls.Load() != 2 {
+					t.Fatalf("received %q after %d calls: %v", out, calls.Load(), err)
+				}
+			})
+		}
+	}
+}
 
 // Meta returns no reasoning text on the chat surface, so a turn spent on
 // thinking looks like: content empty, finish_reason "stop", reasoning absent,

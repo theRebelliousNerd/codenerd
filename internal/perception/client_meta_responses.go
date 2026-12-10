@@ -353,9 +353,7 @@ func (c *OpenAICompatClient) responsesTerminalError(reply *responsesReply, metho
 }
 
 // postResponsesCompletion is one plain (no function tools) Responses call.
-// forceEffort replaces the request's reasoning effort; "minimal" is the
-// empty-completion retry, and it wins over a configured override the same
-// way the Chat path overwrites reasoning_effort for that retry.
+// forceEffort applies the same empty-completion recovery effort as Chat.
 func (c *OpenAICompatClient) postResponsesCompletion(ctx context.Context, systemPrompt, userPrompt string, forceEffort string) (string, *responsesReply, error) {
 	req := c.newResponsesRequest(ctx, responsesInputFromHistory(systemPrompt, []types.Message{{Role: "user", Text: userPrompt}}, responsesInputOptions{}))
 	if forceEffort != "" {
@@ -403,15 +401,16 @@ func (c *OpenAICompatClient) completeWithSystemGrounded(ctx context.Context, sys
 	// return a readable reasoning trace, so the token count is the signal.
 	// A zero-token empty body is a real empty answer and is not retried.
 	if out == "" && !allowEmptyCompletion(ctx) && billed > 0 {
+		effort := c.emptyRetryEffort(ctx)
 		logging.PerceptionWarn(
-			"[%s] empty content (0 chars of reasoning, %d completion tokens); retrying once with minimal reasoning",
-			c.vendor, billed)
-		retryText, retryReply, retryErr := c.postResponsesCompletion(ctx, systemPrompt, userPrompt, "minimal")
+			"[%s] empty content (0 chars of reasoning, %d completion tokens); retrying once with %s reasoning",
+			c.vendor, billed, effort)
+		retryText, retryReply, retryErr := c.postResponsesCompletion(ctx, systemPrompt, userPrompt, effort)
 		if retryErr == nil && c.responsesTerminalError(retryReply, "CompleteWithSystem") == nil {
 			if retried := strings.TrimSpace(retryText); retried != "" {
 				sources := responsesGroundingFromReply(retryReply).Sources
 				c.recordGroundingSources(sources)
-				logging.PerceptionWarn("[%s] retry with minimal reasoning recovered %d chars", c.vendor, len(retried))
+				logging.PerceptionWarn("[%s] empty-completion retry recovered %d chars", c.vendor, len(retried))
 				return retried, sources, nil
 			}
 		}
