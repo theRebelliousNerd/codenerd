@@ -200,7 +200,7 @@ func (m Model) Init() tea.Cmd {
 		m.waitForStatus(),        // Start status listener
 		m.tickMemory(),           // Start memory sampler
 		m.listenDelegatedProgress(),
-		performSystemBoot(m.Config, m.DisableSystemShards, m.apiKeyFlag, m.workspace, m.restoreSessionID()), // Start heavy system initialization
+		performSystemBoot(m.shutdownCtx, m.Config, m.DisableSystemShards, m.apiKeyFlag, m.workspace, m.restoreSessionID(), m.setBootProgress),
 	)
 }
 

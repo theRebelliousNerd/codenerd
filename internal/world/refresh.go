@@ -117,6 +117,7 @@ func (s *Scanner) Refresh(ctx context.Context, root string, db *store.LocalStore
 		s.refreshStats.DeltaScans++
 	}
 	s.pendingRefresh = &pendingRefresh{result: result, kernel: kernel}
+	opts.report("Applying workspace facts", 0, 0)
 	if err := s.finishPendingRefresh(ctx); err != nil {
 		// The pending result remains scanner-owned; callers receive no mutable
 		// delta to publish independently while its retry is outstanding.

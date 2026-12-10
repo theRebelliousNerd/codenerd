@@ -15,7 +15,7 @@ func BenchmarkSystemBoot(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		// Run boot command
-		cmd := performSystemBoot(cfg, nil, "", ws, "")
+		cmd := performSystemBoot(b.Context(), cfg, nil, "", ws, "", nil)
 		msg := cmd() // blocking execution
 
 		// Verify result

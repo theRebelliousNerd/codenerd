@@ -31,11 +31,10 @@ type WorldConfig struct {
 
 // DefaultWorldConfig returns defaults for world-model scanning.
 func DefaultWorldConfig() WorldConfig {
-	fast := max(min(runtime.NumCPU(), 20), 4)
-	deep := max(min(runtime.NumCPU(), 8), 2)
+	cpus := min(runtime.NumCPU(), runtime.GOMAXPROCS(0))
 	return WorldConfig{
-		FastWorkers: fast,
-		DeepWorkers: deep,
+		FastWorkers: min(cpus, 20),
+		DeepWorkers: min(cpus, 8),
 		IgnorePatterns: []string{
 			".git",
 			".nerd",

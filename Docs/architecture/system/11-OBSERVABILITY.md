@@ -37,7 +37,11 @@ JITExecutor wired in BootCortex
 Maintenance schedule started
 ```
 
-TUI adds its own `[boot]` step lines in `session_shared_boot.go` (outside this package) with elapsed seconds.
+Cold boot can report the active stage, completed runnable stages, and total
+runnable stages to an observer. The workspace refresh relays scanner
+observations during its stage. A failed or canceled stage does not advance
+the count. The observer shares the normal boot and rollback transaction.
+The production stage loop is at `internal/system/factory.go:2977`.
 
 ## 4. Metrics
 

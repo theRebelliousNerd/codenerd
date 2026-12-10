@@ -3,8 +3,11 @@ package system
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+
+	"codenerd/internal/world"
 )
 
 // Bootstrap is a resource transaction: a failing step must abort the boot
@@ -31,7 +34,10 @@ func TestBootSteps_FailingStep_AbortsAndNamesItself(t *testing.T) {
 			return nil
 		}},
 	}
-	cortex, err := bootCortexWithSteps(context.Background(), BootConfig{}, steps)
+	var progress []BootProgress
+	cortex, err := bootCortexWithSteps(context.Background(), BootConfig{
+		OnProgress: func(event BootProgress) { progress = append(progress, event) },
+	}, steps)
 	if cortex != nil {
 		t.Error("failed boot must return a nil Cortex, not a partial one")
 	}
@@ -47,18 +53,36 @@ func TestBootSteps_FailingStep_AbortsAndNamesItself(t *testing.T) {
 	if len(ran) != 2 || ran[0] != "first" || ran[1] != "failing" {
 		t.Errorf("ran steps = %v, want [first failing] (abort, skip nil-run)", ran)
 	}
+	want := []BootProgress{{Stage: "first", Total: 3}, {Stage: "failing", Completed: 1, Total: 3}}
+	if !slices.Equal(progress, want) {
+		t.Errorf("progress = %+v, want %+v", progress, want)
+	}
 }
 
 func TestBootSteps_AllSucceed_ReturnsCortex(t *testing.T) {
 	steps := []bootStep{
-		{name: "noop", run: func(bctx *bootContext) error { return nil }},
+		{name: "index", run: func(bctx *bootContext) error {
+			bctx.reportBootWork(world.ScanProgress{Phase: "Indexing", Completed: 1, Total: 5})
+			return nil
+		}},
 	}
-	cortex, err := bootCortexWithSteps(context.Background(), BootConfig{}, steps)
+	var progress []BootProgress
+	cortex, err := bootCortexWithSteps(context.Background(), BootConfig{
+		OnProgress: func(event BootProgress) { progress = append(progress, event) },
+	}, steps)
 	if err != nil {
 		t.Fatalf("clean boot: %v", err)
 	}
 	if cortex == nil {
 		t.Fatal("clean boot must return a Cortex")
+	}
+	want := []BootProgress{
+		{Stage: "index", Total: 1},
+		{Stage: "index", Total: 1, Work: world.ScanProgress{Phase: "Indexing", Completed: 1, Total: 5}},
+		{Completed: 1, Total: 1},
+	}
+	if !slices.Equal(progress, want) {
+		t.Errorf("progress = %+v, want %+v", progress, want)
 	}
 }
 

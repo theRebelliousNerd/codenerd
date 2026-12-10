@@ -14,6 +14,7 @@ import (
 	"codenerd/internal/logging"
 	"codenerd/internal/shards"
 	"codenerd/internal/transparency"
+	"codenerd/internal/world"
 
 	"codenerd/internal/sessionlog"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -1138,6 +1139,13 @@ func (m Model) handleScanCompleteMsg(msg scanCompleteMsg) (Model, tea.Cmd, bool)
 
 	// If this was the startup scan, unlock chat input now that we're green.
 	if startupScan {
+		if msg.err == nil {
+			progress := m.currentBootProgress()
+			progress.Completed = progress.Total
+			progress.Stage = ""
+			progress.Work = world.ScanProgress{}
+			m.setBootProgress(progress)
+		}
 		m.isBooting = false
 		// Boot has settled: from here on an operation's timings are the
 		// steady state's, which the optimize lane ranks (self_repair.mg).

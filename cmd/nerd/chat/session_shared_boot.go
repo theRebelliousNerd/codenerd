@@ -30,9 +30,9 @@ import (
 // performSystemBoot boots the system off the Update thread. A boot that
 // resumes a restart's session (sessionID set) also reads that session's
 // conversation here, so the boot handler only appends it (applyRestore).
-func performSystemBoot(cfg *config.UserConfig, disableSystemShards []string, apiKey, workspace, sessionID string) tea.Cmd {
+func performSystemBoot(ctx context.Context, cfg *config.UserConfig, disableSystemShards []string, apiKey, workspace, sessionID string, report func(nerdsystem.BootProgress)) tea.Cmd {
 	return func() tea.Msg {
-		msg := performSystemBootShared(cfg, disableSystemShards, apiKey, workspace, sessionID)
+		msg := performSystemBootShared(ctx, cfg, disableSystemShards, apiKey, workspace, sessionID, report)
 		if done, ok := msg.(bootCompleteMsg); ok && done.err == nil && sessionID != "" {
 			done.restored, done.restoredErr = session.LoadSessionHistory(workspace, sessionID)
 			return done
@@ -54,8 +54,29 @@ func sharedBootConfig(cfg *config.UserConfig, disableSystemShards []string, apiK
 	}
 }
 
-func performSystemBootShared(cfg *config.UserConfig, disableSystemShards []string, apiKey, workspace, sessionID string) tea.Msg {
+// The boot worker publishes immutable snapshots. The running spinner already
+// schedules frames, so progress places no additional work on Bubble Tea's queue.
+func (m Model) setBootProgress(progress nerdsystem.BootProgress) {
+	if m.bootProgress != nil {
+		m.bootProgress.Store(&progress)
+	}
+}
+
+func (m Model) currentBootProgress() nerdsystem.BootProgress {
+	if m.bootProgress != nil {
+		if progress := m.bootProgress.Load(); progress != nil {
+			return *progress
+		}
+	}
+	return nerdsystem.BootProgress{}
+}
+
+func performSystemBootShared(ctx context.Context, cfg *config.UserConfig, disableSystemShards []string, apiKey, workspace, sessionID string, report func(nerdsystem.BootProgress)) tea.Msg {
 	bootStart := time.Now()
+	var progress nerdsystem.BootProgress
+	if report != nil {
+		report(nerdsystem.BootProgress{Stage: "Loading configuration"})
+	}
 	if err := logging.Initialize(workspace); err != nil {
 		// logging.json_format is a removed key, so the boot stops. A
 		// rebind closes every sink before this error comes back
@@ -69,12 +90,13 @@ func performSystemBootShared(cfg *config.UserConfig, disableSystemShards []strin
 	bootLog := logging.Get(logging.CategoryBoot)
 
 	logStep := func(step string) {
-		elapsed := time.Since(bootStart).Seconds()
-		fmt.Printf("\r\033[K[boot] %s (%.1fs)", step, elapsed)
-		bootLog.Info("%s (%.1fs)", step, elapsed)
+		progress.Stage = step
+		bootLog.Info("%s (%.1fs)", step, time.Since(bootStart).Seconds())
+		if report != nil {
+			report(progress)
+		}
 	}
 
-	logStep("Loading config...")
 	appCfg := cfg
 	if appCfg == nil {
 		appCfg, _ = config.GlobalConfig()
@@ -90,12 +112,26 @@ func performSystemBootShared(cfg *config.UserConfig, disableSystemShards []strin
 
 	transparencyCfg := appCfg.GetTransparencyConfig()
 	transparencyMgr := transparency.NewTransparencyManager(transparencyCfg)
-	if transparencyCfg.Enabled {
-		logStep("Transparency enabled")
-	}
 
-	logStep("Booting shared backend...")
-	cortex, err := nerdsystem.BootCortexWithConfig(context.Background(), sharedBootConfig(appCfg, disableSystemShards, apiKey, workspace, sessionID))
+	cortexConfig := sharedBootConfig(appCfg, disableSystemShards, apiKey, workspace, sessionID)
+	cortexConfig.OnProgress = func(event nerdsystem.BootProgress) {
+		if report != nil {
+			status := event
+			// The TUI also loads config, prepares the interactive session and
+			// checks the workspace before chat input is available.
+			status.Completed++
+			status.Total += 3
+			if status.Stage == "" {
+				status.Stage = "Preparing chat session"
+			}
+			report(status)
+		}
+		if event.Stage == "" {
+			progress.Completed = event.Completed + 1
+			progress.Total = event.Total + 3
+		}
+	}
+	cortex, err := nerdsystem.BootCortexWithConfig(ctx, cortexConfig)
 	if err != nil {
 		return bootCompleteMsg{err: fmt.Errorf("shared bootstrap failed: %w", err)}
 	}
@@ -294,7 +330,7 @@ func performSystemBootShared(cfg *config.UserConfig, disableSystemShards []strin
 	logStep("Setting up consultation protocol...")
 	consultationMgr := consultation.New(session.TaskConsultationSpawner{Executor: taskExecutor})
 
-	fmt.Printf("\r\033[K[boot] Complete! (%.1fs)\n", time.Since(bootStart).Seconds())
+	bootLog.Info("Chat session prepared (%.1fs)", time.Since(bootStart).Seconds())
 	return bootCompleteMsg{
 		components: &SystemComponents{
 			Kernel:           kernel,
