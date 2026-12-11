@@ -6808,3 +6808,19 @@ Not measured: boot time and live memory on the real workspace after the change
 ### 2026-12-10 | Meta paid-search opt-out | direct operator repair
 
 During forced setup, knowledge acquisition could issue explicit web searches with automatic grounding disabled. The operator stopped setup and repaired the spending control directly. No codeNERD repair attempt or autonomous win is attributed. The local HTTP regression exercises the main, classification, worker, planner and routed clients. Each sends zero requests for a forbidden search and one for ordinary inference. Setup resumed on the rebuilt sqlite-vec binary.
+
+### 2026-12-10 | Recurse mission briefing | direct operator repair
+
+An interrupted orientation run lost completed document embeddings. Four Ember
+coder dispatches investigated or edited the implementation. The second coder
+landed the first source edit. Two coders attempted to add the regression to an
+existing test that the host listed as writable and the mission had pinned.
+At the measurement checkpoint, the provider had reported 80,854 output tokens.
+Nine edit calls submitted 12,791 bytes of replacement or insertion text. No
+verified change had been adopted at that point.
+
+The operator reproduced the contradictory file briefing in an isolated Go test
+and corrected the dispatch projection. The regression captures the request
+delivered by the production file-task handler and checks the missing-manifest
+case. Existing mission admission tests still pass. This change is operator work.
+The journal subsequently recorded a revert and the mission stopped on unknown spend. No autonomous improvement was counted.

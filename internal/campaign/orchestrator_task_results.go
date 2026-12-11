@@ -237,8 +237,14 @@ func (o *Orchestrator) writeSetBriefing(task *Task) string {
 	seen := make(map[string]bool)
 	var relPaths []string
 	workspace := ""
+	var mission *MissionReceipt
 	if o != nil {
 		workspace = o.workspace
+		o.mu.RLock()
+		if o.campaign != nil {
+			mission = o.campaign.Mission
+		}
+		o.mu.RUnlock()
 	}
 	mem, err := wsmember.For(workspace)
 	if err == nil {
@@ -319,6 +325,27 @@ func (o *Orchestrator) writeSetBriefing(task *Task) string {
 		return strings.Join(paths[:40], "\n") + fmt.Sprintf("\n... and %d more", len(paths)-40)
 	}
 	var b strings.Builder
+	// A mission's file inventory is reference data. Only the kernel grants
+	// write admission, and the receipt pins the verifier's existing inputs.
+	if mission != nil {
+		b.WriteString("\n\n## Code this task names (mission inventory; writes require admission)\n")
+		if mission.VerificationInputs == nil {
+			b.WriteString("Verification input manifest unavailable. Write admission unavailable.")
+			return b.String()
+		}
+		for i, path := range relPaths {
+			if _, pinned := mission.VerificationInputs[filepath.Join(workspace, filepath.FromSlash(path))]; pinned {
+				relPaths[i] = path + " [pinned verification input; read-only]"
+			}
+		}
+		b.WriteString(list(relPaths))
+		if len(absent) > 0 {
+			b.WriteString("\nPlanned targets absent from the workspace:\n")
+			b.WriteString(list(absent))
+		}
+		b.WriteString("\nRegression test target: a new sibling test file within mission scope, subject to write admission.")
+		return b.String()
+	}
 	if len(relPaths) == 0 {
 		if len(absent) == 0 {
 			return ""

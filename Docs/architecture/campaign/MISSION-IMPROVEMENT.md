@@ -220,7 +220,19 @@ digests, returned owned-write receipts, and complete measured check output and
 comparison domains. Existing Go tests, module files,
 testdata and `nerd.md` gate declarations are pinned through
 `internal/evidence/change.go:VerificationInputs`; additional protected paths
-come from `mission.protected_paths`. New tests may be added. Modifying a pinned
+come from `mission.protected_paths`. New tests may be added.
+
+GAP-CAMPAIGN-MISSION-BRIEF requires the dispatched file-modify task to distinguish
+its discovered source inventory from write authority. A test pinned in the mission
+receipt appears as read-only evidence. The briefing identifies a new sibling test
+as a regression target subject to ordinary write admission. With an unavailable
+verification manifest the briefing reports that state. The exit is an executable
+briefing test covering a mutable source, a pinned test and the missing manifest,
+alongside the existing mission admission tests. The dispatch projection lives in
+`internal/campaign/orchestrator_task_results.go:331`. The production file-task
+regression lives in `internal/campaign/mission_write_brief_test.go:13`.
+
+Modifying a pinned
 oracle requires a separate work item. Missing live oracle metadata refuses
 writes. The ratchet also rejects out-of-scope, protected and unattributed
 changes, including paths whose current bytes differ from their last owned
