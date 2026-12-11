@@ -1,5 +1,10 @@
 # Mission-linked recurse
 
+The CLI option `--current-branch` makes the existing checkout the destination
+for verified commits. The runner resolves its attached local branch under the
+workspace lock and rejects a detached HEAD before starting a mission. The
+default destination remains `nerd/recurse`.
+
 ## Focused mission visits
 
 A mission with explicit subsystem targets measures their dependency closure.

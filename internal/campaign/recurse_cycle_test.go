@@ -28,6 +28,34 @@ var recurseModule = map[string]string{
 
 const fixedStore = "package store\n\nfunc Get() int { return 2 }\n"
 
+func TestRecurseCurrentBranchKeepsVerifiedCommitInPlace(t *testing.T) {
+	root := recurseFixture(t, nil)
+	g := recurseGit{root: root}
+	before := gitOut(t, g, "rev-parse", "HEAD")
+	branch := gitOut(t, g, "branch", "--show-current")
+	k, err := core.NewRealKernelWithWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := RecurseCycleConfig{
+		Workspace: root, Kernel: k, CurrentBranch: true, Passes: 1, Subsystems: []string{"store"},
+		Execute: ownWrites(root, onlyFixes(func(ctx context.Context, a RecurseAttempt) error {
+			return os.WriteFile(filepath.Join(root, "store", "store.go"), []byte(fixedStore), 0644)
+		})),
+	}
+	result, err := RunRecurseCycles(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Kept != 1 || gitOut(t, g, "branch", "--show-current") != branch || gitOut(t, g, "rev-parse", "HEAD") == before {
+		t.Fatalf("expected one verified commit on %q, got %+v", branch, result)
+	}
+	gitOut(t, g, "switch", "--detach", "HEAD")
+	if _, err := RunRecurseCycles(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), "attached local branch") {
+		t.Fatalf("detached HEAD: %v", err)
+	}
+}
+
 func recurseFixture(t *testing.T, extra map[string]string) string {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {

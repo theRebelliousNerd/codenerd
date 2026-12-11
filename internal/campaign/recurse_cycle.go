@@ -117,7 +117,8 @@ type RecurseCycleConfig struct {
 	// Subsystems narrows the sweep to these nodes and what they depend on.
 	Subsystems []string
 	// Branch is where kept attempts are committed; default DefaultRecurseBranch.
-	Branch string
+	Branch        string
+	CurrentBranch bool
 	// Progress receives one line per state change. Nil discards.
 	Progress io.Writer
 	// MeasureGates, when set, measures the error-free gates (internal/gates).
@@ -537,6 +538,16 @@ func RunRecurseCycles(ctx context.Context, cfg RecurseCycleConfig) (result *Recu
 		return nil, err
 	}
 	defer release()
+	if cfg.CurrentBranch {
+		branch, err = r.git.currentBranch(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if branch == "" {
+			return nil, errors.New("recurse: --current-branch requires an attached local branch")
+		}
+		r.branch = branch
+	}
 	if cfg.Mission != nil {
 		// Both deliberation and recurse must observe the same authoritative kernel.
 		if cfg.Mission.Deliberator == nil {

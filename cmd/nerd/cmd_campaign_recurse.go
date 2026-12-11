@@ -36,12 +36,13 @@ import (
 // resumes from it. `nerd campaign recurse status` reads the ledger.
 
 var (
-	recurseWaves       int
-	recurseSubsystems  []string
-	recurseContextSize int
-	recurseDryRun      bool
-	recursePlan        bool
-	recurseMission     string
+	recurseWaves         int
+	recurseSubsystems    []string
+	recurseContextSize   int
+	recurseDryRun        bool
+	recursePlan          bool
+	recurseMission       string
+	recurseCurrentBranch bool
 	// recurseGates and recurseGateTests turn on rung R7's measurement: the
 	// error-free gates measured around every cycle, and a cycle that leaves
 	// any of them worse is not kept (internal/gates, policy/gates.mg).
@@ -89,6 +90,7 @@ Examples:
 func init() {
 	f := campaignRecurseCmd.Flags()
 	f.StringVar(&recurseMission, "mission", "", "Bounded mission, shaped by proposer/challenger deliberation; limits from config.mission")
+	f.BoolVar(&recurseCurrentBranch, "current-branch", false, "Keep verified commits on the currently checked-out local branch")
 	f.IntVar(&recurseWaves, "waves", 0, "Passes over the graph (0 = until stopped)")
 	f.StringSliceVar(&recurseSubsystems, "subsystem", nil, "Focus nodes (dependencies pulled in); repeatable")
 	f.IntVar(&recurseContextSize, "context-budget", 0, "Token budget for each attempt's campaign context (default 200000)")
@@ -224,6 +226,7 @@ func runRecurse(cmd *cobra.Command, args []string) (*campaign.RecurseRestart, er
 		return nil, fmt.Errorf("--mission needs an explicit purpose")
 	}
 	cfg.Mission = recurseMission
+	cfg.CurrentBranch = recurseCurrentBranch
 
 	cwd := recurseWorkspace()
 	if recursePlan || recurseDryRun {
@@ -344,6 +347,7 @@ func recurseCycleConfig(cfg campaign.RecurseConfig, mission *campaign.RecurseMis
 	execute campaign.RecurseExecutor, progress io.Writer, measureGates func(context.Context, []string) gates.Snapshot) campaign.RecurseCycleConfig {
 	out := campaign.RecurseCycleConfig{
 		Mission:              mission,
+		CurrentBranch:        cfg.CurrentBranch,
 		Workspace:            cwd,
 		Kernel:               kernel,
 		Execute:              execute,
@@ -397,6 +401,9 @@ func writeRecursePlan(w io.Writer, cwd string, cfg campaign.RecurseConfig) error
 		return err
 	}
 	fmt.Fprintf(w, "Recurse plan for %s (no model; nothing runs)\n", root)
+	if cfg.CurrentBranch {
+		fmt.Fprintln(w, "Verified commits will stay on the current local branch.")
+	}
 	if cfg.Mission != "" {
 		fmt.Fprintf(w, "Mission: %s\nEach selected attempt is deliberated within config.mission limits.\n", cfg.Mission)
 	}

@@ -18,7 +18,11 @@ func TestRecurseCycleConfig_WiresTheBaseBranchAndSelfUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var kernel core.Kernel // wiring only; the loop is not started
+	cfg.CurrentBranch = true
 	got := recurseCycleConfig(cfg, nil, t.TempDir(), kernel, nil, nil, nil)
+	if !got.CurrentBranch {
+		t.Fatal("current branch selection was lost before starting the loop")
+	}
 	if got.BaseBranch != "trunk" {
 		t.Fatalf("BaseBranch = %q, want the flag's value", got.BaseBranch)
 	}

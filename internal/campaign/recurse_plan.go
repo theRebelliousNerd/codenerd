@@ -24,7 +24,8 @@ type RecurseConfig struct {
 	ContextBudget int `json:"context_budget"`
 	// BaseBranch overrides the branch the loop absorbs between attempts.
 	// Empty keeps the default (RecurseCycleConfig.BaseBranch).
-	BaseBranch string `json:"base_branch,omitempty"`
+	BaseBranch    string `json:"base_branch,omitempty"`
+	CurrentBranch bool   `json:"current_branch,omitempty"`
 }
 
 // Normalize validates the configuration.
