@@ -63,8 +63,9 @@ func TestWorkspaceCommandAdaptsForeignSqliteHeadersPath(t *testing.T) {
 	if err := os.MkdirAll(headersDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	foreignHeadersDir := filepath.Join(root, "foreign", "sqlite_headers")
 	cmd := WorkspaceCommand(context.Background(), root, []string{"go", "test", "./..."}, map[string]string{
-		"CGO_CFLAGS": "-IC:/CodeProjects/codeNERD/sqlite_headers",
+		"CGO_CFLAGS": "-I" + foreignHeadersDir,
 	})
 	want := "-I" + headersDir
 	if got := envValue(cmd.Env, "CGO_CFLAGS"); got != want {
