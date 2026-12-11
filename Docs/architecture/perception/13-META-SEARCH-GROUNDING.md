@@ -88,3 +88,5 @@ Google Search grounding.
 - `user_location` is not a config key; the tool omits it.
 - Every grounded completion is search-capable; the model decides whether to search. Cost is
   $2.50 per 1,000 searches plus tokens (Meta pricing page, read 2026-09-29).
+
+The operator can disable all billed Meta searches with `meta.disable_paid_web_search`. With this switch set, discovery reports search unavailable, a runtime request to enable grounding has no effect, and explicit searches fail before transport. Ordinary inference remains available. Omitting the switch preserves existing explicit-search behavior.

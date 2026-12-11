@@ -688,3 +688,5 @@ admission and HTTP dispatch
 mixed text/tool retry timing, differing transit times, and cancellation
 without an attempt or usage uncertainty
 (`internal/perception/client_openrouter_uplift_test.go:163`, `:205`).
+
+The Meta workspace opt-out applies to explicit searches and runtime grounding toggles. Attachment checks the immutable setting at `internal/perception/client_meta_responses.go:248`. Discovery and runtime control use the same permission at `internal/perception/client_meta_responses.go:281`. The regression exercises all five client routes through local HTTP at `internal/perception/meta_paid_search_test.go:19`.

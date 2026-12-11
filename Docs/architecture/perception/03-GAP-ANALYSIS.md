@@ -268,3 +268,5 @@ Each perception HTTP dispatch must consult the caller-owned uncertainty scope im
 | Gap | Former behavior | Required exit | State |
 |---|---|---|---|
 | GAP-PERCEPTION-OPENROUTER-SPACING | Text and stream reserved time before building requests, and tools and retries bypassed spacing. The test measured remote arrival time. | Controlled transport tests prove mixed-mode spacing, retry coverage and cancellation without consuming a slot. | Closed with focused verification |
+
+| GAP-PERCEPTION-META-SEARCH-SPEND | Explicit searches bypass the ordinary grounding switch. | A caller can disable paid searches on all Meta routes. Explicit search sends zero requests, runtime toggles respect the setting, and ordinary inference succeeds. | Closed by the five-role transport test in `internal/perception/meta_paid_search_test.go:19`. |

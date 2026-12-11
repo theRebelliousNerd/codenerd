@@ -35,6 +35,9 @@ type MetaProviderConfig struct {
 	// grounding existed.
 	EnableWebSearch *bool `json:"enable_web_search,omitempty"`
 
+	// DisablePaidWebSearch forbids billed searches, including explicit search operations.
+	DisablePaidWebSearch bool `json:"disable_paid_web_search,omitempty"`
+
 	// SearchContextSize is how much retrieved page text Meta attaches to the
 	// tool call: low, medium, or high. Empty means the default (medium).
 	SearchContextSize string `json:"search_context_size,omitempty"`
@@ -50,6 +53,9 @@ func DefaultMetaProviderConfig() *MetaProviderConfig {
 
 // WebSearchEnabled reports the resolved switch. Nil means on.
 func (m *MetaProviderConfig) WebSearchEnabled() bool {
+	if m != nil && m.DisablePaidWebSearch {
+		return false
+	}
 	if m == nil || m.EnableWebSearch == nil {
 		return true
 	}

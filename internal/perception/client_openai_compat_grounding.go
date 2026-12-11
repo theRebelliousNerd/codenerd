@@ -27,12 +27,9 @@ var (
 )
 
 // SupportsGroundedWebSearch reports whether this client can perform Meta grounded search.
-// It is deterministic: true only when the receiver is non-nil and its vendor is Meta.
+// The operator can disable this capability for the workspace.
 func (c *OpenAICompatClient) SupportsGroundedWebSearch() bool {
-	if c == nil {
-		return false
-	}
-	return c.vendor == ProviderMeta
+	return c.SupportsGrounding()
 }
 
 const (

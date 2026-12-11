@@ -287,6 +287,9 @@ func newCompatClassificationClient(cfg *ProviderConfig, model string) (LLMClient
 	// ~1/3 of the wall time, 6.1s vs 19.3s default).
 	compatCfg := DefaultOpenAICompatConfig(cfg.Provider, cfg.APIKey)
 	compatCfg.EnableThinking = false
+	if cfg.Provider == ProviderMeta && cfg.Meta != nil {
+		compatCfg.DisablePaidWebSearch = cfg.Meta.DisablePaidWebSearch
+	}
 	// A classification reply is a short label, so a small ceiling is right —
 	// and a ceiling is a cap, not a spend, so keeping it tight costs nothing
 	// either way. It must still clear the vendor's reasoning floor: below
@@ -491,6 +494,7 @@ func newCompatClient(pc *ProviderConfig) (LLMClient, error) {
 			metaCfg = config.DefaultMetaProviderConfig()
 		}
 		compatCfg.EnableWebSearch = metaCfg.WebSearchEnabled()
+		compatCfg.DisablePaidWebSearch = metaCfg.DisablePaidWebSearch
 		compatCfg.SearchContextSize = metaCfg.ResolvedSearchContextSize()
 	}
 	client, err := NewOpenAICompatClient(compatCfg)

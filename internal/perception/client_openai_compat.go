@@ -74,7 +74,8 @@ type OpenAICompatClient struct {
 	// enableWebSearch routes a Meta client through /responses and attaches the
 	// web_search tool. Zero is off: NewOpenAICompatClient does not invent the
 	// config default, the factory does. Other vendors leave it false.
-	enableWebSearch bool
+	enableWebSearch      bool
+	disablePaidWebSearch bool // immutable workspace setting
 	// searchContextSize is low|medium|high. Empty omits the field on the wire
 	// rather than substituting a Go constant at send time.
 	searchContextSize string
@@ -105,8 +106,9 @@ type OpenAICompatConfig struct {
 	// EnableWebSearch and SearchContextSize apply only to Meta. The factory
 	// fills them from MetaProviderConfig. A client built without them does
 	// not search, which is what the tests and the classification client want.
-	EnableWebSearch   bool
-	SearchContextSize string
+	DisablePaidWebSearch bool
+	EnableWebSearch      bool
+	SearchContextSize    string
 
 	// MaxInputTokens is the slot's input cap (max_input_tokens); zero is none.
 	// A larger request is refused before it is sent (admit).
@@ -264,7 +266,7 @@ func NewOpenAICompatClient(cfg OpenAICompatConfig) (*OpenAICompatClient, error) 
 		if sizeErr != nil {
 			return nil, sizeErr
 		}
-		enableWebSearch = cfg.EnableWebSearch
+		enableWebSearch = cfg.EnableWebSearch && !cfg.DisablePaidWebSearch
 	}
 
 	// Reasoning models spend the completion budget on thinking before emitting
@@ -282,20 +284,21 @@ func NewOpenAICompatClient(cfg OpenAICompatConfig) (*OpenAICompatClient, error) 
 	}
 
 	c := &OpenAICompatClient{
-		vendor:            cfg.Vendor,
-		apiKey:            cfg.APIKey,
-		baseURL:           strings.TrimRight(cfg.BaseURL, "/"),
-		model:             cfg.Model,
-		httpClient:        NewSharedHTTPClient(cfg.Timeout),
-		maxOutputTokens:   cfg.MaxOutputTokens,
-		temperature:       cfg.Temperature,
-		topP:              cfg.TopP,
-		enableThinking:    cfg.EnableThinking,
-		thinkingBudget:    cfg.ThinkingBudget,
-		reasoningEffort:   reasoningEffort,
-		maxInputTokens:    cfg.MaxInputTokens,
-		enableWebSearch:   enableWebSearch,
-		searchContextSize: searchContextSize,
+		vendor:               cfg.Vendor,
+		apiKey:               cfg.APIKey,
+		baseURL:              strings.TrimRight(cfg.BaseURL, "/"),
+		model:                cfg.Model,
+		httpClient:           NewSharedHTTPClient(cfg.Timeout),
+		maxOutputTokens:      cfg.MaxOutputTokens,
+		temperature:          cfg.Temperature,
+		topP:                 cfg.TopP,
+		enableThinking:       cfg.EnableThinking,
+		thinkingBudget:       cfg.ThinkingBudget,
+		reasoningEffort:      reasoningEffort,
+		maxInputTokens:       cfg.MaxInputTokens,
+		enableWebSearch:      enableWebSearch,
+		disablePaidWebSearch: cfg.DisablePaidWebSearch,
+		searchContextSize:    searchContextSize,
 	}
 	// Report the settings that actually took effect. Several of these have a
 	// non-obvious default applied when the config leaves them zero, so the only

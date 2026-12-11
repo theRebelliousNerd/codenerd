@@ -6804,3 +6804,7 @@ away.
 
 Not measured: boot time and live memory on the real workspace after the change
 (codeNERD was not run; the cache restages on the next scan).
+
+### 2026-12-10 | Meta paid-search opt-out | direct operator repair
+
+During forced setup, knowledge acquisition could issue explicit web searches with automatic grounding disabled. The operator stopped setup and repaired the spending control directly. No codeNERD repair attempt or autonomous win is attributed. The local HTTP regression exercises the main, classification, worker, planner and routed clients. Each sends zero requests for a forbidden search and one for ordinary inference. Setup resumed on the rebuilt sqlite-vec binary.

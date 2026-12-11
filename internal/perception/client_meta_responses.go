@@ -245,6 +245,9 @@ func (c *OpenAICompatClient) attachWebSearch(req *responsesRequest, tools []Tool
 // GroundedWebSearch uses it: that call is a search even when ordinary
 // completions are not.
 func (c *OpenAICompatClient) forceWebSearch(req *responsesRequest, tools []ToolDefinition) error {
+	if c.disablePaidWebSearch {
+		return fmt.Errorf("Meta web search disabled by meta.disable_paid_web_search")
+	}
 	if err := rejectReservedSearchTools(tools); err != nil {
 		return err
 	}
@@ -272,16 +275,16 @@ func (c *OpenAICompatClient) webSearchTool() responsesTool {
 	return tool
 }
 
-// SupportsGrounding reports the capability, not the current switch. A Meta
-// client can ground; DashScope and Moonshot share this Go type and cannot.
+// SupportsGrounding reports whether the provider and workspace permit paid
+// grounding. The runtime switch controls ordinary completions.
 func (c *OpenAICompatClient) SupportsGrounding() bool {
-	return c != nil && c.vendor == ProviderMeta
+	return c != nil && c.vendor == ProviderMeta && !c.disablePaidWebSearch
 }
 
 // SetEnableWebSearch implements types.GroundingController. Non-Meta vendors
 // ignore it: the method set is shared, the wire is not.
 func (c *OpenAICompatClient) SetEnableWebSearch(enable bool) {
-	if c == nil || c.vendor != ProviderMeta {
+	if !c.SupportsGrounding() {
 		return
 	}
 	c.mu.Lock()

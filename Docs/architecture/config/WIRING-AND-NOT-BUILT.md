@@ -161,3 +161,5 @@ positive controls pass, as do repeated race checks and the full offline suite.
 This is local verification of four units; explicit caller configuration
 semantics remain unchanged and no universal ownership inventory or live rung
 qualification is claimed. Publication awaits the required private-terms scan.
+
+**GAP-CONFIG-META-SEARCH-SPEND**. The workspace must support an opt-out from every Meta search charge. The exit check loads `meta.disable_paid_web_search` from disk, constructs a provider client and observes zero search requests including after an attempted runtime toggle. Closed at `internal/config/meta.go:39`, `internal/perception/client_factory.go:291` and `internal/perception/client_factory.go:497`. The disk-to-transport regression is `internal/perception/meta_paid_search_test.go:19`.
