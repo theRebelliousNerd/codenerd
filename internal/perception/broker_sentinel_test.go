@@ -67,21 +67,14 @@ func TestEveryProviderReturnsAMeteredClient(t *testing.T) {
 				if !ok || meta.vendor != ProviderMeta || meta.GetModel() != metaContributorModel {
 					t.Fatalf("Meta metered client did not retain its configured contributor model (base %T)", base)
 				}
-				for _, tc := range []struct {
-					name, model, diagnostic string
-				}{
-					{name: "missing_model", diagnostic: "no model configured"},
-					{name: "unsupported_model", model: "test-model", diagnostic: "not the contributor tier"},
-				} {
-					t.Run(tc.name, func(t *testing.T) {
-						invalid := *cfg
-						invalid.Model = tc.model
-						client, err := NewClientFromConfig(&invalid)
-						if client != nil || err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
-							t.Fatalf("invalid Meta model %q returned %T, %v", tc.model, client, err)
-						}
-					})
-				}
+				t.Run("missing_model", func(t *testing.T) {
+					invalid := *cfg
+					invalid.Model = ""
+					client, err := NewClientFromConfig(&invalid)
+					if client != nil || err == nil || !strings.Contains(err.Error(), "no model configured") {
+						t.Fatalf("missing Meta model returned %T, %v", client, err)
+					}
+				})
 			}
 		})
 	}

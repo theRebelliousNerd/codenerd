@@ -1,8 +1,6 @@
 package world
 
 import (
-	"runtime"
-
 	"codenerd/internal/config"
 	"codenerd/internal/features"
 )
@@ -26,7 +24,8 @@ type ScannerConfig struct {
 // the NERD_FAST_SCAN_WORKERS / NERD_FAST_AST_MAX_BYTES env vars
 // (env wins over config, config wins over compile-time defaults).
 func DefaultScannerConfig() ScannerConfig {
-	workers := max(min(runtime.NumCPU(), 20), 4)
+	defaults := config.DefaultWorldConfig()
+	workers := defaults.FastWorkers
 	if w := features.FastScanWorkers(); w > 0 {
 		workers = w
 	}
@@ -38,7 +37,7 @@ func DefaultScannerConfig() ScannerConfig {
 
 	return ScannerConfig{
 		MaxConcurrency:  workers,
-		IgnorePatterns:  append([]string(nil), config.DefaultWorldConfig().IgnorePatterns...),
+		IgnorePatterns:  defaults.IgnorePatterns,
 		MaxASTFileBytes: maxBytes,
 	}
 }

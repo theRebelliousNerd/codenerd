@@ -164,18 +164,16 @@ func TestBuildRequest_DashScopeThinking(t *testing.T) {
 func TestModelForContext_OverridesDefault(t *testing.T) {
 	c := newTestCompatClient(t, ProviderMeta, "https://api.meta.ai/v1")
 
-	// The default is the contributor tier — see normalizeMetaModel. This
-	// asserted the plain "muse-spark-1.2", which is the wrong commercial tier
-	// and is what let 482 completions in one day run on it.
 	if got := c.ModelForContext(context.Background()); got != metaContributorModel {
 		t.Errorf("default model = %q, want %s", got, metaContributorModel)
 	}
-	ctx := types.WithModelName(context.Background(), metaContributorModel)
-	if got := c.ModelForContext(ctx); got != metaContributorModel {
+	const selected = "muse-ember-1.1"
+	ctx := types.WithModelName(context.Background(), selected)
+	if got := c.ModelForContext(ctx); got != selected {
 		t.Errorf("context model = %q, want %s", got, metaContributorModel)
 	}
 	req := c.buildRequest(ctx, nil, false)
-	if req.Model != metaContributorModel {
+	if req.Model != selected {
 		t.Errorf("request model = %q, per-shard override not applied", req.Model)
 	}
 }

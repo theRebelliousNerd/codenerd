@@ -185,7 +185,21 @@ func (m Model) runScan(deep bool) tea.Cmd {
 		}
 
 		// Incremental fast scan
-		res, err := m.scanner.Refresh(context.Background(), m.workspace, m.localDB, m.kernel, world.IncrementalOptions{SkipWhenUnchanged: true})
+		opts := world.IncrementalOptions{SkipWhenUnchanged: true}
+		if m.isBooting && m.bootStage == BootStageScanning {
+			progress := m.currentBootProgress()
+			progress.Stage = "Checking workspace"
+			if progress.Total > 0 {
+				progress.Completed = progress.Total - 1
+			}
+			m.setBootProgress(progress)
+			opts.OnProgress = func(work world.ScanProgress) {
+				update := progress
+				update.Work = work
+				m.setBootProgress(update)
+			}
+		}
+		res, err := m.scanner.Refresh(context.Background(), m.workspace, m.localDB, m.kernel, opts)
 		if err != nil {
 			return scanCompleteMsg{err: err}
 		}

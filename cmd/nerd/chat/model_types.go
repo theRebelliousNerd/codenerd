@@ -5,6 +5,7 @@ import (
 	"codenerd/internal/turnjudge"
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"codenerd/cmd/nerd/ui"
@@ -539,8 +540,9 @@ type Model struct {
 	approvalAside map[string]bool
 
 	// Boot State
-	isBooting bool
-	bootStage BootStage
+	isBooting    bool
+	bootStage    BootStage
+	bootProgress *atomic.Pointer[nerdsystem.BootProgress]
 
 	// Process memory usage (bytes). Updated periodically for UI.
 	memAllocBytes uint64

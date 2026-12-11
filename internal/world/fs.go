@@ -161,6 +161,7 @@ func (r *ScanResult) ToFacts() []core.Fact {
 // fileScanResult is sent by worker goroutines to the aggregator.
 // OPTIMIZATION: Eliminates mutex convoy by using channel-based aggregation.
 type fileScanResult struct {
+	path            string
 	fact            core.Fact
 	additionalFacts []core.Fact
 	language        string
@@ -174,14 +175,40 @@ type dirScanResult struct {
 }
 
 type fullScanOptions struct {
-	walk     func(string, filepath.WalkFunc) error
-	runFile  func(string, func())
-	hashFile func(string) (string, error)
+	walk          func(string, filepath.WalkFunc) error
+	runFile       func(string, func())
+	hashFile      func(string) (string, error)
+	fileCompleted func(string)
+	filesJoined   func()
 }
 
 type preparedDirectoryScan struct {
 	result *ScanResult
 	cache  *FileCache
+}
+
+func (s *Scanner) preparePlannedDirectoryScan(ctx context.Context, root string, planned map[string]os.FileInfo, opts IncrementalOptions) (*preparedDirectoryScan, error) {
+	options := opts.fullScan
+	if opts.OnProgress != nil {
+		progress := ScanProgress{Phase: "Indexing planned files", Total: len(planned)}
+		for _, info := range planned {
+			progress.TotalBytes += info.Size()
+		}
+		opts.OnProgress(progress)
+		options.fileCompleted = func(path string) {
+			info, ok := planned[path]
+			if !ok {
+				return
+			}
+			progress.Completed++
+			progress.CompletedBytes += info.Size()
+			if progress.Completed == 1 || progress.Completed%16 == 0 || progress.Completed == progress.Total {
+				opts.OnProgress(progress)
+			}
+		}
+		options.filesJoined = func() { opts.report("Resolving workspace dependencies", 0, 0) }
+	}
+	return s.prepareDirectoryScan(ctx, root, options)
 }
 
 // ScanDirectory performs a comprehensive scan of a directory with context support.
@@ -285,6 +312,9 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 				}
 				result.Facts = append(result.Facts, file.fact)
 				result.Facts = append(result.Facts, file.additionalFacts...)
+				if options.fileCompleted != nil {
+					options.fileCompleted(file.path)
+				}
 			}
 		}
 	}()
@@ -546,6 +576,7 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 			shadow.record(decision, info.Size(), !cacheHit, bodyReads)
 			// OPTIMIZATION: Send to channel instead of locking mutex
 			fileResults <- fileScanResult{
+				path:            path,
 				fact:            fact,
 				additionalFacts: additionalFacts,
 				language:        lang,
@@ -578,6 +609,9 @@ func (s *Scanner) prepareDirectoryScan(ctx context.Context, root string, options
 	<-aggregatorDone
 	if scanErr := errors.Join(append(workerFailures, err, ctx.Err())...); scanErr != nil {
 		return nil, scanErr
+	}
+	if options.filesJoined != nil {
+		options.filesJoined()
 	}
 
 	// Import edges are resolved after the walk because resolution needs the

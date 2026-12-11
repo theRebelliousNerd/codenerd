@@ -70,6 +70,15 @@ type SystemKernel interface {
 	ConsumeBootPrompts() []core.HybridPrompt
 }
 
+// BootProgress is an observation of the factory plan. Stage is empty after
+// the last stage succeeds. Work is populated by the active workspace refresh.
+type BootProgress struct {
+	Stage     string
+	Completed int
+	Total     int
+	Work      world.ScanProgress
+}
+
 // BootConfig defines configuration and dependency overrides for BootCortex.
 type BootConfig struct {
 	Workspace           string
@@ -81,6 +90,10 @@ type BootConfig struct {
 	// passes its loaded (resumed) session ID here so a resumed session keeps
 	// its identity instead of starting a forked one.
 	SessionID string
+
+	// OnProgress observes stage entry and measured work without owning any
+	// resources. It may run on a scan worker and must return promptly.
+	OnProgress func(BootProgress)
 
 	// Overrides for testing
 	UserConfigOverride *config.UserConfig
@@ -907,6 +920,7 @@ func BootCortex(ctx context.Context, workspace string, apiKey string, disableSys
 // This allows for dependency injection during testing.
 
 type bootContext struct {
+	reportBootWork               func(world.ScanProgress)
 	ctx                          context.Context
 	cfg                          BootConfig
 	workspace                    string
@@ -1506,6 +1520,7 @@ func refreshWorldModelAtBoot(bctx *bootContext) {
 	res, err := bctx.scanner.Refresh(ctx, bctx.workspace, bctx.localDB, bctx.kernel, world.IncrementalOptions{
 		SkipWhenUnchanged: true,
 		Rebuild:           bctx.rebuildWorldCache,
+		OnProgress:        bctx.reportBootWork,
 	})
 	if err != nil {
 		logging.Get(logging.CategoryBoot).Warn("world model refresh at boot failed: %v", err)
@@ -2534,7 +2549,7 @@ func installContextProviders(kernel core.Kernel, workspace string) session.FileC
 	return provider
 }
 
-func initFinalExecutors(bctx *bootContext) error {
+func initBootWorldModel(bctx *bootContext) error {
 	worldCfg := bctx.appCfg.GetWorldConfig()
 	bctx.scanner = world.NewScannerWithConfig(world.ScannerConfig{
 		MaxConcurrency:  worldCfg.FastWorkers,
@@ -2550,7 +2565,10 @@ func initFinalExecutors(bctx *bootContext) error {
 		return err
 	}
 	refreshWorldModelAtBoot(bctx)
+	return nil
+}
 
+func initFinalExecutors(bctx *bootContext) error {
 	sessionVS := &sessionVirtualStoreAdapter{vs: bctx.virtualStore}
 	// CLI spawn/create/TaskExecutor use the worker LLM when configured
 	// (local Ollama), not the main TUI Grok client.
@@ -2942,6 +2960,7 @@ func defaultBootSteps() []bootStep {
 		// Resident services publish health from their first activation.
 		{name: "session log", run: initSessionLog},
 		{name: "shard management", run: initShardManagement},
+		{name: "workspace indexing", run: initBootWorldModel},
 		{name: "final executors", run: initFinalExecutors},
 		// The learning loop binds the session executor to the evolver
 		// and the evolver to the JIT compiler, so both must already exist.
@@ -2965,13 +2984,30 @@ func bootCortexWithSteps(ctx context.Context, cfg BootConfig, steps []bootStep) 
 		cfg: cfg,
 	}
 
+	var progress BootProgress
+	for _, step := range steps {
+		if step.run != nil {
+			progress.Total++
+		}
+	}
 	for _, step := range steps {
 		if step.run == nil {
 			continue
 		}
 		stepErr := ctx.Err()
 		if stepErr == nil {
+			if cfg.OnProgress != nil {
+				event := progress
+				event.Stage = step.name
+				cfg.OnProgress(event)
+				bctx.reportBootWork = func(work world.ScanProgress) {
+					update := event
+					update.Work = work
+					cfg.OnProgress(update)
+				}
+			}
 			stepErr = step.run(bctx)
+			bctx.reportBootWork = nil
 			if cancelErr := ctx.Err(); cancelErr != nil {
 				stepErr = errors.Join(cancelErr, stepErr)
 			}
@@ -2983,9 +3019,13 @@ func bootCortexWithSteps(ctx context.Context, cfg BootConfig, steps []bootStep) 
 			}
 			return nil, bootErr
 		}
+		progress.Completed++
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, rollbackBootContext(bctx))
+	}
+	if cfg.OnProgress != nil {
+		cfg.OnProgress(progress)
 	}
 
 	return cortexFromBootContext(bctx), nil

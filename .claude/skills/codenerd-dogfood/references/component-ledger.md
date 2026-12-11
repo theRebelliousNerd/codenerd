@@ -1,5 +1,45 @@
 # codeNERD Component Ledger
 
+## 2026-12-10 Muse Ember 1.1 Windows recurse pilot
+
+Brief: reproduce `TestWorkspaceCommandAdaptsForeignSqliteHeadersPath` on
+Windows and preserve the production relocation contract. The isolated
+`campaign recurse` mission used Muse Ember 1.1 at `max` and GPU-backed
+EmbeddingGemma 2. At the 22-minute observation, the log counted 37 model
+tool calls. Deliberation identified a host-dependent test path and specified
+a focused regression. Execution still followed the earlier
+`internal/atomicfile` dependency node and had kept no change. The scope
+handoff from the mission decision to the execution node is the first
+observed defect in this run.
+
+The first coder task ended after 21 tool calls. The execution guard
+rejected its result because no mutation tool ran. The fixture repair from
+deliberation was applied directly in the development checkout.
+
+The runner settled cycle 1 at 18:34 Eastern on December 10. Four coder
+attempts ended without an accepted edit. The journal recorded one revert
+and zero keeps. Model receipts recorded only Meta Ember 1.1 (7 subagent
+and 34 session receipts at the final pre-stop sample). These receipts
+identify the model but omit effort. The main, classification, worker and
+planner configuration each specifies max. Direct repair `0abaaeb6`
+limits discretionary improvements to named nodes in a focused mission.
+The regression passed against the shipped kernel. Autonomous wins: 0.
+
+The mission also pinned the failing fixture as a verification input. On
+the same host, the focused regression failed on the campaign revision and
+passed with the direct fixture repair in `f8f74016`. The relevant question
+for the harness is whether it can reconcile the planned edit with its
+permissions before dispatch, and report an actionable obstruction.
+
+Transport verification found two empty-response recovery paths that could
+lower a max-effort request. Direct repair `e96f1087` covers Chat and
+Responses. The HTTP probe over the configured routes recorded fifteen
+requests at the selected model and max effort, including retries.
+
+The separate TUI smoke test reached chat input after showing counted startup
+stages and workspace indexing. The progress reporting and Meta transport
+changes were implemented directly before this observation.
+
 ## 2026-10-31 local Chrome fixture mock-kernel repair
 
 The Chrome rollback race found during timestamp verification was traced to

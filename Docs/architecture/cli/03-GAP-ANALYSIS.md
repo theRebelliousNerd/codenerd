@@ -55,6 +55,10 @@ remain explicitly unresolved; no continuation handle or automatic retry is impli
 
 ## Other CLI obligations
 
+| Gap | Required behavior | Exit criterion | Status |
+|---|---|---|---|
+| GAP-CLI-BOOT-PROGRESS | Display measured startup and file-processing progress. | A blocked phase holds its count. File completions move the file bar. Startup counts remain below completion during indexing and on failure. | Verified by the chat progress tests (`cmd/nerd/chat/boot_progress_test.go:13`), the scanner inventory test (`internal/world/incremental_progress_test.go:9`), and a cold TUI launch. |
+
 ### GAP-CLI-PROGRESS-FIXTURE-JOIN
 
 The offline chat progress fixtures own their transcript workers. Their release

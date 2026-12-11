@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"github.com/charmbracelet/bubbles/filepicker"
 	"github.com/charmbracelet/bubbles/list"
@@ -210,6 +211,7 @@ func InitChat(cfg Config) Model {
 		client:              nil,              // Will be set in boot
 		isBooting:           true,             // Flag for UI
 		bootStage:           BootStageBooting, // Startup phase
+		bootProgress:        new(atomic.Pointer[coresys.BootProgress]),
 		statusChan:          make(chan string, 10),
 		delegatedEvents:     make(chan sessionlog.LiveEvent, 128),
 		workspace:           workspace,

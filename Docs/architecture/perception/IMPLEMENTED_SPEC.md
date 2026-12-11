@@ -435,10 +435,10 @@ Explicit provider without key → **error, no silent fallback** (`LoadConfigJSON
 
 `NewPlannerClientFromUserConfig`: reasoning-intensive secondary slot.
 
-For Meta, root and per-slot `reasoning_effort` accept
-`minimal|low|medium|high|xhigh`; a nonempty explicit value wins over every
-capability hint, including classification's ordinary thinking disable. Other
-OpenAI-compatible vendors omit the field.
+For Meta, root and per-slot `reasoning_effort` accept `minimal` through
+`xhigh` and model-dependent `max`. Main and classification requests use
+their respective configured efforts. A shard profile can override the
+serving slot's effort. Other OpenAI-compatible vendors omit the field.
 
 `NewImageClientFromUserConfig`: Gemini image models (not ollama worker).
 
@@ -453,7 +453,7 @@ OpenAI-compatible vendors omit the field.
 | **xAI** | `client_xai.go` | API-key path |
 | **OpenRouter** | `client_openrouter.go` | Multi-model proxy + site headers |
 | **Ollama** | `client_ollama.go` | Local OpenAI-compat `/v1` |
-| **Meta / DashScope / Moonshot** | `client_openai_compat.go` | Shared OpenAI-compatible transport; Meta model normalization, tool validation, and explicit reasoning effort |
+| **Meta / DashScope / Moonshot** | `client_openai_compat.go` | Shared OpenAI-compatible transport. Meta sends configured standard and Contributor model IDs and validates reasoning for the effective model before dispatch. |
 | **Claude CLI** | `claude_cli_client.go` | Subprocess, rate-limit typed errors, max turns |
 | **Codex CLI** | `codex_cli_client.go`, probe, exec | Health probes map login/skill/rate failures |
 

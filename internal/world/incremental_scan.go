@@ -27,10 +27,30 @@ type IncrementalOptions struct {
 	// SkipWhenUnchanged returns Unchanged=true when no deltas detected.
 	SkipWhenUnchanged bool
 	// Rebuild replaces the previous fast fact generation after a complete source scan.
-	Rebuild      bool
+	Rebuild bool
+	// OnProgress observes the refresh on its worker threads. Calls for a
+	// refresh are serialized. The observer must return promptly.
+	OnProgress func(ScanProgress)
+
 	walkDir      func(string, fs.WalkDirFunc) error
 	fullScan     fullScanOptions
 	runDeltaFile func(string, func())
+}
+
+// ScanProgress reports counted files within the current phase. Total is zero
+// while discovering files or while a phase has no file-by-file plan.
+type ScanProgress struct {
+	Phase          string
+	Completed      int
+	Total          int
+	CompletedBytes int64
+	TotalBytes     int64
+}
+
+func (o IncrementalOptions) report(phase string, completed, total int) {
+	if o.OnProgress != nil {
+		o.OnProgress(ScanProgress{Phase: phase, Completed: completed, Total: total})
+	}
 }
 
 // IncrementalResult describes an incremental fast scan.
@@ -149,6 +169,8 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 
 	start := time.Now()
 	logging.World("Starting incremental workspace scan: %s", root)
+	const discovery = "Discovering workspace files"
+	opts.report(discovery, 0, 0)
 	cache := NewFileCache(root)
 
 	cache.mu.RLock()
@@ -207,6 +229,9 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		currentFiles[path] = info
 		currentStamps[path] = stampFromInfo(path, info, walkGens.of(filepath.Dir(path)))
 		fileCount++
+		if fileCount == 1 || fileCount%16 == 0 {
+			opts.report(discovery, fileCount, 0)
+		}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -218,7 +243,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	var prepared *preparedDirectoryScan
 	if opts.Rebuild || len(prevEntries) == 0 {
 		var fullErr error
-		prepared, fullErr = s.prepareDirectoryScan(ctx, root, opts.fullScan)
+		prepared, fullErr = s.preparePlannedDirectoryScan(ctx, root, currentFiles, opts)
 		if fullErr != nil {
 			return nil, fullErr
 		}
@@ -269,6 +294,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			return nil, err
 		}
 		fullFacts := prepared.result.Facts
+		opts.report("Preparing indexed facts", 0, 0)
 		res := &IncrementalResult{
 			Full:            true,
 			NewFacts:        fullFacts,
@@ -291,6 +317,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			// as if they were openable: it only worked when the process
 			// happened to be chdir'd into the workspace, and silently persisted
 			// nothing otherwise.
+			opts.report("Writing workspace index", 0, 0)
 			if err := persistFastSnapshot(db, root, res.NewFacts, opts.Rebuild); err != nil {
 				if opts.Rebuild {
 					return nil, err
@@ -306,10 +333,16 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 	changed := make([]string, 0)
 	newFiles := make([]string, 0)
 	now := time.Now().UnixNano()
+	const checkPhase = "Checking workspace files"
+	checked := 0
 	for path, info := range currentFiles {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if checked%16 == 0 {
+			opts.report(checkPhase, checked, fileCount)
+		}
+		checked++
 		prev, ok := prevEntries[path]
 		if !ok {
 			cache.misses.Add(1)
@@ -356,6 +389,8 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 			cache.storeStamp(path, info, hash, cur.gen, cur.genOK, cur.genIsClock)
 		}
 	}
+	opts.report(checkPhase, checked, fileCount)
+	opts.report("Preparing changed facts", 0, 0)
 
 	deleted := make([]string, 0)
 	for path := range prevEntries {
@@ -368,7 +403,7 @@ func (s *Scanner) scanIncremental(ctx context.Context, root string, db *store.Lo
 		// A manifest has file identities, not the previous import facts to
 		// retract. Stage the census to prove whether imports need replacement;
 		// otherwise retain the ordinary delta contract.
-		prepared, err := s.prepareDirectoryScan(ctx, root, opts.fullScan)
+		prepared, err := s.preparePlannedDirectoryScan(ctx, root, currentFiles, opts)
 		if err != nil {
 			return nil, err
 		}

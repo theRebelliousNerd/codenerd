@@ -1,5 +1,9 @@
 # 03 — Gap Analysis (perception)
 
+| Gap | Current deficiency | Exit criterion | Status |
+|---|---|---|---|
+| GAP-PERCEPTION-META-MODELS | The client previously admitted only Contributor model IDs. | Chat Completions and Responses send the selected standard or Contributor model unchanged, and reject incompatible reasoning before sending. | Verified by `TestMetaClientSendsSelectedModelAndEffort` and `TestMetaClientValidatesEffortAgainstEffectiveModel` (`internal/perception/client_meta_model_test.go:11`). |
+
 ## Compatible streaming setup uncertainty
 
 GAP-PERCEPTION-COMPAT-STREAM-LOSS is closed locally in

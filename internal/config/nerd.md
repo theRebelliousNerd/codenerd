@@ -32,7 +32,7 @@ schema: nerd/v1
 - Every request has a reasoning effort: the slot's, else its default (main
   medium, worker medium, planner high, classification the provider's lowest).
   `Check` refuses a value the provider or model cannot take (Meta
-  `minimal|low|medium|high|xhigh`, Anthropic `low..max` on effort models), and
+  `minimal` through `xhigh` and model-dependent `max`, Anthropic `low..max` on effort models), and
   a profile's against every slot that may serve it. `nerd config full` shows
   the resolved values (`withResolvedDefaults`).
 - No model or provider is ever chosen here: a used slot without a model is an

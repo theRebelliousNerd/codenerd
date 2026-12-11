@@ -52,7 +52,8 @@ SpawnQueue (100 items) --> LimitsEnforcer (12 shards) --> Shard spawns
 
 ```bash
 # Build codeNERD
-$env:CGO_CFLAGS="-IC:/CodeProjects/codeNERD/sqlite_headers"; go build ./cmd/nerd
+$env:CGO_CFLAGS = "-I$((Resolve-Path ./sqlite_headers).Path)"
+go build -tags sqlite_vec -o nerd.exe ./cmd/nerd
 
 # Run unit tests first
 $env:CGO_CFLAGS="-IC:/CodeProjects/codeNERD/sqlite_headers"; go test ./internal/core/... -v -run "TestAPIScheduler"

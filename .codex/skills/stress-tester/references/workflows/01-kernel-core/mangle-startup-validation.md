@@ -18,7 +18,8 @@ This test validates the startup validation system that checks learned.mg on kern
 
 ```bash
 # Build codeNERD
-$env:CGO_CFLAGS="-IC:/CodeProjects/codeNERD/sqlite_headers"; go build ./cmd/nerd
+$env:CGO_CFLAGS = "-I$((Resolve-Path ./sqlite_headers).Path)"
+go build -tags sqlite_vec -o nerd.exe ./cmd/nerd
 
 # Clear logs
 Remove-Item .nerd/logs/* -ErrorAction SilentlyContinue

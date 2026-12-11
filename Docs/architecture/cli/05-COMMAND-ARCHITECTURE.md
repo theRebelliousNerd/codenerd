@@ -143,6 +143,16 @@ Most non-chat commands:
 
 Interactive direct actions may enter `runInteractiveAction` (`cmd_interactive.go`) for refine/redo/approve loops with a 30m session timeout and signal handling.
 
+### Interactive startup progress
+
+The loading screen names the current startup phase and shows the share of
+phases completed. It counts configuration, shared Cortex stages, interactive
+session setup, and the workspace check that unlocks input. The scanner's
+admitted inventory supplies a second progress bar, file count, and known
+bytes. The spinner reports activity during operations with no measurable
+subdivision. The chat renderer reads the latest snapshot at
+`cmd/nerd/chat/view.go:612`.
+
 ## 4. Known intentional asymmetries
 
 | Feature | Cobra | Chat slash | Notes |

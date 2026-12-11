@@ -29,6 +29,7 @@ Every row is a caller → callee edge verified in the code:
 | `LoadUserConfig` (`user_config.go:525-593`) | `rejectRemovedKeys` (`removed_keys.go:69-98`), `decodeStrictJSON` (`persistence.go:17-33`), `validateExplicitCoreLimits` (`user_config.go:621-644`), `ValidateCoreLimits` (`limits.go:85-99`), `features.SetActive` (:561), `SetLLMTimeouts` (:584) |
 | `validateExplicitCoreLimits` (:621-644) | `coreLimitsKeysPresent` (:600-612), `DefaultCoreLimits` (`limits.go:102-110`) |
 | `GetWorkerLLMConfig` (:810-815), `GetPlannerLLMConfig` (:821-833) | `resolveSecondarySlot` (:837-852) → `GetOllamaLLMConfig` (:782-807) |
+| `UserConfig.Check` (`internal/config/check.go:112`) | `ValidateReasoningEffort` applies Meta's model-dependent effort rules to each configured slot (`internal/config/meta.go:10`). |
 | `Save` (:647-658) | `writePrivateFileAtomically` (`persistence.go:36-38`) |
 | `ApplyLoggingConfig` (:1462-1468) | `ToLoggingConfig` (`logging.go:22-35`) |
 | `GetEffectiveAPISchedulerPolicy` (:1176-1226) | `EffectiveAPISchedulerPolicy` (`limits.go:67-74`), `subscriptionEngine` (:1165-1172) |

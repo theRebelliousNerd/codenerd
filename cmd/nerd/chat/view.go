@@ -614,18 +614,40 @@ func (m Model) renderBootScreen() string {
 	title := m.styles.Layout.Header.Render(" codeNERD ")
 
 	subtitleText := "System Booting"
-	detailText := "Initializing Kernel, Shards, and Knowledge Base..."
+	progress := m.currentBootProgress()
+	detailText := progress.Stage
+	if detailText == "" {
+		detailText = "Loading configuration"
+	}
 	if m.bootStage == BootStageScanning {
 		subtitleText = "Indexing Workspace"
 		if strings.TrimSpace(m.statusMessage) != "" {
 			detailText = m.statusMessage
 		} else {
-			detailText = "Scanning workspace for fresh facts..."
+			detailText = "Checking workspace"
 		}
+	}
+	if progress.Work.Phase != "" {
+		detailText = progress.Work.Phase
 	}
 	subtitle := m.styles.Components.Badge.Render(subtitleText)
 
 	lines := []string{"\n", spin, "\n", subtitle, m.styles.Text.Muted.Render(detailText)}
+	barWidth := min(28, m.width-2)
+	if progress.Total > 0 && barWidth > 0 {
+		lines = append(lines, renderProgressBar(float64(progress.Completed)/float64(progress.Total), barWidth),
+			fmt.Sprintf("%d%% (%d/%d startup steps)", 100*progress.Completed/progress.Total, progress.Completed, progress.Total))
+	}
+	work := progress.Work
+	if work.Total > 0 && barWidth > 0 {
+		lines = append(lines, renderProgressBar(float64(work.Completed)/float64(work.Total), barWidth),
+			m.styles.Text.Muted.Render(fmt.Sprintf("%d%% (%d/%d planned files)", 100*work.Completed/work.Total, work.Completed, work.Total)))
+		if work.TotalBytes > 0 && m.width >= 38 {
+			lines = append(lines, m.styles.Text.Muted.Render(fmt.Sprintf("%.1f/%.1f MiB of planned files", float64(work.CompletedBytes)/(1<<20), float64(work.TotalBytes)/(1<<20))))
+		}
+	} else if work.Completed > 0 {
+		lines = append(lines, m.styles.Text.Muted.Render(fmt.Sprintf("%d files found", work.Completed)))
+	}
 	// What is typed during boot is kept: the draft, and how much waits.
 	if n := m.turn.queuedCount(); n > 0 {
 		lines = append(lines, "\n", m.styles.Text.Muted.Render(fmt.Sprintf("%d message(s) queued; they run when the boot is done", n)))

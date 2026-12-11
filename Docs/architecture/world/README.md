@@ -9,6 +9,18 @@
 
 World model: **filesystem topology + AST / holographic / CodeDOM projection** into Mangle EDB facts. Disk and source are the ground truth; the kernel reasons over the atoms this package emits.
 
+## Cold boot progress
+
+Startup progress uses the admitted workspace inventory as a plan. Full scan
+workers report results against that plan while the later census still governs
+publication. Files newly admitted by that census are processed normally. A
+planned file omitted by the later census never counts as processed. Fact
+application advances only when the existing refresh transaction succeeds.
+Default fast and deep workers use the smaller of the logical CPU count and
+the Go runtime CPU budget. Explicit workspace worker limits still apply.
+The observer and default bounds are implemented at `internal/world/fs.go:190`
+and `internal/config/world.go:34`.
+
 ## North-star fit
 
 | Role | Who |

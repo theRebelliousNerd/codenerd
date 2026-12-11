@@ -18,7 +18,8 @@ This test pushes the SpawnQueue to its limits by rapidly submitting spawn reques
 
 ```bash
 # Build codeNERD
-$env:CGO_CFLAGS="-IC:/CodeProjects/codeNERD/sqlite_headers"; go build ./cmd/nerd
+$env:CGO_CFLAGS = "-I$((Resolve-Path ./sqlite_headers).Path)"
+go build -tags sqlite_vec -o nerd.exe ./cmd/nerd
 
 # Clear previous logs
 Remove-Item .nerd/logs/* -ErrorAction SilentlyContinue
