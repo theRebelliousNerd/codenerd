@@ -20,6 +20,7 @@ func TestCampaignRecurseFlags_CoverEveryRecurseConfigField(t *testing.T) {
 		"Subsystems":    "subsystem",
 		"ContextBudget": "context-budget",
 		"BaseBranch":    "base-branch",
+		"CurrentBranch": "current-branch",
 	}
 	cfgType := reflect.TypeOf(campaign.RecurseConfig{})
 	for i := range cfgType.NumField() {
